@@ -19,3 +19,24 @@ def test_mark_interrupted_dead_pid_and_legacy(tmp_path, monkeypatch):
     assert st[("files", 600)] == ("failed", "interrupted")
     assert st[("files", 60)] == ("running", None)
     assert h.start("db", "full") and h.recent(1)[0]["pid"]
+
+
+def test_search_filters_and_pages(tmp_path):
+    import time as _t
+    from odooguard.history import History
+    h = History(str(tmp_path / "h.db"))
+    now = _t.time()
+    for i in range(30):
+        rid = h.start("files" if i % 2 else "copy:nas1", "snapshot")
+        h.finish(rid, "failed" if i % 5 == 0 else "success", message=f"run {i} rsync" if i % 3 == 0 else f"run {i}",
+                 category="interrupted" if i == 10 else "io")
+    rows, total = h.search(limit=10)
+    assert total == 30 and len(rows) == 10
+    rows2, _ = h.search(limit=10, offset=10)
+    assert not {r["id"] for r in rows} & {r["id"] for r in rows2}
+    assert h.search(component="copy:")[1] == 15 and h.search(component="files")[1] == 15
+    assert h.search(status="interrupted")[1] == 1 and h.search(status="failed")[1] == 5
+    assert h.search(text="rsync")[1] == 10
+    assert h.search(since=now + 3600)[1] == 0
+    f = h.run_facets()
+    assert f["components"] == ["copy:nas1", "files"] and f["kinds"] == ["snapshot"]

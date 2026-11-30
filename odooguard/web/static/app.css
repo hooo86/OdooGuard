@@ -407,3 +407,19 @@ a.metric-link .link-text { color: var(--primary); text-decoration: underline; te
 .num-input .unit { font-size: 12px; color: var(--on-surface-variant); min-width: 48px; }
 .thresholds input::placeholder { color: var(--outline); opacity: 1; }
 code.plan { white-space: normal; overflow-wrap: anywhere; }
+
+/* Historique : filtres et pagination */
+.history-filters { padding: 16px; display: flex; flex-wrap: wrap; gap: 12px 14px; align-items: end; }
+.history-filters label { min-width: 0; }
+.history-filters select, .history-filters input { max-width: 100%; }
+.history-filters .grow { flex: 1 1 240px; }
+.history-filters .grow input { width: 100%; }
+.history-filters .filter-actions { display: flex; gap: 8px; }
+.history-count { margin: 8px 2px; }
+.pager { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; margin: 16px 0 8px; }
+.pager a, .pager span { min-width: 36px; padding: 6px 10px; border-radius: 8px; text-align: center;
+  border: 1px solid var(--outline-variant); color: var(--primary); text-decoration: none; font-variant-numeric: tabular-nums; }
+.pager a:hover { background: var(--surface-low); }
+.pager .current { background: var(--primary); border-color: var(--primary); color: var(--on-primary); font-weight: 700; }
+.pager .disabled { color: var(--outline); border-style: dashed; }
+.pager .gap { border: none; color: var(--outline); min-width: 0; padding: 6px 2px; }

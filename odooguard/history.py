@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS runs (
     details     TEXT                    -- JSON libre
 );
 CREATE INDEX IF NOT EXISTS runs_component ON runs(component, started_at);
+CREATE INDEX IF NOT EXISTS runs_started ON runs(started_at);
 
 CREATE TABLE IF NOT EXISTS security_events (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -227,6 +228,54 @@ class History:
         args.append(limit)
         with self._conn() as c:
             return [dict(r) for r in c.execute(q, args).fetchall()]
+
+    def search(self, *, component: str = "", status: str = "", kind: str = "", since: float | None = None,
+               until: float | None = None, text: str = "", limit: int = 50, offset: int = 0) -> tuple[list[dict], int]:
+        """Exécutions filtrées, les plus récentes d'abord, page par page : (lignes, total).
+
+        ``component`` : nom exact, ou préfixe terminé par « : » (``copy:`` = toutes les copies).
+        ``status`` : success | failed | running | interrupted."""
+        where, args = [], []
+        if component:
+            if component.endswith(":"):
+                where.append("component LIKE ?")
+                args.append(component.replace("%", "") + "%")
+            else:
+                where.append("component = ?")
+                args.append(component)
+        if status == "interrupted":
+            where.append("status = 'failed' AND category = 'interrupted'")
+        elif status == "failed":
+            where.append("status = 'failed' AND COALESCE(category, '') <> 'interrupted'")
+        elif status in ("success", "running"):
+            where.append("status = ?")
+            args.append(status)
+        if kind:
+            where.append("kind = ?")
+            args.append(kind)
+        if since is not None:
+            where.append("started_at >= ?")
+            args.append(since)
+        if until is not None:
+            where.append("started_at < ?")
+            args.append(until)
+        if text:
+            where.append("(message LIKE ? OR label LIKE ? OR component LIKE ?)")
+            like = "%" + text.replace("%", "") + "%"
+            args += [like, like, like]
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        with self._conn() as c:
+            total = c.execute(f"SELECT COUNT(*) FROM runs{clause}", args).fetchone()[0]
+            rows = c.execute(f"SELECT * FROM runs{clause} ORDER BY started_at DESC LIMIT ? OFFSET ?",
+                             [*args, max(1, min(limit, 500)), max(0, offset)]).fetchall()
+        return [dict(r) for r in rows], total
+
+    def run_facets(self) -> dict:
+        """Valeurs présentes (composants, types) pour les listes de filtres."""
+        with self._conn() as c:
+            comps = [r[0] for r in c.execute("SELECT DISTINCT component FROM runs ORDER BY component")]
+            kinds = [r[0] for r in c.execute("SELECT DISTINCT kind FROM runs WHERE kind <> '' ORDER BY kind")]
+        return {"components": comps, "kinds": kinds}
 
     # ------------------------------------------------------------ mesures
     # ------------------------------------------------------------ clé / valeur

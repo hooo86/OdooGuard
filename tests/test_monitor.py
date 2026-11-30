@@ -903,3 +903,23 @@ def test_testvm_prepare_job_secrets_not_stored(web):
     assert r.status_code == 303
     assert client("lea").post("/vm-test/prepare", data={"csrf": tok}, follow_redirects=False).status_code in (303, 403) \
         and hist.jobs_recent(1)[0]["user"] == "ada"
+
+
+def test_history_page_filters_and_pagination(web):
+    client, hist = web
+    for i in range(60):
+        rid = hist.start("files" if i % 2 else "copy:nas1", "snapshot")
+        hist.finish(rid, "failed" if i % 10 == 0 else "success", message=f"exécution {i}")
+    lea = client("lea")
+    html = lea.get("/history?size=25").text
+    assert "1–25 sur 60 exécutions" in html and 'aria-current="page">1<' in html and "Suivante →</a>" in html
+    assert "Copie vers nas1" in html and "Fichiers (restic)" in html
+    p3 = lea.get("/history?size=25&page_no=3").text
+    assert "51–60 sur 60" in p3 and "Suivante →</span>" in p3
+    f = lea.get("/history?component=copy%3A&status=failed").text
+    assert "1–6 sur 6 exécutions" in f
+    assert "Toutes : Copie vers" in f
+    assert "Aucune exécution ne correspond" in lea.get("/history?q=introuvable-xyz").text
+    assert "date invalide" in lea.get("/history?date_from=31-12-2026").text
+    # page au-delà de la fin : ramenée à la dernière
+    assert "51–60 sur 60" in lea.get("/history?size=25&page_no=99").text

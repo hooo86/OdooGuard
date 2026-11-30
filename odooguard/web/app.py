@@ -218,15 +218,69 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         return page(request, "_status.html", user=user, st=load_status(),
                     active=history.alerts_active(), speeds=nas_speeds())
 
+    RUN_STATUS = {"success": "Réussie", "failed": "En échec", "running": "En cours", "interrupted": "Interrompue"}
+    PERIODS = {"24h": ("Dernières 24 h", 86400), "7j": ("7 derniers jours", 7 * 86400),
+               "30j": ("30 derniers jours", 30 * 86400), "90j": ("90 derniers jours", 90 * 86400)}
+    PAGE_SIZES = (25, 50, 100, 200)
+
+    def run_label(name: str) -> str:
+        fixed = {"db": "Base (pgBackRest)", "files": "Fichiers (restic)", "verify": "Vérification",
+                 "maintenance": "Maintenance", "restore": "Restauration", "restore-test": "Test de restauration",
+                 "self-backup": "OdooGuard lui-même", "testvm-prepare": "Préparation de la VM de test",
+                 "wal": "Flux WAL"}
+        if name in fixed:
+            return fixed[name]
+        for prefix, lab in (("copy:", "Copie vers "), ("nas:", "NAS "), ("external:", "Externe : ")):
+            if name.startswith(prefix):
+                return lab + name[len(prefix):]
+        return name
+
     @app.get("/history", response_class=HTMLResponse)
-    def runs(request: Request, component: str = ""):
+    def runs(request: Request, component: str = "", status: str = "", kind: str = "", period: str = "",
+             date_from: str = "", date_to: str = "", q: str = "", page_no: int = 1, size: int = 50):
         user, redirect = login_required(request)
         if redirect:
             return redirect
-        rows = history.recent(300, component=f"{component}%" if component else None)
-        comps = sorted({r["component"] for r in history.recent(2000)})
-        return page(request, "history.html", user=user, runs=rows, component=component,
-                    components=comps)
+        import datetime as _dt
+        size = size if size in PAGE_SIZES else 50
+        page_no = max(1, page_no)
+        since = until = None
+        error = None
+        if period in PERIODS:
+            since = time.time() - PERIODS[period][1]
+        try:
+            if date_from:
+                since = _dt.datetime.strptime(date_from, "%Y-%m-%d").timestamp()
+            if date_to:
+                until = (_dt.datetime.strptime(date_to, "%Y-%m-%d") + _dt.timedelta(days=1)).timestamp()
+        except ValueError:
+            error = "date invalide (format attendu : AAAA-MM-JJ)"
+        status = status if status in RUN_STATUS else ""
+        q = q.strip()[:100]
+        rows, total = history.search(component=component[:80], status=status, kind=kind[:40], since=since,
+                                     until=until, text=q, limit=size, offset=(page_no - 1) * size)
+        pages = max(1, -(-total // size))
+        if page_no > pages:
+            page_no = pages
+            rows, total = history.search(component=component[:80], status=status, kind=kind[:40], since=since,
+                                         until=until, text=q, limit=size, offset=(page_no - 1) * size)
+        facets = history.run_facets()
+        groups = sorted({c.split(":", 1)[0] + ":" for c in facets["components"] if ":" in c})
+        filters = {"component": component, "status": status, "kind": kind, "period": period,
+                   "date_from": date_from, "date_to": date_to, "q": q, "size": size}
+        from urllib.parse import urlencode
+
+        def page_url(n: int) -> str:
+            return "/history?" + urlencode({**{k: v for k, v in filters.items() if v not in ("", None)},
+                                            "page_no": n})
+        window = sorted({1, pages, *range(max(1, page_no - 2), min(pages, page_no + 2) + 1)})
+        return page(request, "history.html", user=user, runs=rows, total=total, page_no=page_no, pages=pages,
+                    window=window, page_url=page_url, filters=filters, f=filters, error=error,
+                    components=[(c, run_label(c)) for c in facets["components"]],
+                    groups=[(g, "Toutes : " + run_label(g + "x")[:-1].strip()) for g in groups],
+                    kinds=facets["kinds"], statuses=RUN_STATUS, periods=PERIODS, sizes=PAGE_SIZES,
+                    run_label=run_label, first=(page_no - 1) * size + 1 if total else 0,
+                    last=min(total, page_no * size))
 
     def progress_list() -> list[dict]:
         from odooguard.progress import read_all
