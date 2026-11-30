@@ -6,7 +6,7 @@
 #   plan.env         clés=valeurs (validées ici, jamais exécutées)
 #   apt-python.txt   paquets python3-* installés sur server01
 #   pip.txt          « nom==version » de server01 (pip freeze)
-#   odoo-pkg/        (si la version diffère) paquet Odoo de server01 reconstitué, sans /etc
+#   odoo.deb         (si la version diffère) paquet Odoo de server01, sauvegardé par OdooGuard
 #
 # Étapes (chacune ne fait rien si c'est déjà en ordre) :
 #   système identique à server01 ; pare-feu ouvert le temps des téléchargements ;
@@ -141,10 +141,10 @@ else
     [[ -f "$ODOO_CONF" ]] || { install -d -m 755 /etc/odoo; printf '[options]\n' > "$ODOO_CONF"; }
     deb=$(mktemp -p /var/tmp --suffix=.deb)
     url="https://nightly.odoo.com/${P[ODOO_SERIES]}/nightly/deb/odoo_${want}_all.deb"
-    pkgver=$(awk '/^Version:/{print $2}' "$IN/odoo-pkg/DEBIAN/control" 2>/dev/null)
-    if [[ "$pkgver" == "$want" ]] && dpkg-deb -Zgzip -z1 --root-owner-group --build "$IN/odoo-pkg" "$deb" >/dev/null 2>&1 \
-       && apt_update && apt-get install -y -q --allow-downgrades "$deb" >/dev/null 2>&1; then
-        fix "Odoo ${have:-absent} -> $want (paquet de server01)"
+    pkgver=$(dpkg-deb -f "$IN/odoo.deb" Version 2>/dev/null || true)
+    if [[ "$pkgver" == "$want" ]] && apt_update \
+       && apt-get install -y -q --allow-downgrades "$IN/odoo.deb" >/dev/null 2>&1; then
+        fix "Odoo ${have:-absent} -> $want (paquet sauvegardé par OdooGuard)"
     elif fetch "$url" "$deb" && apt_update && apt-get install -y -q --allow-downgrades "$deb" >/dev/null 2>&1; then
         fix "Odoo ${have:-absent} -> $want"
     elif [[ "${P[ODOO_FALLBACK]:-no}" == "yes" ]]; then
@@ -156,7 +156,7 @@ else
         apt-get install -y -q odoo >/dev/null 2>&1 || fatal "installation d'Odoo impossible"
     else
         rm -f "$deb"
-        fatal "Odoo $want : ni le paquet de server01 ni $url n'ont pu être installés (journal : /var/log/apt/term.log)"
+        fatal "Odoo $want : ni le paquet sauvegardé ni $url n'ont pu être installés (journal : /var/log/apt/term.log)"
     fi
     rm -f "$deb"
 fi

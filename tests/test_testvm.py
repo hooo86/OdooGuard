@@ -126,8 +126,9 @@ def test_agent_provision_refused_without_test_flag(tmp_path):
 
 @pytest.mark.skipif(subprocess.run(["dpkg", "-s", "hostname"], capture_output=True).returncode != 0,
                     reason="dpkg ou le paquet hostname absent")
-def test_odoo_package_rebuilds_installable_deb(tmp_path, monkeypatch):
-    """odoo-package (appliqué ici au petit paquet « hostname ») -> flux -> deb valide, sans /etc."""
+def test_save_odoo_package_into_mirror(cfg, tmp_path, monkeypatch):
+    """odoo-package (appliqué ici au petit paquet « hostname ») -> .deb rangé dans le miroir
+    (donc dans les instantanés), valide, sans /etc ; puis envoyé dans le plan."""
     agent = open(os.path.join(ROOT, "server", "odooguard-agent")).read()
     block = agent.split("\nodoo-package)\n", 1)[1].split("\n    ;;\n", 1)[0]
     block = re.sub(r"\bodoo\b", "hostname", block)
@@ -142,17 +143,47 @@ def test_odoo_package_rebuilds_installable_deb(tmp_path, monkeypatch):
             assert verb == "odoo-package"
             return ["bash", str(run)]
     monkeypatch.setattr(testvm, "Agent", FakeAgent)
+    version = subprocess.run(["dpkg-query", "-W", "-f=${Version}", "hostname"],
+                             capture_output=True, text=True).stdout
+    deb = testvm.save_odoo_package(cfg, version)
+    assert deb.startswith(os.path.join(cfg.mirror_dir, "_paquets"))
+    content = subprocess.run(["dpkg-deb", "-c", deb], capture_output=True, text=True).stdout
+    assert "usr/bin/hostname" in content and " ./etc/" not in content
+    assert testvm.save_odoo_package(cfg, version) == deb  # déjà sauvegardé : réutilisé
     buf = io.BytesIO()
-    testvm._bundle_writer({"plan.env": b"A=1\n"}, testvm.Target("odoo", "x"))(buf)
+    testvm._bundle_writer({"plan.env": b"A=1\n"}, deb)(buf)
     buf.seek(0)
     with tarfile.open(fileobj=buf) as t:
-        names = t.getnames()
-        t.extractall(tmp_path / "out", filter="fully_trusted")
-    assert "plan.env" in names and "odoo-pkg/DEBIAN/control" in names
-    assert not any(n.startswith("odoo-pkg/etc") for n in names)
-    control = (tmp_path / "out/odoo-pkg/DEBIAN/control").read_text()
-    assert "Status:" not in control and "Package: hostname" in control
-    deb = tmp_path / "x.deb"
-    r = subprocess.run(["dpkg-deb", "-Zgzip", "-z1", "--root-owner-group", "--build",
-                        str(tmp_path / "out/odoo-pkg"), str(deb)], capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
+        assert sorted(t.getnames()) == ["odoo.deb", "plan.env"]
+
+
+def test_odoo_deb_path_rejects_bad_version(cfg):
+    with pytest.raises(OdooGuardError):
+        testvm.odoo_deb_path(cfg, "17.0;rm -rf /")
+
+
+def test_inventory_falls_back_to_backup(cfg, monkeypatch):
+    """server01 en panne : inventaire tiré de son export dans la sauvegarde des fichiers."""
+    from odooguard.files import mirror_path
+
+    class DeadAgent:
+        def __init__(self, t):
+            pass
+
+        def call_json(self, *a, **k):
+            raise OdooGuardError("ssh: connect to host 192.168.8.80 port 22: No route to host", "command")
+    monkeypatch.setattr(testvm, "Agent", DeadAgent)
+    d = mirror_path(cfg, "/var/lib/odooguard-export")
+    os.makedirs(d)
+    open(os.path.join(d, "system.txt"), "w").write("debian: 12.8\n")
+    open(os.path.join(d, "odoo-version.txt"), "w").write("17.0.20250108\n")
+    open(os.path.join(d, "pip-freeze-system.txt"), "w").write("pandas==1.5.3\n")
+    open(os.path.join(d, "odoo-conf-public.txt"), "w").write("addons_path = /a/odoo/addons,/x/lnhc\n")
+    open(os.path.join(d, "dpkg-packages.tsv"), "w").write(
+        "python3-yaml\t6.0\tinstall ok installed\nwkhtmltox\t1:0.12.6.1-3.bookworm\tinstall ok installed\n"
+        "python3-old\t1\tdeinstall ok config-files\n")
+    inv = testvm.inventory(cfg)
+    assert inv["odoo"] == "17.0.20250108" and inv["os_id"] == "debian" and inv["version_id"] == "12"
+    assert inv["apt_python"] == ["python3-yaml"] and inv["wkhtml_pkg"] == "wkhtmltox"
+    assert inv["pip"] == ["pandas==1.5.3"] and "sauvegarde" in inv["source"]
+    assert testvm.module_dirs(inv["addons_path"]) == ["/x/lnhc"]

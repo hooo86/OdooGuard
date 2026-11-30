@@ -27,6 +27,7 @@ import signal
 import socket
 import subprocess
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -212,36 +213,119 @@ def _send(agent: Agent, verb: str, payload: bytes | None = None, timeout: float 
     return "\n".join(lines)
 
 
-def _bundle_writer(files: dict[str, bytes], source: Target | None):
-    """Écrit le plan puis, si ``source`` est donné, le paquet Odoo de server01
-    (verbe odoo-package) sous ``odoo-pkg/``, en flux, sans fichier intermédiaire."""
+def _bundle_writer(files: dict[str, bytes], deb: str | None):
+    """Écrit le plan puis, si besoin, le paquet Odoo (``odoo.deb``) dans le flux tar."""
     def write(stream):
         with tarfile.open(fileobj=stream, mode="w|") as out:
             for name, data in files.items():
                 info = tarfile.TarInfo(name)
                 info.size, info.mode, info.mtime = len(data), 0o644, int(time.time())
                 out.addfile(info, io.BytesIO(data))
-            if source is None:
-                return
-            src = subprocess.Popen(Agent(source)._cmd("odoo-package"), stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE)
-            assert src.stdout is not None
-            n = 0
-            with tarfile.open(fileobj=src.stdout, mode="r|") as pkg:
-                for m in pkg:
-                    name = m.name.lstrip("./")
-                    if not name or ".." in name.split("/"):
-                        continue
-                    m.name = "odoo-pkg/" + name
-                    if m.islnk():
-                        m.linkname = "odoo-pkg/" + m.linkname.lstrip("./")
-                    out.addfile(m, pkg.extractfile(m) if m.isfile() else None)
-                    n += 1
-            err = src.stderr.read().decode(errors="replace") if src.stderr else ""
-            if src.wait() != 0 or not n:
-                raise OdooGuardError(f"paquet Odoo de server01 indisponible : {err.strip()[-300:]}", "command")
-            log.info("paquet Odoo de server01 transmis (%d entrées)", n)
+            if deb:
+                out.add(deb, arcname="odoo.deb", recursive=False)
     return write
+
+
+# ------------------------------------------------------------------ paquet Odoo sauvegardé
+# Le paquet Odoo de server01 est reconstitué (verbe odoo-package) et rangé DANS le miroir
+# des fichiers : il entre donc dans chaque instantané restic et dans les copies NAS.
+# La version exacte d'Odoo reste ainsi réinstallable même si server01 est détruit et
+# qu'elle n'est plus téléchargeable chez Odoo.
+PACKAGES_SUBDIR = "_paquets"
+KEEP_PACKAGES = 3
+
+
+def packages_dir(cfg: Config) -> str:
+    return os.path.join(cfg.mirror_dir, PACKAGES_SUBDIR)
+
+
+def odoo_deb_path(cfg: Config, version: str) -> str:
+    if not re.fullmatch(r"[0-9A-Za-z.+~:-]+", version or ""):
+        raise OdooGuardError(f"version d'Odoo invalide : {version!r}", "usage")
+    return os.path.join(packages_dir(cfg), f"odoo_{version.replace(':', '%3a')}_all.deb")
+
+
+def save_odoo_package(cfg: Config, version: str | None = None) -> str:
+    """Reconstitue le paquet Odoo installé sur server01 et le range dans le miroir
+    (si cette version n'y est pas déjà). Renvoie le chemin du .deb."""
+    if version is None:
+        version = Agent(cfg.source).call_json("sysinfo", timeout=300).get("odoo", "")
+    dest = odoo_deb_path(cfg, version)
+    if os.path.exists(dest):
+        return dest
+    os.makedirs(packages_dir(cfg), exist_ok=True)
+    work = tempfile.mkdtemp(prefix="odoo-package-", dir=cfg.staging_dir if os.path.isdir(cfg.staging_dir) else None)
+    try:
+        root = os.path.join(work, "pkg")
+        os.makedirs(root)
+        src = subprocess.Popen(Agent(cfg.source)._cmd("odoo-package"), stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE)
+        tar = subprocess.run(["tar", "-x", "-C", root, "--no-same-owner", "-f", "-"], stdin=src.stdout,
+                             capture_output=True)
+        assert src.stdout is not None and src.stderr is not None
+        src.stdout.close()
+        err = src.stderr.read().decode(errors="replace")
+        if src.wait() != 0 or tar.returncode != 0:
+            raise OdooGuardError("reconstitution du paquet Odoo de server01 impossible : "
+                                 f"{(err or tar.stderr.decode(errors='replace')).strip()[-300:]}", "command")
+        tmp = dest + ".tmp"
+        res = subprocess.run(["dpkg-deb", "-Zxz", "--root-owner-group", "--build", root, tmp],
+                             capture_output=True, text=True)
+        if res.returncode != 0:
+            raise OdooGuardError(f"construction du paquet Odoo impossible : {res.stderr.strip()[-300:]}", "command")
+        got = subprocess.run(["dpkg-deb", "-f", tmp, "Version"], capture_output=True, text=True).stdout.strip()
+        if got != version:
+            os.remove(tmp)
+            raise OdooGuardError(f"paquet reconstitué en version {got}, {version} attendue", "command")
+        os.replace(tmp, dest)
+        log.info("paquet Odoo %s sauvegardé : %s (%d Mio)", version, dest, os.path.getsize(dest) >> 20)
+    finally:
+        subprocess.run(["rm", "-rf", work], check=False)
+    old = sorted((f for f in os.listdir(packages_dir(cfg)) if f.startswith("odoo_") and f.endswith(".deb")),
+                 key=lambda f: os.path.getmtime(os.path.join(packages_dir(cfg), f)), reverse=True)
+    for f in old[KEEP_PACKAGES:]:
+        os.remove(os.path.join(packages_dir(cfg), f))
+    return dest
+
+
+def inventory(cfg: Config) -> dict:
+    """Inventaire de server01 : en direct (sysinfo) ou, si server01 ne répond pas,
+    depuis son export dans la dernière sauvegarde des fichiers."""
+    try:
+        inv = Agent(cfg.source).call_json("sysinfo", timeout=300)
+        if inv.get("odoo"):
+            inv["source"] = "server01 (en direct)"
+            return inv
+    except OdooGuardError as exc:
+        log.warning("server01 ne répond pas (%s) : inventaire tiré de la dernière sauvegarde",
+                    str(exc).splitlines()[-1][:200])
+    from odooguard.files import mirror_path
+    d = mirror_path(cfg, "/var/lib/odooguard-export")
+
+    def read(name):
+        try:
+            with open(os.path.join(d, name), encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+        except OSError:
+            return ""
+    pkgs = {}
+    for line in read("dpkg-packages.tsv").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3 and "installed" in parts[2] and not parts[2].startswith("deinstall"):
+            pkgs[parts[0]] = parts[1]
+    debian = re.search(r"debian:\s*(\d+)", read("system.txt"))
+    addons = re.search(r"addons_path\s*=\s*(.+)", read("odoo-conf-public.txt"))
+    wk = next((p for p in ("wkhtmltox", "wkhtmltopdf") if p in pkgs), "")
+    inv = {"os_id": "debian" if debian else "", "version_id": debian.group(1) if debian else "",
+           "codename": "", "odoo": read("odoo-version.txt").strip() or pkgs.get("odoo", ""),
+           "wkhtml_pkg": wk, "wkhtml_version": pkgs.get(wk, ""),
+           "addons_path": addons.group(1).strip() if addons else "",
+           "apt_python": sorted(p for p in pkgs if p.startswith("python3-")),
+           "pip": [l for l in read("pip-freeze-system.txt").splitlines() if "==" in l],
+           "source": f"dernière sauvegarde ({d})"}
+    if not inv["odoo"]:
+        raise OdooGuardError("server01 injoignable et aucun inventaire dans la sauvegarde des fichiers", "command")
+    return inv
 
 
 def agent_update(target: Target) -> None:
@@ -303,9 +387,9 @@ def prepare(cfg: Config, auditor, *, fallback: bool = False, modules: bool = Tru
     from odooguard.restore import Restorer
     t = test_target(cfg)
     log.info("inventaire de server01 (lecture seule)")
-    inv = Agent(cfg.source).call_json("sysinfo", timeout=300)
-    log.info("server01 : %s %s, Odoo %s, PostgreSQL %s, %d paquets python3-*, %d bibliothèques pip",
-             inv.get("os_id"), inv.get("version_id"), inv.get("odoo"), cfg.source.pg_version,
+    inv = inventory(cfg)
+    log.info("server01 (%s) : %s %s, Odoo %s, PostgreSQL %s, %d paquets python3-*, %d bibliothèques pip",
+             inv["source"], inv.get("os_id"), inv.get("version_id"), inv.get("odoo"), cfg.source.pg_version,
              len(inv.get("apt_python") or []), len(inv.get("pip") or []))
     log.info("mise à jour de l'agent de la VM de test")
     try:
@@ -321,14 +405,23 @@ def prepare(cfg: Config, auditor, *, fallback: bool = False, modules: bool = Tru
         vm_odoo = Agent(t).call_json("sysinfo", timeout=300).get("odoo", "")
     except OdooGuardError:
         vm_odoo = ""
-    # Version absente ou différente : le paquet installé sur server01 est repris tel quel
-    # (les anciennes versions ne sont plus téléchargeables sur nightly.odoo.com).
-    source = cfg.source if vm_odoo != inv.get("odoo") else None
-    if source is not None:
-        log.info("Odoo %s sur la VM, %s sur server01 : reprise du paquet de server01",
-                 vm_odoo or "absent", inv.get("odoo"))
+    # Version absente ou différente : paquet de server01 SAUVEGARDÉ par OdooGuard (les
+    # anciennes versions ne sont plus téléchargeables ; server01 peut être en panne).
+    deb = None
+    if vm_odoo != inv.get("odoo"):
+        deb = odoo_deb_path(cfg, inv["odoo"])
+        if not os.path.exists(deb):
+            try:
+                deb = save_odoo_package(cfg, inv["odoo"])
+            except OdooGuardError as exc:
+                log.warning("paquet Odoo %s absent des sauvegardes et server01 indisponible (%s) : "
+                            "téléchargement chez Odoo tenté", inv["odoo"], str(exc)[:200])
+                deb = None
+        if deb:
+            log.info("Odoo %s sur la VM, %s sur server01 : installation du paquet sauvegardé (%s)",
+                     vm_odoo or "absent", inv["odoo"], os.path.basename(deb))
     out = _send(Agent(t), "provision",
-                writer=_bundle_writer(build_plan(inv, cfg.source.pg_version, fallback), source))
+                writer=_bundle_writer(build_plan(inv, cfg.source.pg_version, fallback), deb))
     summary = next((l for l in reversed(out.splitlines()) if l.startswith("{")), "{}")
     dirs = [d for d in module_dirs(inv.get("addons_path") or "")]
     pushed = []

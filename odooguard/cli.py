@@ -214,6 +214,11 @@ def cmd_backup(ctx: Ctx) -> int:
             io_probe(cfg.restic_repo)
             from odooguard.remote import Agent
             Agent(cfg.source).call("export", timeout=600)  # pip freeze, paquets, versions
+            try:  # paquet Odoo installé, rangé dans le miroir (donc dans l'instantané)
+                from odooguard.testvm import save_odoo_package
+                save_odoo_package(cfg)
+            except Exception as exc:  # noqa: BLE001 - n'empêche pas la sauvegarde
+                log.warning("paquet Odoo non sauvegardé : %s", str(exc)[:300])
             with Progress(cfg.state_dir, "files", "Filestore, modules, configuration") as prog:
                 stats = pull_mirror(cfg, progress=prog)
                 prog.update(phase="2/2 instantané restic (dédupliqué, chiffré)")

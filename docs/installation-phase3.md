@@ -65,12 +65,16 @@ via l'agent et sans mot de passe :
 | Système | doit être identique à server01 (sinon arrêt : réinstaller la VM) |
 | Pare-feu | ouvert le temps des téléchargements, rétabli à la fin |
 | PostgreSQL | même version majeure (dépôt pgdg), rôle `odoo` |
-| Odoo | **exactement** la version de server01 (nightly.odoo.com), bloquée (`apt-mark hold`) |
+| Odoo | **exactement** la version de server01, depuis le paquet sauvegardé par OdooGuard (`/srv/odooguard/mirror/_paquets`, inclus dans les instantanés et les NAS), sinon nightly.odoo.com ; bloquée (`apt-mark hold`) |
 | Python | paquets `python3-*` de server01, puis bibliothèques pip aux mêmes versions |
 | wkhtmltopdf | même paquet que server01 (wkhtmltox ou Debian) |
 | Configuration | `addons_path` de server01 ; aucun cron, aucun courriel, plusieurs bases |
 | Modules | dossiers de modules de server01 depuis la dernière sauvegarde des fichiers |
 | Contrôle | Odoo répond sur l'URL renseignée |
+
+Si server01 ne répond pas, l'inventaire (versions, bibliothèques, `addons_path`) est
+tiré de son export dans la dernière sauvegarde des fichiers : la VM de test peut être
+préparée, et la production reconstruite, server01 détruit.
 
 La préparation est **refaite avant chaque test de restauration** (`prepare = yes` dans
 `[restore_test]`) : un module ou une bibliothèque ajouté sur server01 est reporté sur

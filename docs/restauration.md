@@ -122,12 +122,23 @@ sudo odooguard restore files --path /etc/odoo --push --target odoo --force
    sudo apt-get install -y postgresql-15
    ```
 
-   Ajouter ensuite le dépôt Odoo 17 comme sur l'ancien serveur (voir `sources.list.d`
-   dans l'export), puis :
+   Odoo : installer **le paquet sauvegardé par OdooGuard**, exactement à la version de
+   l'ancien server01 (les anciennes versions ne sont plus téléchargeables chez Odoo).
+   Il est dans le miroir, donc dans chaque instantané et sur les NAS :
+   `/srv/odooguard/mirror/_paquets/odoo_<version>_all.deb`. Le copier sur le nouveau
+   serveur, puis :
 
    ```bash
-   sudo apt-get install -y odoo
+   sudo apt-get install -y ./odoo_17.0.*_all.deb
    ```
+   ```bash
+   sudo apt-mark hold odoo
+   ```
+
+   Sans la VM OdooGuard (restauration depuis un NAS, partie B), l'extraire de
+   l'instantané restic : `restic restore latest --target /tmp/r --include /srv/odooguard/mirror/_paquets`.
+   À défaut seulement : dépôt Odoo 17 comme sur l'ancien serveur (`sources.list.d` de
+   l'export) et `sudo apt-get install -y odoo`, à une version plus récente.
    ```bash
    sudo systemctl stop odoo
    ```
