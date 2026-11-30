@@ -35,6 +35,8 @@
 #                                  et son filestore ; refusé sauf ALLOW_TEST_DROP=yes
 #   sysinfo                        inventaire en lecture seule (JSON) : système, Odoo,
 #                                  PostgreSQL, wkhtmltopdf, addons_path, paquets Python
+#   odoo-package                   paquet Odoo installé, reconstitué (tar sur la sortie :
+#                                  DEBIAN/ + fichiers du paquet, SANS /etc), lecture seule
 #   agent-update                   remplace l'agent et odooguard-provision (tar sur
 #                                  l'entrée standard)                         [VM de test]
 #   provision                      prépare la VM à l'image de server01 (tar du plan sur
@@ -587,6 +589,23 @@ print(json.dumps({
 }))
 PY
     ;;
+odoo-package)
+    # Reconstitue le paquet Odoo installé (comme dpkg-repack) pour l'installer à
+    # l'identique sur la VM de test quand cette version n'est plus téléchargeable.
+    # Rien sous /etc (configuration et mots de passe de la production) ; lecture seule.
+    dpkg-query -W -f='${db:Status-Abbrev}' odoo 2>/dev/null | grep -q '^ii' || die "Odoo n'est pas installé par paquet"
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    install -d "$tmp/DEBIAN"
+    dpkg-query -s odoo | awk '/^[A-Za-z-]+:/{skip=($1=="Status:"||$1=="Conffiles:")} !skip' > "$tmp/DEBIAN/control"
+    for f in preinst postinst prerm postrm; do
+        [[ -f "/var/lib/dpkg/info/odoo.$f" ]] && install -m 755 "/var/lib/dpkg/info/odoo.$f" "$tmp/DEBIAN/$f"
+    done
+    dpkg -L odoo | grep -vE '^/etc(/|$)|^/\.$' | while IFS= read -r f; do
+        if [[ -e "$f" || -L "$f" ]]; then printf '%s\n' "${f#/}"; fi
+    done > "$tmp/list"
+    log "paquet Odoo $(dpkg-query -W -f='${Version}' odoo) reconstitué pour la VM de test ($(wc -l < "$tmp/list") entrées)"
+    tar -cf - -C "$tmp" DEBIAN -C / --no-recursion -T "$tmp/list"
+    ;;
 agent-update)
     testvm_only agent-update
     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -607,7 +626,7 @@ agent-update)
 provision)
     testvm_only provision
     [[ -x /usr/local/sbin/odooguard-provision ]] || die "odooguard-provision absent (lancer agent-update)"
-    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    tmp=$(mktemp -d -p /var/tmp odooguard-provision.XXXXXX); trap 'rm -rf "$tmp"' EXIT
     tar -x -C "$tmp" --no-same-owner -f -
     log "préparation de la VM de test"
     /usr/local/sbin/odooguard-provision "$tmp"

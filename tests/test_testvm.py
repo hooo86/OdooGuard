@@ -2,6 +2,7 @@
 
 import io
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -121,3 +122,37 @@ def test_agent_provision_refused_without_test_flag(tmp_path):
                       .replace("CONF=/etc/odooguard-agent.conf", f"CONF={conf}"))
     r = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 1 and "réservé à la VM de test" in r.stderr
+
+
+@pytest.mark.skipif(subprocess.run(["dpkg", "-s", "hostname"], capture_output=True).returncode != 0,
+                    reason="dpkg ou le paquet hostname absent")
+def test_odoo_package_rebuilds_installable_deb(tmp_path, monkeypatch):
+    """odoo-package (appliqué ici au petit paquet « hostname ») -> flux -> deb valide, sans /etc."""
+    agent = open(os.path.join(ROOT, "server", "odooguard-agent")).read()
+    block = agent.split("\nodoo-package)\n", 1)[1].split("\n    ;;\n", 1)[0]
+    block = re.sub(r"\bodoo\b", "hostname", block)
+    run = tmp_path / "run.sh"
+    run.write_text("#!/bin/bash\nset -euo pipefail\nlog(){ :; }; die(){ echo \"$*\" >&2; exit 1; }\n" + block)
+
+    class FakeAgent:
+        def __init__(self, t):
+            pass
+
+        def _cmd(self, verb):
+            assert verb == "odoo-package"
+            return ["bash", str(run)]
+    monkeypatch.setattr(testvm, "Agent", FakeAgent)
+    buf = io.BytesIO()
+    testvm._bundle_writer({"plan.env": b"A=1\n"}, testvm.Target("odoo", "x"))(buf)
+    buf.seek(0)
+    with tarfile.open(fileobj=buf) as t:
+        names = t.getnames()
+        t.extractall(tmp_path / "out", filter="fully_trusted")
+    assert "plan.env" in names and "odoo-pkg/DEBIAN/control" in names
+    assert not any(n.startswith("odoo-pkg/etc") for n in names)
+    control = (tmp_path / "out/odoo-pkg/DEBIAN/control").read_text()
+    assert "Status:" not in control and "Package: hostname" in control
+    deb = tmp_path / "x.deb"
+    r = subprocess.run(["dpkg-deb", "-Zgzip", "-z1", "--root-owner-group", "--build",
+                        str(tmp_path / "out/odoo-pkg"), str(deb)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

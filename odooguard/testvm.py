@@ -27,7 +27,7 @@ import signal
 import socket
 import subprocess
 import tarfile
-import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -171,28 +171,77 @@ def _tar(files: dict[str, bytes]) -> bytes:
     return bio.getvalue()
 
 
-def _send(agent: Agent, verb: str, payload: bytes, timeout: float = 7200) -> str:
-    """Envoie ``payload`` à l'agent et journalise sa sortie au fil de l'eau."""
+def _send(agent: Agent, verb: str, payload: bytes | None = None, timeout: float = 7200,
+          writer=None) -> str:
+    """Envoie ``payload`` (ou ce qu'écrit ``writer(flux)``) à l'agent et journalise
+    sa sortie au fil de l'eau."""
     cmd = agent._cmd(verb)
-    with tempfile.TemporaryFile() as src:
-        src.write(payload)
-        src.seek(0)
-        proc = subprocess.Popen(cmd, stdin=src, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        lines = []
-        deadline = time.monotonic() + timeout
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lines: list[str] = []
+
+    def reader():
         assert proc.stdout is not None
         for raw in proc.stdout:
             line = raw.decode("utf-8", "replace").rstrip()
             lines.append(line)
             if line and not line.startswith("{"):
                 log.info("%s", line)
-            if time.monotonic() > deadline:
-                proc.kill()
-                raise OdooGuardError(f"{verb} : délai dépassé", "command")
-        code = proc.wait()
+    th = threading.Thread(target=reader, daemon=True)
+    th.start()
+    assert proc.stdin is not None
+    try:
+        if writer is not None:
+            writer(proc.stdin)
+        elif payload is not None:
+            proc.stdin.write(payload)
+    except BrokenPipeError:
+        pass  # l'agent s'est arrêté : son message d'erreur suit
+    finally:
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+    try:
+        code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        raise OdooGuardError(f"{verb} : délai dépassé", "command") from None
+    th.join(timeout=30)
     if code != 0:
         raise OdooGuardError(f"{verb} en échec sur la VM : " + " | ".join(l for l in lines[-6:] if l), "command")
     return "\n".join(lines)
+
+
+def _bundle_writer(files: dict[str, bytes], source: Target | None):
+    """Écrit le plan puis, si ``source`` est donné, le paquet Odoo de server01
+    (verbe odoo-package) sous ``odoo-pkg/``, en flux, sans fichier intermédiaire."""
+    def write(stream):
+        with tarfile.open(fileobj=stream, mode="w|") as out:
+            for name, data in files.items():
+                info = tarfile.TarInfo(name)
+                info.size, info.mode, info.mtime = len(data), 0o644, int(time.time())
+                out.addfile(info, io.BytesIO(data))
+            if source is None:
+                return
+            src = subprocess.Popen(Agent(source)._cmd("odoo-package"), stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE)
+            assert src.stdout is not None
+            n = 0
+            with tarfile.open(fileobj=src.stdout, mode="r|") as pkg:
+                for m in pkg:
+                    name = m.name.lstrip("./")
+                    if not name or ".." in name.split("/"):
+                        continue
+                    m.name = "odoo-pkg/" + name
+                    if m.islnk():
+                        m.linkname = "odoo-pkg/" + m.linkname.lstrip("./")
+                    out.addfile(m, pkg.extractfile(m) if m.isfile() else None)
+                    n += 1
+            err = src.stderr.read().decode(errors="replace") if src.stderr else ""
+            if src.wait() != 0 or not n:
+                raise OdooGuardError(f"paquet Odoo de server01 indisponible : {err.strip()[-300:]}", "command")
+            log.info("paquet Odoo de server01 transmis (%d entrées)", n)
+    return write
 
 
 def agent_update(target: Target) -> None:
@@ -268,7 +317,18 @@ def prepare(cfg: Config, auditor, *, fallback: bool = False, modules: bool = Tru
                                  "« Préparer la VM » avec un compte et son mot de passe "
                                  f"(Réglages → VM de test). Détail : {text[-200:]}", "usage") from None
         raise
-    out = _send(Agent(t), "provision", _tar(build_plan(inv, cfg.source.pg_version, fallback)))
+    try:
+        vm_odoo = Agent(t).call_json("sysinfo", timeout=300).get("odoo", "")
+    except OdooGuardError:
+        vm_odoo = ""
+    # Version absente ou différente : le paquet installé sur server01 est repris tel quel
+    # (les anciennes versions ne sont plus téléchargeables sur nightly.odoo.com).
+    source = cfg.source if vm_odoo != inv.get("odoo") else None
+    if source is not None:
+        log.info("Odoo %s sur la VM, %s sur server01 : reprise du paquet de server01",
+                 vm_odoo or "absent", inv.get("odoo"))
+    out = _send(Agent(t), "provision",
+                writer=_bundle_writer(build_plan(inv, cfg.source.pg_version, fallback), source))
     summary = next((l for l in reversed(out.splitlines()) if l.startswith("{")), "{}")
     dirs = [d for d in module_dirs(inv.get("addons_path") or "")]
     pushed = []
