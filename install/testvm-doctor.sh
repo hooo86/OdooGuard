@@ -99,6 +99,7 @@ done
 ok "bibliothèques vérifiées : $(echo $deps | wc -w)"
 
 step "4. Version d'Odoo et base testée"
+command -v wkhtmltopdf >/dev/null || bad "wkhtmltopdf absent : impression PDF impossible (installer la même version que server01)"
 echo "  Odoo installé : $(dpkg-query -W -f='${Version}' odoo 2>/dev/null)   <- doit être IDENTIQUE à « dpkg -l odoo » sur server01"
 DB="${1:-}"
 if [[ -z "$DB" ]]; then
@@ -124,7 +125,18 @@ systemctl restart odoo
 code=000
 for i in $(seq 1 30); do
     sleep 2
-    code=$(curl -s -o /tmp/doctor-login.html -w '%{http_code}' "http://127.0.0.1:8069/web/login?db=$DB" || true)
+    code=$(python3 - "http://127.0.0.1:8069/web/login?db=$DB" <<'PY'
+import sys, urllib.request, urllib.error
+try:
+    r = urllib.request.urlopen(sys.argv[1], timeout=60); body = r.read(); code = r.status
+except urllib.error.HTTPError as e:
+    body = e.read(); code = e.code
+except Exception:
+    body = b""; code = 0
+open("/tmp/doctor-login.html", "wb").write(body)
+print(f"{code:03d}")
+PY
+)
     [[ "$code" != 000 ]] && break
 done
 if [[ "$code" == 200 ]] && grep -q 'name="login"' /tmp/doctor-login.html; then
