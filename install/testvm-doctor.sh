@@ -114,8 +114,19 @@ ghosts=$(q "select name from ir_module_module where state='installed'" | while r
     [[ -n "$found" ]] || echo -n "$m "; done)
 [[ -z "$ghosts" ]] && ok "tous les modules installés dans la base sont présents sur la VM" \
     || bad "modules installés dans la base mais ABSENTS de la VM : $ghosts"
-refs=$(q "select id||':'||coalesce(bundle,'')||':'||path from ir_asset where path like '%website_payment%' and active")
-[[ -n "$refs" ]] && echo "  règles d'interface vers website_payment : $refs"
+# Règles d'interface (ir_asset) orphelines : créées par un module désinstallé depuis,
+# elles réclament ses fichiers et font échouer toutes les pages (« Unallowed to fetch
+# files from addon X »). Désactivées sur la copie de test seulement.
+orph=$(q "select a.id||' '||d.module||' '||a.path from ir_asset a join ir_model_data d on d.model='ir.asset' and d.res_id=a.id
+          join ir_module_module m on m.name=d.module where a.active and m.state<>'installed'")
+if [[ -n "$orph" ]]; then
+    echo "$orph" | sed 's/^/      orpheline : /'
+    q "update ir_asset a set active=false from ir_model_data d, ir_module_module m where d.model='ir.asset' and d.res_id=a.id
+       and m.name=d.module and a.active and m.state<>'installed'" >/dev/null
+    fix "$(echo "$orph" | wc -l) règle(s) d'interface orpheline(s) désactivée(s) (copie de test) — SERVER01 A LES MÊMES"
+else
+    ok "aucune règle d'interface orpheline"
+fi
 n=$(q "delete from ir_attachment where url like '/web/assets/%' returning 1" | grep -c 1)
 fix "cache d'interface vidé ($n fichiers)"
 
