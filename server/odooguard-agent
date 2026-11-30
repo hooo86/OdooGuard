@@ -601,6 +601,9 @@ odoo-package)
         [[ -f "/var/lib/dpkg/info/odoo.$f" ]] && install -m 755 "/var/lib/dpkg/info/odoo.$f" "$tmp/DEBIAN/$f"
     done
     dpkg -L odoo | grep -vE '^/etc(/|$)|^/\.$' | while IFS= read -r f; do
+        # Lien vers un dossier (/lib -> usr/lib sous Debian « merged-usr ») : non archivé ;
+        # ses fichiers le sont à leur chemin, et l'extraction recrée de vrais dossiers.
+        if [[ -L "$f" && -d "$f" ]]; then continue; fi
         if [[ -e "$f" || -L "$f" ]]; then printf '%s\n' "${f#/}"; fi
     done > "$tmp/list"
     log "paquet Odoo $(dpkg-query -W -f='${Version}' odoo) reconstitué pour la VM de test ($(wc -l < "$tmp/list") entrées)"
