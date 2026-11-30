@@ -187,3 +187,36 @@ def test_inventory_falls_back_to_backup(cfg, monkeypatch):
     assert inv["apt_python"] == ["python3-yaml"] and inv["wkhtml_pkg"] == "wkhtmltox"
     assert inv["pip"] == ["pandas==1.5.3"] and "sauvegarde" in inv["source"]
     assert testvm.module_dirs(inv["addons_path"]) == ["/x/lnhc"]
+
+
+def test_prepare_pushes_modules_without_prompt(cfg, monkeypatch):
+    """Préparation automatique : modules réinstallés sans confirmation interactive."""
+    import odooguard.restore as restore_mod
+    cfg.file_sources = ["/usr/lib/python3/dist-packages/odoo/lnhc", "/var/lib/odooguard-export"]
+    inv = {**INV, "source": "server01 (en direct)"}
+    monkeypatch.setattr(testvm, "inventory", lambda c: inv)
+    monkeypatch.setattr(testvm, "agent_update", lambda t: None)
+    monkeypatch.setattr(testvm, "web_check", lambda t: "Odoo répond")
+    monkeypatch.setattr(testvm, "_send", lambda *a, **k: '{"provision": "ok", "warnings": 0, "changes": 2, "odoo": "17.0.20250110"}')
+
+    class FakeAgent:
+        def __init__(self, t):
+            pass
+
+        def call_json(self, *a, **k):
+            return {"odoo": "17.0.20250110"}
+
+        def call(self, *a, **k):
+            return None
+    monkeypatch.setattr(testvm, "Agent", FakeAgent)
+    pushed = {}
+
+    def push_files(self, **kw):
+        restore_mod.confirm_destructive(action="x", expected=kw["target_name"], force=kw["force"],
+                                        confirm=kw["confirm"], description="d")
+        pushed.update(kw)
+    monkeypatch.setattr(restore_mod.Restorer, "push_files", push_files)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
+    res = testvm.prepare(cfg, None)
+    assert pushed["paths"] == ["/usr/lib/python3/dist-packages/odoo/lnhc"] and pushed["confirm"] == "testvm"
+    assert res["modules"] == ["/usr/lib/python3/dist-packages/odoo/lnhc"] and "prête" in res["message"]

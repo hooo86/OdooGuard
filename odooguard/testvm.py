@@ -433,7 +433,7 @@ def prepare(cfg: Config, auditor, *, fallback: bool = False, modules: bool = Tru
         if backed:
             log.info("modules de server01 depuis la dernière sauvegarde des fichiers : %s", ", ".join(backed))
             Restorer(cfg, auditor).push_files(target_name=t.name, when=None, paths=backed,
-                                              force=True, confirm=None)
+                                              force=True, confirm=t.name)
             pushed = backed
     Agent(t).call("odoo-start", timeout=120, check=False)
     import json
