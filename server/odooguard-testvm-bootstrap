@@ -1,0 +1,42 @@
+#!/bin/bash
+# =============================================================================
+# odooguard-testvm-bootstrap - amorçage de la VM de test, lancé UNE fois par
+# OdooGuard avec le compte et le mot de passe saisis dans le tableau de bord
+# (jamais enregistrés). Installe l'agent et autorise la clé d'OdooGuard ; tout
+# le reste (PostgreSQL, Odoo, Python...) passe ensuite par l'agent (verbe provision).
+#
+#   bash odooguard-testvm-bootstrap <IP d'OdooGuard>     (en root, depuis le dossier
+#                                                         qui contient les fichiers)
+# =============================================================================
+set -euo pipefail
+OG_IP="${1:?adresse IP de OdooGuard manquante}"
+[[ "$OG_IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "IP invalide" >&2; exit 1; }
+[[ $EUID -eq 0 ]] || { echo "doit tourner en root" >&2; exit 1; }
+HERE="$(cd "$(dirname "$0")" && pwd)"
+cd /
+
+# Jamais sur la production
+if command -v psql >/dev/null && runuser -u postgres -- psql -XAtc "show archive_command" 2>/dev/null | grep -q pgbackrest; then
+    echo "REFUS : cette machine archive ses WAL avec pgBackRest, c'est la PRODUCTION" >&2; exit 1
+fi
+
+for f in odooguard-agent odooguard-provision; do
+    install -m 755 "$HERE/$f" "/usr/local/sbin/.$f.new"
+    mv -f "/usr/local/sbin/.$f.new" "/usr/local/sbin/$f"
+done
+ACONF=/etc/odooguard-agent.conf
+[[ -f "$ACONF" ]] || install -m 644 "$HERE/odooguard-agent.conf.example" "$ACONF"
+sed -i '/^ALLOW_TEST_DROP=/d' "$ACONF"; echo 'ALLOW_TEST_DROP=yes' >> "$ACONF"
+
+install -d -m 700 /root/.ssh
+touch /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys
+key=$(cut -d' ' -f1,2 "$HERE/id_agent.pub")
+grep -qF "$key" /root/.ssh/authorized_keys \
+    || echo "restrict,from=\"$OG_IP\",command=\"/usr/local/sbin/odooguard-agent\" $(cat "$HERE/id_agent.pub")" >> /root/.ssh/authorized_keys
+
+# root doit pouvoir se connecter PAR CLÉ (commande forcée) ; on ne touche à rien si c'est déjà permis
+if [[ "$(sshd -T 2>/dev/null | awk '/^permitrootlogin/{print $2}')" == "no" ]]; then
+    echo "PermitRootLogin forced-commands-only" > /etc/ssh/sshd_config.d/odooguard.conf
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+fi
+echo "AMORCAGE-OK $(hostname)"

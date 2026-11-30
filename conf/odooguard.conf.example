@@ -186,5 +186,8 @@ tolerance = 0.10
 max_staleness_days = 7
 start_odoo = yes
 http_timeout = 300
+# Avant chaque test : VM remise à l'image de server01 par l'agent (même version d'Odoo,
+# bibliothèques Python, wkhtmltopdf, modules depuis la dernière sauvegarde des fichiers)
+prepare = yes
 # Critique si aucun test réussi depuis 8 jours
 max_age = 691200

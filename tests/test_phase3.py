@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import os
 
 import pytest
 
@@ -86,6 +87,8 @@ def _tester(cfg, monkeypatch, control, http_level="ok"):
     monkeypatch.setattr(restoretest, "http_check",
                         lambda url, db, t: restoretest.Check("Odoo démarre, /web/login répond", http_level, url))
     cfg.targets["testvm"].odoo_url = "http://vm:8069"
+    from odooguard import testvm
+    monkeypatch.setattr(testvm, "prepare", lambda c, a, **k: {"message": "VM de test prête", "warnings": 0})
     h = History(cfg.history_db)
     return restoretest.RestoreTester(cfg, Auditor(h, cfg.audit_log), h)
 
@@ -239,3 +242,47 @@ def test_write_manifest(cfg, tmp_path):
     head = json.load(open(os.path.join(d.path, "MANIFEST.json")))
     assert head["files_sha256"] == hashlib.sha256(tsv).hexdigest()
     assert head["pgbackrest_last_backup"] == "20261123-010000F" and head["file_count"] == 2
+
+
+def test_restore_test_prepare_failure_is_warning(cfg, monkeypatch):
+    from odooguard import testvm
+    t = _tester(cfg, monkeypatch, GOOD)
+    monkeypatch.setattr(restoretest.notify, "dispatch", lambda *a, **k: None)
+
+    def boom(*a, **k):
+        raise OdooGuardError("agent ancien", "usage")
+    monkeypatch.setattr(testvm, "prepare", boom)
+    rep = t.run(databases=["A"], point="2026-11-22 16:00")
+    first = rep["databases"][0]["checks"][0]
+    assert first["name"] == "Préparation de la VM de test" and first["level"] == "warning"
+    assert rep["level"] == "warning"
+
+
+def test_restore_test_orphan_assets_warning(cfg, monkeypatch):
+    t = _tester(cfg, monkeypatch, GOOD)
+    orig = restoretest.Restorer.restore_db
+
+    def with_orphans(self, **kw):
+        return {**orig(self, **kw), "orphan_assets": ["website_payment:website_payment/static/x.js"]}
+    monkeypatch.setattr(restoretest.Restorer, "restore_db", with_orphans)
+    r = t.test_one("A", WHEN)
+    c = next(c for c in r["checks"] if c["name"] == "Règles d'interface orphelines")
+    assert c["level"] == "warning" and "production" in c["detail"]
+
+
+def test_worker_testvm_prepare_uses_and_erases_secrets(cfg, monkeypatch):
+    from odooguard import settings, testvm
+    seen = {}
+    monkeypatch.setattr(testvm, "bootstrap", lambda c, u, pw, rpw="": seen.update(user=u, pw=pw, rpw=rpw))
+    monkeypatch.setattr(testvm, "prepare", lambda c, a, **k: {"message": "VM de test prête", **k})
+    tok = settings.stash_secret(cfg, "S3cret!")
+    h = History(cfg.history_db)
+    jid = h.job_create("ada", "admin", "testvm-prepare", {"ssh_user": "hbadi", "password_token": tok})
+    denied = h.job_create("op", "operateur", "testvm-prepare", {})
+    jobs.worker(cfg, h, once=True)
+    jobs.worker(cfg, h, once=True)
+    assert h.job_get(jid)["status"] == "success", h.job_get(jid)["error"]
+    assert seen == {"user": "hbadi", "pw": "S3cret!", "rpw": ""}
+    assert not os.listdir(settings._secrets_dir(cfg))  # secret effacé après usage
+    assert "S3cret!" not in open(h.job_get(jid)["log_path"]).read()
+    assert h.job_get(denied)["status"] == "failed"

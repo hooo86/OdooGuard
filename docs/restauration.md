@@ -162,6 +162,30 @@ sudo odooguard restore files --path /etc/odoo --push --target odoo --force
 
 ---
 
+### A6. Copie restaurée : « Unallowed to fetch files from addon … is not installed »
+
+Toutes les pages d'Odoo (même la connexion) répondent « Internal Server Error », et le
+journal d'Odoo montre `Unallowed to fetch files from addon website_payment … not installed`.
+Cause : des **règles d'interface** (table `ir_asset`) créées par un module désinstallé
+depuis sont restées actives ; les versions récentes d'Odoo 17 refusent alors de
+construire l'interface.
+
+- **Copies de test** : OdooGuard les désactive à la neutralisation, et le rapport du test
+  le signale (« Règles d'interface orphelines »).
+- **Production** : elle a les mêmes règles. Elle fonctionne tant que sa version d'Odoo
+  est ancienne, mais **la prochaine mise à jour d'Odoo la mettra en panne**. Les désactiver
+  (sauvegarde de la base d'abord, hors heures de travail) :
+
+  ```bash
+  cd / && runuser -u postgres -- psql -d LNHC_Prod_2025 -c "SELECT a.id, d.module, a.path FROM ir_asset a JOIN ir_model_data d ON d.model='ir.asset' AND d.res_id=a.id JOIN ir_module_module m ON m.name=d.module WHERE a.active AND m.state<>'installed';"
+  ```
+
+  puis, après vérification de la liste :
+
+  ```bash
+  cd / && runuser -u postgres -- psql -d LNHC_Prod_2025 -c "UPDATE ir_asset a SET active=false FROM ir_model_data d, ir_module_module m WHERE d.model='ir.asset' AND d.res_id=a.id AND m.name=d.module AND a.active AND m.state<>'installed';"
+  ```
+
 ## Partie B — SANS OdooGuard (outil cassé ou VM OdooGuard perdue)
 
 OdooGuard n'est qu'un chef d'orchestre : pgBackRest et restic sont des outils standard, et

@@ -33,6 +33,12 @@
 #   db-list-test                   bases de test « ogtest_* » (JSON)          [VM de test]
 #   db-drop-test NOM               supprime une base de test « ogtest_* »     [VM de test]
 #                                  et son filestore ; refusé sauf ALLOW_TEST_DROP=yes
+#   sysinfo                        inventaire en lecture seule (JSON) : système, Odoo,
+#                                  PostgreSQL, wkhtmltopdf, addons_path, paquets Python
+#   agent-update                   remplace l'agent et odooguard-provision (tar sur
+#                                  l'entrée standard)                         [VM de test]
+#   provision                      prépare la VM à l'image de server01 (tar du plan sur
+#                                  l'entrée standard, voir odooguard-provision) [VM de test]
 # =============================================================================
 set -euo pipefail
 umask 027
@@ -82,6 +88,14 @@ pg_failure_diag() {
     return 0
 }
 psql_q() { as_pg psql -XAtq "$@"; }
+# Verbes réservés à la VM de test : ALLOW_TEST_DROP=yes ET pas d'archivage pgBackRest
+# (server01 archive ses WAL : jamais de préparation ni de mise à jour sur la production).
+testvm_only() {
+    [[ "$ALLOW_TEST_DROP" == "yes" ]] || die "$1 réservé à la VM de test (ALLOW_TEST_DROP=yes)"
+    if as_pg psql -XAtc "show archive_command" 2>/dev/null | grep -q pgbackrest; then
+        die "$1 refusé : cette machine archive ses WAL avec pgBackRest (production)"
+    fi
+}
 
 log "appel : ${cmd:0:300}"
 
@@ -455,10 +469,16 @@ fs-import)
     done
     [[ -n "$owner" ]] || die "chemin non autorisé pour fs-import : $path"
     if [[ -e "$path" ]]; then
-        mv "$path" "${path}.avant_restauration_${TS}"
-        log "$path renommé avant restauration"
+        if [[ "$ALLOW_TEST_DROP" == "yes" ]]; then
+            # VM de test : copie de la production, rien à conserver (évite l'accumulation
+            # d'anciennes copies des modules à chaque test)
+            rm -rf -- "$path"
+        else
+            mv "$path" "${path}.avant_restauration_${TS}"
+            log "$path renommé avant restauration"
+        fi
     fi
-    install -d -m 750 "$path"
+    install -d -m 755 "$path"
     tar -x -C "$path" --no-same-owner -f -
     chown -R "$owner" "$path"
     echo "{\"path\": $(json_str "$path"), \"status\": \"ok\"}"
@@ -467,7 +487,22 @@ neutralize)
     valid_db "$1"
     log "neutralisation de $1"
     runuser -u "$ODOO_USER" -- "$ODOO_BIN" neutralize -c "$ODOO_CONF" -d "$1" >/dev/null
-    echo "{\"neutralized\": $(json_str "$1")}"
+    # Règles d'interface (ir_asset) laissées actives par un module désinstallé depuis :
+    # elles réclament ses fichiers et font échouer toutes les pages (« Unallowed to fetch
+    # files from addon X ») avec les versions récentes d'Odoo. Désactivées sur la copie.
+    orphans=$(as_pg psql -XAtq -d "$1" <<'SQL' 2>/dev/null || true
+with o as (
+  update ir_asset a set active = false
+    from ir_model_data d, ir_module_module m
+   where d.model = 'ir.asset' and d.res_id = a.id and m.name = d.module
+     and a.active and m.state <> 'installed'
+  returning d.module || ':' || a.path as p)
+select coalesce(string_agg(p, ' '), '') from o;
+SQL
+)
+    as_pg psql -XAtq -d "$1" -c "delete from ir_attachment where url like '/web/assets/%'" >/dev/null 2>&1 || true
+    [[ -n "$orphans" ]] && log "règles d'interface orphelines désactivées sur $1 : $orphans"
+    echo "{\"neutralized\": $(json_str "$1"), \"orphan_assets\": $(json_str "$orphans")}"
     ;;
 pg-restore-cluster)
     valid_ver "$1"; valid_cluster "$2"
@@ -504,6 +539,78 @@ pg-restore-cluster)
     point=$(grep -h -E "recovery stopping|last completed transaction" "/var/log/postgresql/postgresql-$ver-$cluster.log" 2>/dev/null | tail -1 || true)
     log "instance restaurée ; ancienne instance : ${old:-aucune}"
     echo "{\"status\": \"ok\", \"old_datadir\": $(json_str "$old"), \"recovery_point\": $(json_str "$point")}"
+    ;;
+sysinfo)
+    python3 - "$ODOO_CONF" <<'PY'
+import json, os, re, shutil, subprocess, sys
+def sh(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=120).stdout.strip()
+    except Exception:
+        return ""
+osr = {}
+try:
+    for line in open("/etc/os-release"):
+        k, _, v = line.strip().partition("=")
+        osr[k] = v.strip('"')
+except OSError:
+    pass
+pkgs = {}
+for line in sh("dpkg-query", "-W", "-f=${Package}\t${Version}\t${db:Status-Abbrev}\n").splitlines():
+    parts = line.split("\t")
+    if len(parts) == 3 and parts[2].startswith("ii"):
+        pkgs[parts[0]] = parts[1]
+addons = ""
+try:
+    for line in open(sys.argv[1]):
+        m = re.match(r"\s*addons_path\s*=\s*(.+)", line)
+        if m:
+            addons = m.group(1).strip()
+except OSError:
+    pass
+wk = next((p for p in ("wkhtmltox", "wkhtmltopdf") if p in pkgs), "")
+free = {}
+for d in ("/var/lib/postgresql", "/var/lib/odoo", "/"):
+    if os.path.isdir(d):
+        free[d] = shutil.disk_usage(d).free
+print(json.dumps({
+    "os_id": osr.get("ID", ""), "version_id": osr.get("VERSION_ID", ""),
+    "codename": osr.get("VERSION_CODENAME", ""), "arch": sh("dpkg", "--print-architecture"),
+    "odoo": pkgs.get("odoo", ""),
+    "pg_versions": sorted(d for d in os.listdir("/usr/lib/postgresql") if d.isdigit())
+                   if os.path.isdir("/usr/lib/postgresql") else [],
+    "wkhtml_pkg": wk, "wkhtml_version": pkgs.get(wk, ""),
+    "addons_path": addons,
+    "apt_python": sorted(p for p in pkgs if p.startswith("python3-")),
+    "pip": sh("python3", "-m", "pip", "freeze", "--all").splitlines(),
+    "free": free,
+}))
+PY
+    ;;
+agent-update)
+    testvm_only agent-update
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    tar -x -C "$tmp" --no-same-owner -f -
+    for f in odooguard-agent odooguard-provision; do
+        [[ -f "$tmp/$f" ]] || die "agent-update : $f absent du paquet"
+        head -1 "$tmp/$f" | grep -q '^#!/bin/bash' || die "agent-update : $f invalide"
+        bash -n "$tmp/$f" || die "agent-update : $f a une erreur de syntaxe"
+    done
+    for f in odooguard-agent odooguard-provision; do
+        # copie puis renommage : le script en cours d'exécution n'est pas modifié sur place
+        install -m 755 "$tmp/$f" "/usr/local/sbin/.$f.new"
+        mv -f "/usr/local/sbin/.$f.new" "/usr/local/sbin/$f"
+    done
+    log "agent et odooguard-provision mis à jour"
+    echo '{"agent_update": "ok"}'
+    ;;
+provision)
+    testvm_only provision
+    [[ -x /usr/local/sbin/odooguard-provision ]] || die "odooguard-provision absent (lancer agent-update)"
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    tar -x -C "$tmp" --no-same-owner -f -
+    log "préparation de la VM de test"
+    /usr/local/sbin/odooguard-provision "$tmp"
     ;;
 *)
     die "verbe inconnu : $verb"

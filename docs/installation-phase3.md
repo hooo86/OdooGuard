@@ -32,6 +32,58 @@ Seule la dernière est conservée (`keep_last`), pour consultation manuelle sur 
 
 ## 2. Préparation de la VM de test (192.168.8.82)
 
+### 2.0 Méthode automatique (recommandée)
+
+Il suffit d'une VM **Debian de même version que server01**, joignable en SSH, avec un
+compte à mot de passe, et d'un disque assez grand (base + filestore, × 2, + 20 Go).
+
+1. Mettre à jour l'agent de **server01** (verbe `sysinfo`, lecture seule, qui donne
+   les versions à reproduire) :
+
+   ```bash
+   sudo install -m 755 server/odooguard-agent /usr/local/sbin/odooguard-agent
+   ```
+
+2. Enregistrer l'empreinte SSH de la VM sur OdooGuard (une fois) :
+
+   ```bash
+   sudo -u odooguard sh -c 'ssh-keyscan 192.168.8.82 >> ~/.ssh/known_hosts'
+   ```
+
+3. **Réglages → VM de test** : adresse, URL d'Odoo (`http://192.168.8.82:8069`),
+   enregistrer. Puis, dans **Préparer la VM automatiquement**, saisir l'utilisateur SSH,
+   son mot de passe et, si ce compte n'a pas `sudo`, le mot de passe root. Cliquer sur
+   **Préparer la VM**.
+
+Les mots de passe servent une seule fois, à installer l'agent et autoriser la clé
+d'OdooGuard (`restrict,from=<OdooGuard>,command=odooguard-agent`) ; ils ne sont jamais
+enregistrés (fichier temporaire effacé dès la lecture, jamais dans le journal). Ensuite,
+via l'agent et sans mot de passe :
+
+| Étape | Détail |
+|---|---|
+| Système | doit être identique à server01 (sinon arrêt : réinstaller la VM) |
+| Pare-feu | ouvert le temps des téléchargements, rétabli à la fin |
+| PostgreSQL | même version majeure (dépôt pgdg), rôle `odoo` |
+| Odoo | **exactement** la version de server01 (nightly.odoo.com), bloquée (`apt-mark hold`) |
+| Python | paquets `python3-*` de server01, puis bibliothèques pip aux mêmes versions |
+| wkhtmltopdf | même paquet que server01 (wkhtmltox ou Debian) |
+| Configuration | `addons_path` de server01 ; aucun cron, aucun courriel, plusieurs bases |
+| Modules | dossiers de modules de server01 depuis la dernière sauvegarde des fichiers |
+| Contrôle | Odoo répond sur l'URL renseignée |
+
+La préparation est **refaite avant chaque test de restauration** (`prepare = yes` dans
+`[restore_test]`) : un module ou une bibliothèque ajouté sur server01 est reporté sur
+la VM sans intervention. Elle ne fait rien quand tout est déjà en ordre.
+
+L'agent refuse `provision` et `agent-update` sur toute machine qui n'a pas
+`ALLOW_TEST_DROP=yes` ou qui archive ses WAL avec pgBackRest : jamais sur server01.
+
+Le pare-feu (point 6 ci-dessous) reste à poser à la main une fois la VM prête. La
+préparation l'ouvre puis le rétablit à chaque passage.
+
+### 2.1 Méthode manuelle (référence)
+
 La VM doit être **isolée** : une copie de la production ne doit jamais pouvoir écrire aux
 clients, appeler une API externe ou être prise pour la production.
 

@@ -924,6 +924,28 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             return err
         return queue(request, user, role, "testvm-test", {}, target="vm-test")
 
+    @app.post("/vm-test/prepare")
+    async def vm_test_prepare(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        c = fresh_cfg()
+        ssh_user = (form.get("ssh_user") or "").strip()
+        params = {"ssh_user": ssh_user, "fallback": form.get("fallback") == "1"}
+        try:
+            if ssh_user:
+                if not form.get("ssh_password"):
+                    raise OdooGuardError("mot de passe du compte SSH manquant", "usage")
+                params["password_token"] = settings.stash_secret(c, form["ssh_password"])
+                if form.get("root_password"):
+                    params["root_password_token"] = settings.stash_secret(c, form["root_password"])
+        except OdooGuardError as exc:
+            return page(request, "vm_test.html", user=user, v=testvm_values(c), target_name=c.restore_test.target,
+                        prod_host=c.source.host, error=str(exc))
+        return queue(request, user, role, "testvm-prepare", params, target="vm-test")
+
     # ---- surveillance (seuils, services, sécurité)
     MON_FIELDS = ("disk_warn_pct", "disk_crit_pct", "services_local", "failed_logins_warn",
                   "failed_logins_window", "keep_days")

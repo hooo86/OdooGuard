@@ -1,0 +1,259 @@
+#!/bin/bash
+# =============================================================================
+# odooguard-provision - prépare la VM de test à l'image de server01.
+# Appelé UNIQUEMENT par l'agent (verbe « provision », VM de test seulement), avec le
+# dossier où l'agent a extrait le plan envoyé par OdooGuard :
+#   plan.env         clés=valeurs (validées ici, jamais exécutées)
+#   apt-python.txt   paquets python3-* installés sur server01
+#   pip.txt          « nom==version » de server01 (pip freeze)
+#
+# Étapes (chacune ne fait rien si c'est déjà en ordre) :
+#   système identique à server01 ; pare-feu ouvert le temps des téléchargements ;
+#   PostgreSQL (même version majeure) ; Odoo (MÊME version, bloquée) ; paquets
+#   Python apt puis pip ; wkhtmltopdf ; configuration d'Odoo sûre (aucun cron,
+#   aucun courriel) ; dossiers des modules ; redémarrage d'Odoo.
+# Sortie : lignes « ### étape », « [ok] », « [fix] », « [!!] », puis un JSON final.
+# =============================================================================
+set -uo pipefail
+umask 022
+cd /
+IN="${1:?dossier du plan}"
+export DEBIAN_FRONTEND=noninteractive
+ODOO_CONF=/etc/odoo/odoo.conf
+WARN=0; FAIL=0; CHANGED=0
+step() { echo "### $*"; }
+ok()   { echo "  [ok]  $*"; }
+fix()  { echo "  [fix] $*"; CHANGED=$((CHANGED+1)); }
+warn() { echo "  [!!]  $*"; WARN=$((WARN+1)); }
+fatal(){ echo "  [ÉCHEC] $*"; summary 1; }
+summary() {
+    python3 - "$1" "$WARN" "$CHANGED" "$(dpkg-query -W -f='${Version}' odoo 2>/dev/null)" <<'PY'
+import json, sys
+print(json.dumps({"provision": "failed" if sys.argv[1] == "1" else "ok", "warnings": int(sys.argv[2]),
+                  "changes": int(sys.argv[3]), "odoo": sys.argv[4]}))
+PY
+    exit "$1"
+}
+
+# --- plan : clés connues, valeurs validées ----------------------------------
+declare -A P
+while IFS='=' read -r k v; do
+    [[ -z "$k" || "$k" == \#* ]] && continue
+    case "$k" in
+        OS_ID|OS_VERSION_ID|CODENAME|PG_VERSION|ODOO_VERSION|ODOO_SERIES|WKHTML_PKG|WKHTML_VERSION|ADDONS_PATH|MODULE_DIRS|ODOO_FALLBACK) ;;
+        *) fatal "clé inconnue dans le plan : $k" ;;
+    esac
+    [[ "$v" =~ ^[A-Za-z0-9_.:+~,/\ -]*$ ]] || fatal "valeur invalide pour $k"
+    P[$k]="$v"
+done < "$IN/plan.env"
+for k in OS_ID OS_VERSION_ID PG_VERSION ODOO_VERSION ODOO_SERIES; do
+    [[ -n "${P[$k]:-}" ]] || fatal "plan incomplet : $k"
+done
+[[ "${P[PG_VERSION]}" =~ ^[0-9]{2}$ ]] || fatal "version PostgreSQL invalide"
+[[ "${P[ODOO_SERIES]}" =~ ^[0-9]{2}\.[0-9]$ ]] || fatal "série Odoo invalide"
+
+# --- 1. système ---------------------------------------------------------------
+step "1. Système"
+. /etc/os-release
+if [[ "$ID" != "${P[OS_ID]}" || "$VERSION_ID" != "${P[OS_VERSION_ID]}" ]]; then
+    fatal "système $ID $VERSION_ID, server01 est en ${P[OS_ID]} ${P[OS_VERSION_ID]} : réinstaller la VM avec le même système"
+fi
+ok "$PRETTY_NAME, identique à server01"
+free_gb=$(( $(df -B1G --output=avail /var/lib 2>/dev/null | tail -1) ))
+[[ $free_gb -ge 20 ]] && ok "espace libre sous /var/lib : ${free_gb} Go" \
+    || warn "seulement ${free_gb} Go libres sous /var/lib : la restauration risque de remplir le disque"
+
+# --- 2. pare-feu : ouvert le temps des téléchargements, rétabli à la fin ------
+step "2. Accès aux dépôts"
+FW_SAVED=""
+if command -v nft >/dev/null && nft list ruleset 2>/dev/null | grep -qE 'hook output.*policy drop'; then
+    FW_SAVED=$(mktemp /root/nftables.avant-preparation.XXXXXX)
+    nft list ruleset > "$FW_SAVED"
+    nft flush ruleset
+    trap 'nft -f "$FW_SAVED" && rm -f "$FW_SAVED"' EXIT
+    fix "pare-feu ouvert le temps de la préparation (rétabli à la fin)"
+fi
+fetch() {  # URL FICHIER : téléchargement sans curl ni wget
+    python3 - "$1" "$2" <<'PY'
+import sys, urllib.request
+try:
+    with urllib.request.urlopen(sys.argv[1], timeout=120) as r, open(sys.argv[2], "wb") as f:
+        while True:
+            b = r.read(1 << 20)
+            if not b:
+                break
+            f.write(b)
+except Exception as e:
+    print(f"téléchargement impossible ({sys.argv[1]}) : {e}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+apt_updated=0
+apt_update() { [[ $apt_updated == 1 ]] && return 0; apt-get update -q >/dev/null 2>&1 && apt_updated=1; }
+installed() { dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null | grep -q '^ii'; }
+apt_install() {  # paquets... (tente le lot, puis un par un)
+    local need=() p
+    for p in "$@"; do installed "$p" || need+=("$p"); done
+    [[ ${#need[@]} -eq 0 ]] && return 0
+    apt_update || { warn "apt-get update a échoué (accès Internet ?)"; return 1; }
+    if apt-get install -y -q "${need[@]}" >/dev/null 2>&1; then fix "installé : ${need[*]}"; return 0; fi
+    local bad=()
+    for p in "${need[@]}"; do apt-get install -y -q "$p" >/dev/null 2>&1 && fix "installé : $p" || bad+=("$p"); done
+    [[ ${#bad[@]} -eq 0 ]] || { warn "non installables : ${bad[*]}"; return 1; }
+}
+apt_update && ok "dépôts apt joignables" || warn "dépôts apt injoignables : seules les étapes sans téléchargement aboutiront"
+apt_install rsync python3-pip ca-certificates gnupg postgresql-common >/dev/null
+
+# --- 3. PostgreSQL --------------------------------------------------------------
+step "3. PostgreSQL ${P[PG_VERSION]}"
+PGV="${P[PG_VERSION]}"
+if ! installed "postgresql-$PGV"; then
+    if ! apt-cache policy "postgresql-$PGV" 2>/dev/null | grep -q 'Candidate: [0-9]'; then
+        /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >/dev/null 2>&1 \
+            && fix "dépôt apt.postgresql.org ajouté" || warn "ajout du dépôt PostgreSQL impossible"
+        apt_updated=0; apt_update
+    fi
+    apt_install "postgresql-$PGV" || fatal "installation de postgresql-$PGV impossible"
+else
+    ok "postgresql-$PGV installé"
+fi
+if ! pg_lsclusters -h 2>/dev/null | awk -v v="$PGV" '$1==v && $2=="main"' | grep -q .; then
+    pg_createcluster "$PGV" main --start >/dev/null && fix "instance $PGV/main créée"
+fi
+systemctl enable --now "postgresql@$PGV-main" >/dev/null 2>&1
+pg_lsclusters -h | awk -v v="$PGV" '$1==v && $2=="main" && $4=="online"' | grep -q . \
+    && ok "instance $PGV/main en service" || fatal "instance PostgreSQL $PGV/main arrêtée"
+if [[ "$(runuser -u postgres -- psql -XAtc "select count(*) from pg_roles where rolname='odoo'")" != 1 ]]; then
+    runuser -u postgres -- createuser --createdb odoo && fix "rôle PostgreSQL odoo créé"
+else
+    ok "rôle PostgreSQL odoo"
+fi
+
+# --- 4. Odoo : exactement la version de server01 ---------------------------------
+step "4. Odoo ${P[ODOO_VERSION]}"
+want="${P[ODOO_VERSION]}"; have=$(dpkg-query -W -f='${Version}' odoo 2>/dev/null || true)
+if [[ "$have" == "$want" ]]; then
+    ok "Odoo $have, identique à server01"
+else
+    apt-mark unhold odoo >/dev/null 2>&1
+    deb=$(mktemp --suffix=.deb)
+    url="https://nightly.odoo.com/${P[ODOO_SERIES]}/nightly/deb/odoo_${want}_all.deb"
+    if fetch "$url" "$deb" && apt_update && apt-get install -y -q --allow-downgrades "$deb" >/dev/null 2>&1; then
+        fix "Odoo ${have:-absent} -> $want"
+    elif [[ "${P[ODOO_FALLBACK]:-no}" == "yes" ]]; then
+        warn "Odoo $want introuvable sur nightly.odoo.com : dernière version ${P[ODOO_SERIES]} installée à la place"
+        fetch "https://nightly.odoo.com/odoo.key" /tmp/odoo.key && gpg --dearmor < /tmp/odoo.key > /usr/share/keyrings/odoo-archive-keyring.gpg
+        echo "deb [signed-by=/usr/share/keyrings/odoo-archive-keyring.gpg] https://nightly.odoo.com/${P[ODOO_SERIES]}/nightly/deb/ ./" \
+            > /etc/apt/sources.list.d/odoo.list
+        apt_updated=0; apt_update
+        apt-get install -y -q odoo >/dev/null 2>&1 || fatal "installation d'Odoo impossible"
+    else
+        rm -f "$deb"
+        fatal "Odoo $want introuvable ($url). Sur server01 : copier /var/cache/apt/archives/odoo_${want}_all.deb, ou cocher « accepter une autre version » (déconseillé)"
+    fi
+    rm -f "$deb"
+fi
+apt-mark hold odoo >/dev/null 2>&1 && ok "version d'Odoo bloquée (pas de mise à jour automatique)"
+systemctl stop odoo >/dev/null 2>&1
+
+# --- 5. paquets Python ---------------------------------------------------------------
+step "5. Bibliothèques Python"
+if [[ -s "$IN/apt-python.txt" ]]; then
+    mapfile -t want_apt < <(grep -E '^python3-[a-z0-9.+-]+$' "$IN/apt-python.txt")
+    missing=(); for p in "${want_apt[@]}"; do installed "$p" || missing+=("$p"); done
+    if [[ ${#missing[@]} -gt 0 ]]; then apt_install "${missing[@]}"
+    else ok "paquets python3-* de server01 présents (${#want_apt[@]})"; fi
+fi
+if [[ -s "$IN/pip.txt" ]]; then
+    norm() { tr 'A-Z_' 'a-z-'; }
+    declare -A HAVE
+    while IFS='=' read -r n _ v; do HAVE["$(echo "$n" | norm)"]="$v"; done \
+        < <(python3 -m pip freeze --all 2>/dev/null | grep '==')
+    # Seules les bibliothèques ABSENTES sont installées (à la version de server01) :
+    # une version différente fournie par Debian n'est pas remplacée (risque de casser apt).
+    todo=(); bad=(); diff=()
+    while IFS= read -r line; do
+        [[ "$line" =~ ^([A-Za-z0-9_.-]+)==([A-Za-z0-9_.+!-]+)$ ]] || continue
+        n="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"; k=$(echo "$n" | norm)
+        case "$k" in pip|setuptools|wheel|distribute) continue ;; esac
+        if [[ -z "${HAVE[$k]:-}" ]]; then todo+=("$n==$v")
+        elif [[ "${HAVE[$k]}" != "$v" ]]; then diff+=("$n ${HAVE[$k]} (server01 : $v)"); fi
+    done < "$IN/pip.txt"
+    [[ ${#diff[@]} -eq 0 ]] || echo "  [i]   ${#diff[@]} bibliothèque(s) de version différente, laissée(s) en l'état : ${diff[*]:0:8}"
+    if [[ ${#todo[@]} -eq 0 ]]; then
+        ok "aucune bibliothèque pip de server01 ne manque"
+    else
+        for spec in "${todo[@]}"; do
+            if python3 -m pip install -q --no-deps --break-system-packages "$spec" >/dev/null 2>&1; then
+                fix "pip : $spec"
+            else
+                bad+=("$spec")
+            fi
+        done
+        chmod -R a+rX /usr/local/lib/python3*/dist-packages 2>/dev/null
+        [[ ${#bad[@]} -eq 0 ]] || warn "pip : non installables : ${bad[*]}"
+    fi
+fi
+apt_install poppler-utils tesseract-ocr >/dev/null 2>&1 || true
+
+# --- 6. wkhtmltopdf (impression PDF) --------------------------------------------------
+step "6. wkhtmltopdf"
+wk="${P[WKHTML_PKG]:-}"; wkv="${P[WKHTML_VERSION]:-}"
+if [[ -z "$wk" ]]; then
+    ok "absent de server01 : non installé"
+elif [[ "$wk" == wkhtmltopdf ]]; then
+    installed wkhtmltopdf && ok "wkhtmltopdf présent" || apt_install wkhtmltopdf
+elif [[ "$(dpkg-query -W -f='${Version}' wkhtmltox 2>/dev/null)" == "$wkv" ]]; then
+    ok "wkhtmltox $wkv, identique à server01"
+else
+    v="${wkv#*:}"; tag="${v%.*}"   # 1:0.12.6.1-3.bookworm -> 0.12.6.1-3
+    deb=$(mktemp --suffix=.deb)
+    if fetch "https://github.com/wkhtmltopdf/packaging/releases/download/$tag/wkhtmltox_${v}_$(dpkg --print-architecture).deb" "$deb" \
+       && apt-get install -y -q "$deb" >/dev/null 2>&1; then
+        fix "wkhtmltox $wkv"
+    else
+        warn "wkhtmltox $wkv introuvable : wkhtmltopdf de Debian installé à la place"
+        apt_install wkhtmltopdf
+    fi
+    rm -f "$deb"
+fi
+
+# --- 7. configuration d'Odoo (copie sûre : ni crons, ni courriels) ---------------------
+step "7. Configuration d'Odoo"
+[[ -f "$ODOO_CONF" ]] || fatal "$ODOO_CONF absent après l'installation d'Odoo"
+[[ -f "$ODOO_CONF.avant-preparation" ]] || cp -a "$ODOO_CONF" "$ODOO_CONF.avant-preparation"
+for d in ${P[MODULE_DIRS]:-}; do
+    [[ "$d" == /* && "$d" != *..* ]] || continue
+    [[ -d "$d" ]] || { install -d -m 755 "$d"; fix "dossier de modules créé : $d"; }
+done
+setopt() {
+    if grep -qxF "$1 = $2" "$ODOO_CONF"; then return; fi
+    if grep -qE "^;?\s*$1\s*=" "$ODOO_CONF"; then sed -i -E "s|^;?\s*$1\s*=.*|$1 = $2|" "$ODOO_CONF"
+    else sed -i "/^\[options\]/a $1 = $2" "$ODOO_CONF"; fi
+    fix "$1 = $2"
+}
+[[ -n "${P[ADDONS_PATH]:-}" ]] && setopt addons_path "${P[ADDONS_PATH]}"
+setopt max_cron_threads 0
+setopt smtp_server 127.0.0.1
+setopt smtp_port 2
+setopt dbfilter '.*'
+setopt list_db True
+ok "configuration sûre (aucun cron, aucun courriel, plusieurs bases)"
+# Agent : dossiers des modules réinstallables depuis OdooGuard (avant chaque test)
+ACONF=/etc/odooguard-agent.conf
+ip="/etc/odoo:odoo:odoo"
+for d in ${P[MODULE_DIRS]:-}; do [[ "$d" == /* && "$d" != *..* ]] && ip+=" $d:root:root"; done
+ip+=" /var/lib/odoo/.local/share/Odoo/filestore:odoo:odoo"
+touch "$ACONF"
+if ! grep -qxF "IMPORT_PATHS=\"$ip\"" "$ACONF"; then
+    sed -i '/^IMPORT_PATHS=/d' "$ACONF"; echo "IMPORT_PATHS=\"$ip\"" >> "$ACONF"; fix "agent : IMPORT_PATHS = modules de server01"
+fi
+grep -qx 'ALLOW_TEST_DROP=yes' "$ACONF" || { sed -i '/^ALLOW_TEST_DROP=/d' "$ACONF"; echo 'ALLOW_TEST_DROP=yes' >> "$ACONF"; fix "agent : ALLOW_TEST_DROP=yes"; }
+
+# --- 8. démarrage --------------------------------------------------------------------
+step "8. Démarrage d'Odoo"
+systemctl enable odoo >/dev/null 2>&1
+systemctl restart odoo
+sleep 5
+systemctl is-active --quiet odoo && ok "Odoo démarré" || warn "Odoo ne démarre pas : journalctl -u odoo"
+summary 0

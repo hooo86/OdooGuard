@@ -879,3 +879,27 @@ def test_warning_column_in_form(web):
     client, hist = web
     html = client("ada").get("/surveillance").text
     assert 'name="files_warn"' in html and "Avertissement" in html and 'placeholder="0.8"' in html and '<span class="unit">heures</span>' in html
+
+
+def test_testvm_prepare_job_secrets_not_stored(web):
+    import json as _json
+    client, hist = web
+    ada = client("ada")
+    html = ada.get("/vm-test").text
+    assert "Préparer la VM" in html and 'name="root_password"' in html
+    tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    r = ada.post("/vm-test/prepare", data={"csrf": tok, "ssh_user": "hbadi", "ssh_password": "S3cret!",
+                                           "root_password": "R00t!"}, follow_redirects=False)
+    assert r.status_code == 303
+    job = hist.jobs_recent(1)[0]
+    params = _json.loads(job["params"]) if isinstance(job["params"], str) else job["params"]
+    assert job["kind"] == "testvm-prepare" and params["ssh_user"] == "hbadi"
+    assert "S3cret!" not in _json.dumps(params) and "R00t!" not in _json.dumps(params)
+    assert len(params["password_token"]) == 32 and len(params["root_password_token"]) == 32
+    # un compte sans mot de passe est refusé ; sans compte, préparation par l'agent
+    r = ada.post("/vm-test/prepare", data={"csrf": tok, "ssh_user": "hbadi"}, follow_redirects=False)
+    assert r.status_code == 200 and "mot de passe" in r.text
+    r = ada.post("/vm-test/prepare", data={"csrf": tok}, follow_redirects=False)
+    assert r.status_code == 303
+    assert client("lea").post("/vm-test/prepare", data={"csrf": tok}, follow_redirects=False).status_code in (303, 403) \
+        and hist.jobs_recent(1)[0]["user"] == "ada"

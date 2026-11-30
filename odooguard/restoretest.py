@@ -22,6 +22,7 @@ lecture y sont faites (``db-report``) pour comparaison.
 from __future__ import annotations
 
 import datetime as dt
+import http.cookiejar
 import json
 import logging
 import os
@@ -135,8 +136,11 @@ def http_check(url: str, db: str, timeout: int) -> Check:
     deadline = time.monotonic() + timeout
     last = ""
     while time.monotonic() < deadline:
+        # Odoo mémorise la base (?db=) dans un cookie de session puis redirige :
+        # sans cookies, la redirection boucle (comme un navigateur sans cookies).
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
         try:
-            with urllib.request.urlopen(full, timeout=30) as resp:
+            with opener.open(full, timeout=30) as resp:
                 body = resp.read(200_000).decode("utf-8", "replace")
                 if resp.status == 200 and 'name="login"' in body:
                     return Check("Odoo démarre, /web/login répond", "ok", f"HTTP 200 sur {full}")
@@ -165,7 +169,12 @@ class RestoreTester:
         when = parse_time(point or s.point)
         dbs = databases or s.databases
         started = time.time()
+        prep = self.prepare_vm()
         results = [self.test_one(db, when) for db in dbs]
+        if prep.get("level") != "ok":
+            for r in results:
+                r["checks"].insert(0, Check("Préparation de la VM de test", prep["level"], prep["message"]).as_dict())
+                r["level"] = max((r["level"], prep["level"]), key=LEVELS.get)
         overall = max((r["level"] for r in results), key=LEVELS.get, default="critical")
         report = {"started_at": started, "ended_at": time.time(), "point": when.isoformat(),
                   "target": f"{target.name} ({target.host})", "level": overall,
@@ -177,6 +186,22 @@ class RestoreTester:
             notify.dispatch(self.cfg, overall, title, format_report(report), key="restore-test",
                             history=self.history, force_all=True, category="test")
         return report
+
+    def prepare_vm(self) -> dict:
+        """VM mise à l'image de server01 avant le test (Odoo, Python, modules) : un
+        module mis à jour sur server01 ne fait plus échouer le test."""
+        if not self.settings.prepare:
+            return {"level": "ok", "message": "préparation désactivée"}
+        from odooguard import testvm
+        try:
+            res = testvm.prepare(self.cfg, self.auditor)
+        except Exception as exc:  # noqa: BLE001 - le test est tenté malgré tout
+            log.warning("préparation de la VM de test : %s", exc)
+            return {"level": "warning", "message": f"préparation impossible, test tenté sur la VM en l'état : "
+                                                   f"{str(exc).splitlines()[0][:300]}"}
+        if res.get("warnings"):
+            return {"level": "warning", "message": res["message"] + " (détail : journal du test)"}
+        return {"level": "ok", "message": res["message"]}
 
     def save(self, report: dict) -> str:
         d = os.path.join(self.cfg.state_dir, "reports")
@@ -260,6 +285,16 @@ class RestoreTester:
         checks.append(Check("Copie neutralisée", "ok" if neutral else "critical",
                             "database.is_neutralized = True" if neutral else
                             "la base n'est pas marquée neutralisée : NE PAS démarrer Odoo dessus"))
+
+        # Règles d'interface orphelines (désactivées sur la copie, présentes en production)
+        orphans = rep.get("orphan_assets") or []
+        if orphans:
+            checks.append(Check(
+                "Règles d'interface orphelines", "warning",
+                f"{len(orphans)} règle(s) d'un module désinstallé désactivée(s) sur la copie "
+                f"({', '.join(orphans[:4])}). La production a les mêmes : à la prochaine mise à "
+                f"jour d'Odoo, ses pages risquent l'erreur « Unallowed to fetch files from addon » "
+                f"(voir docs/restauration.md, règles d'interface orphelines)"))
 
         # Odoo et /web/login
         if not neutral:

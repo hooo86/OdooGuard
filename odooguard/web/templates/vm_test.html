@@ -35,7 +35,33 @@
     <button type="submit">{{ icon('play_arrow') }}Tester la connexion</button>
     <span class="small muted">SSH, agent OdooGuard, état d'Odoo, autorisation de supprimer les bases de test</span>
   </form>
-  <p class="small muted">Préparation complète de la VM : <code>docs/installation-phase3.md</code>, section 2.</p>
+</section>
+<section class="card wizard">
+  <h2>Préparer la VM automatiquement</h2>
+  <p class="small">OdooGuard met la VM à l'image de server01 : même système vérifié, PostgreSQL {{ v.pg_version }},
+    <strong>Odoo de la même version</strong> (bloquée), mêmes bibliothèques Python, wkhtmltopdf,
+    modules du LNHC depuis la dernière sauvegarde, configuration sûre (aucune tâche planifiée, aucun courriel),
+    puis vérifie qu'Odoo répond. Seul prérequis : une VM <strong>Debian de même version que server01</strong>,
+    joignable en SSH, avec accès à Internet le temps de la préparation (le pare-feu de la VM est ouvert puis rétabli).</p>
+  <form method="post" action="/vm-test/prepare" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <fieldset>
+      <legend>Première fois : compte SSH de la VM</legend>
+      <div class="inline-fields">
+        <label>Utilisateur <input name="ssh_user" placeholder="hbadi" autocomplete="off" maxlength="32"></label>
+        <label>Mot de passe <input name="ssh_password" type="password" autocomplete="new-password"></label>
+        <label>Mot de passe root <input name="root_password" type="password" autocomplete="new-password"
+          title="Si le compte n'a pas sudo (connexion root par « su »)"></label>
+      </div>
+      <p class="small muted">Utilisés une seule fois pour installer l'agent OdooGuard et autoriser sa clé, puis effacés :
+        ils ne sont <strong>jamais enregistrés</strong>. Mot de passe root : seulement si le compte n'a pas <code>sudo</code>.
+        Ensuite, laisser ces champs vides : la préparation passe par l'agent, et elle est refaite automatiquement
+        avant chaque test de restauration.</p>
+      <label class="radio"><input type="checkbox" name="fallback" value="1">
+        Si la version exacte d'Odoo de server01 n'est plus téléchargeable, installer la dernière de la même série (déconseillé)</label>
+    </fieldset>
+    <div class="actions"><button type="submit" class="primary">{{ icon('play_arrow') }}Préparer la VM</button></div>
+  </form>
 </section>
 {% endif %}
 {% endblock %}

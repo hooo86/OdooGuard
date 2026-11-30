@@ -225,6 +225,30 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
                 nas.refresh_status(fresh, history)
             except Exception as exc:  # noqa: BLE001
                 log.warning("actualisation de l'état : %s", exc)
+        elif job["kind"] == "testvm-prepare":
+            if not can(job["role"], "admin"):
+                raise OdooGuardError("droits insuffisants (rôle admin requis)", "usage")
+            from odooguard import settings, testvm
+            from odooguard import config as config_mod
+            fresh = config_mod.load(cfg.path)
+            # Mots de passe : fichiers temporaires à usage unique, lus puis effacés ici
+            password = settings.take_secret(fresh, params.get("password_token"))
+            root_password = settings.take_secret(fresh, params.get("root_password_token"))
+            with file_lock(fresh.lock_dir, "restore", wait=0, holder="préparation de la VM de test"):
+                run_id = history.start("testvm-prepare", "manuel")
+                try:
+                    if params.get("ssh_user"):
+                        testvm.bootstrap(fresh, str(params["ssh_user"]), password, root_password)
+                    password = root_password = ""
+                    result = testvm.prepare(fresh, auditor, fallback=bool(params.get("fallback")))
+                except Exception as exc:
+                    history.finish(run_id, "failed", message=str(exc)[:500],
+                                   category=getattr(exc, "category", "error"))
+                    raise
+                history.finish(run_id, "success", message=result["message"], details=result)
+            log.info("%s", result["message"])
+            auditor.record("testvm-prepare", fresh.restore_test.target, "success",
+                           ssh_user=params.get("ssh_user") or "", fallback=bool(params.get("fallback")))
         elif job["kind"] == "restore-test":
             if not can(job["role"], "operateur"):
                 raise OdooGuardError("droits insuffisants (rôle opérateur requis)", "usage")

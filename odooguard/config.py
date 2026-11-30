@@ -154,6 +154,7 @@ class RestoreTestSettings:
     start_odoo: bool = True
     http_timeout: int = 300
     max_age: int = 8 * 86400  # au-delà sans test réussi : critique
+    prepare: bool = True  # avant chaque test : VM mise à l'image de server01 (Odoo, Python, modules)
 
 
 @dataclass
@@ -418,6 +419,7 @@ def load(path: str | None = None, *, strict_perms: bool = True) -> Config:
     t.databases = _split(r.get("restore_test", "databases", "") or "") or list(cfg.databases)
     t.point = r.get("restore_test", "point", t.point)
     t.keep_last = r.int("restore_test", "keep_last", t.keep_last)
+    t.prepare = r.bool("restore_test", "prepare", t.prepare)
     t.tolerance = r.float("restore_test", "tolerance", t.tolerance)
     t.max_staleness_days = r.float("restore_test", "max_staleness_days", t.max_staleness_days)
     t.start_odoo = r.bool("restore_test", "start_odoo", True)

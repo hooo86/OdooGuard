@@ -227,8 +227,9 @@ class Restorer:
                 report["filestore"] = self._restore_filestore(
                     agent, db, as_name, when, root, replace)
             if neutralize:
-                agent.call("neutralize", as_name, timeout=1800)
+                neut = agent.call_json("neutralize", as_name, timeout=1800)
                 report["neutralized"] = True
+                report["orphan_assets"] = [p for p in str(neut.get("orphan_assets") or "").split() if p]
             report["control"] = agent.call_json("db-report", as_name, timeout=600)
         except Exception as exc:
             self.auditor.record("restore-db", f"{target.name}:{as_name}", "failed",
