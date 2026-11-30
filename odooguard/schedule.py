@@ -32,6 +32,7 @@ TIMERS = {
     "odooguard-verify-full.timer": ("Vérification complète", "relecture intégrale (longue)"),
     "odooguard-maintenance.timer": ("Maintenance", "rétention restic (suppression des anciens instantanés)"),
     "odooguard-restore-test.timer": ("Test de restauration", "restauration complète contrôlée sur la VM de test"),
+    "odooguard-self-backup.timer": ("OdooGuard lui-même", "configuration, secrets, historique : reprise d'une installation neuve"),
 }
 DAYS = (("Mon", "lun."), ("Tue", "mar."), ("Wed", "mer."), ("Thu", "jeu."), ("Fri", "ven."),
         ("Sat", "sam."), ("Sun", "dim."))

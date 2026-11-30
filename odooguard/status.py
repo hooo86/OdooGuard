@@ -207,6 +207,21 @@ def compute(cfg: Config, history: History, *, query_source: bool = True) -> dict
                             duration=(ok_t["ended_at"] - ok_t["started_at"]) if ok_t else None,
                             message=t_msg))
 
+    # -------------------------------------------------- sauvegarde d'OdooGuard lui-même
+    ok_s = history.last("self-backup", status="success")
+    last_s = history.last("self-backup")
+    s_max = cfg.max_age.get("self_backup", 2 * 86400)
+    s_age = now - ok_s["ended_at"] if ok_s else None
+    s_level = _level_for_age(s_age, s_max, warn_age(cfg, "self_backup", s_max))
+    s_msg = _age_message("sauvegarde d'OdooGuard", s_age, s_max, base=(ok_s or {}).get("message") or "ok",
+                         warn=warn_age(cfg, "self_backup", s_max)) if ok_s else \
+        "OdooGuard jamais sauvegardé : sans elle, une réinstallation repart de zéro (minuteur odooguard-self-backup)"
+    if not ok_s:
+        s_level = "warning"
+    if last_s and last_s["status"] == "failed":
+        s_level, s_msg = "warning", f"dernière sauvegarde d'OdooGuard en échec : {(last_s.get('message') or '')[:300]}"
+    comps.append(_component("self-backup", s_level, age=s_age, message=s_msg))
+
     # -------------------------------------------------- Veeam, copie hors ligne G:
     comps.extend(external.components(cfg, history, now))
 

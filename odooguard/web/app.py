@@ -41,6 +41,7 @@ COMPONENT_FR = {
     "files": "Filestore / modules / config (restic)", "alerting": "Chaîne d'alerte",
     "disk:repo": "Disque des dépôts", "disk:staging": "Zone de restauration",
     "restore-test": "Test de restauration hebdomadaire",
+    "self-backup": "Sauvegarde d'OdooGuard (configuration, historique)",
 }
 
 

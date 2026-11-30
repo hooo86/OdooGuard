@@ -1,0 +1,10 @@
+[Unit]
+Description=OdooGuard - sauvegarde quotidienne d'OdooGuard (02:47)
+
+[Timer]
+OnCalendar=*-*-* 02:47:00
+Persistent=true
+Unit=odooguard-self-backup.service
+
+[Install]
+WantedBy=timers.target

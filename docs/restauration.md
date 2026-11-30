@@ -88,7 +88,7 @@ Bases : `LNHC_Prod_2025` (production), `LNHC_08_07_26`.
 | La commande `odooguard` est en panne, la VM OdooGuard fonctionne | **B1** | comme A2/A3 | 1-2 h |
 | La VM OdooGuard est perdue | **B2** depuis le NAS, puis **B5** | ≤ 1 h (copie horaire) | 3-5 h |
 | OdooGuard et NAS perdus | **B4** disque hors ligne, ou **B6** Veeam | date de la copie | 3-6 h |
-| Réinstaller OdooGuard et reprendre l'historique | **B5** | — | 2-3 h |
+| Réinstaller OdooGuard et reprendre l'historique (configuration, comptes, clés comprises) | **B5** `odooguard recover` | — | 1-3 h (recopie des dépôts) |
 
 Formats d'heure acceptés par OdooGuard (heure **locale**) : `"2026-11-22 14:30"`,
 `"hier 14:30"`, `"-2h"`. Sans `--time` : l'état le plus récent possible.
@@ -568,48 +568,61 @@ monter en CIFS sur le serveur à reconstruire.
 
 ### B5. Réinstaller OdooGuard et reprendre les sauvegardes existantes
 
-Toutes les sauvegardes, leur historique et la restauration à un instant précis sont
-reprises depuis une copie (NAS ou disque). Il faut **les deux secrets du pli scellé**.
+OdooGuard se sauvegarde lui-même chaque nuit (02:47, page *Planification*,
+« OdooGuard lui-même ») : configuration, phrase pgBackRest, mots de passe (SMTP,
+Telegram, NAS, réplication), comptes du tableau de bord, certificat, **clés SSH**,
+historique, planification. Cette sauvegarde est chiffrée par `restic.pass` et
+recopiée sur le NAS avec les autres. Une installation neuve reprend donc **tout**,
+avec **un seul secret** : `restic.pass` (pli scellé). Les clés SSH étant reprises,
+server01 et la VM de test reconnaissent la nouvelle installation sans rien
+réautoriser (si elle a la **même adresse IP** : la clé n'est acceptée que depuis elle).
 
-1. Ubuntu 24.04, mêmes adresse et nom que l'ancienne VM si possible, disque d'au moins
-   1 To pour `/srv/odooguard`, sources d'OdooGuard dans `/root/odooguard-src`.
+1. Ubuntu 24.04, même adresse (192.168.8.81) et même nom que l'ancienne VM, disque d'au
+   moins 1 To pour `/srv/odooguard`, sources d'OdooGuard dans `/root/odooguard-src`.
 
-2. **Avant l'installation**, remettre les deux secrets (sinon l'installation en crée de
-   nouveaux, incapables de lire les anciennes sauvegardes) :
-
-   ```bash
-   sudo install -d -m 750 /etc/odooguard
-   ```
-   ```bash
-   sudo sh -c 'umask 077; printf "%s" "<restic.pass>" > /etc/odooguard/restic.pass; printf "%s" "<pgbackrest-cipher.pass>" > /etc/odooguard/pgbackrest-cipher.pass'
-   ```
-
-3. Installer OdooGuard (`install/install-odooguard.sh`, puis phases 2 et 3).
-
-4. Monter le NAS (tableau de bord, page *NAS*), services de sauvegarde arrêtés, et
-   recopier les dépôts :
+2. **Avant l'installation**, remettre `restic.pass` (sinon l'installation en crée un
+   nouveau, incapable de lire les anciennes sauvegardes) :
 
    ```bash
-   sudo systemctl stop 'odooguard-*.timer' odooguard-walreceiver.service
-   ```
-   ```bash
-   sudo rsync -a --info=progress2 /mnt/odooguard/nas1/odooguard/pgbackrest/ /srv/odooguard/pgbackrest/ && sudo rsync -a --info=progress2 /mnt/odooguard/nas1/odooguard/restic/ /srv/odooguard/restic/ && sudo chown -R odooguard:odooguard /srv/odooguard/pgbackrest /srv/odooguard/restic
+   sudo install -d -m 700 /etc/odooguard && sudo sh -c 'umask 077; printf "%s" "<restic.pass du pli scellé>" > /etc/odooguard/restic.pass'
    ```
 
-5. Vérifier que les anciennes sauvegardes sont lisibles :
+3. Installer OdooGuard normalement (`install/install-odooguard.sh`, puis phases 2 et 3).
 
-   ```bash
-   sudo odooguard list all
-   ```
-
-6. Nouvelle clé SSH d'OdooGuard : la réautoriser sur server01 (`install/install-server01.sh`)
-   et sur la VM de test (*Préparer la VM* avec un compte et son mot de passe), puis :
+4. **Reprendre** : OdooGuard reconnaît la sauvegarde, montre ce qu'il a trouvé et demande
+   de taper `REPRENDRE`. Depuis le NAS (monté en lecture seule le temps de la reprise) :
 
    ```bash
-   sudo systemctl start odooguard-walreceiver.service && sudo systemctl start odooguard-backup-db@full.service
+   sudo odooguard recover --from //192.168.8.30/odoo --smb-user <compte du NAS>
    ```
 
-   Réactiver la planification depuis le tableau de bord (*Planification*).
+   Depuis un disque USB ou un NAS déjà monté, sans `--from` : recherche automatique
+   dans `/mnt`, `/media` et `/srv/odooguard`, la sauvegarde la plus récente est retenue :
+
+   ```bash
+   sudo odooguard recover
+   ```
+
+   `--dry-run` : reconnaître seulement, sans rien changer.
+
+   La reprise restaure la configuration (l'ancienne est gardée en
+   `/etc/odooguard.avant-reprise-<date>`), réinjecte la phrase pgBackRest, restaure
+   l'historique, les empreintes SSH et la planification, **recopie les dépôts** (bases
+   et fichiers, avec tout leur historique : long), puis relance les services.
+
+5. Contrôler :
+
+   ```bash
+   sudo odooguard list all && sudo odooguard status
+   ```
+
+   Puis lancer une sauvegarde complète (page *Sauvegardes*).
+
+Sans autosauvegarde (installation antérieure à cette fonction) : remettre aussi
+`pgbackrest-cipher.pass` au point 2, recopier les dépôts à la main
+(`/mnt/odooguard/nas1/odooguard/{pgbackrest,restic}/` vers `/srv/odooguard/`), puis
+réautoriser la nouvelle clé SSH sur server01 (`install/install-server01.sh`) et sur la
+VM de test (*Préparer la VM* avec un compte et son mot de passe).
 
 ### B6. Dernier recours : restauration Veeam de la VM entière
 
@@ -651,7 +664,8 @@ opération.
 | Miroir clair des fichiers | `/srv/odooguard/mirror` | (dans restic) |
 | Paquet Odoo exact | `/srv/odooguard/mirror/_paquets` | (dans restic) |
 | Inventaire de server01 (versions, pip, paquets) | `/srv/odooguard/mirror/var/lib/odooguard-export` | (dans restic) |
-| Secrets | `/etc/odooguard/restic.pass`, `/etc/odooguard/pgbackrest-cipher.pass` | **jamais** : pli scellé |
+| Sauvegarde d'OdooGuard lui-même (configuration, secrets sauf `restic.pass`, historique, clés) | instantanés restic marqués `odooguard-self` | (dans restic) |
+| Secret maître | `/etc/odooguard/restic.pass` | **jamais** : pli scellé |
 | Journal d'audit | `/var/log/odooguard/audit.log` | — |
 
 Rétention : bases, 4 semaines (restauration à la seconde près sur toute la période) ;

@@ -45,6 +45,7 @@ BACKUP_UNITS = {
     "db-incr": ("odooguard-backup-db@incr.service", "base : sauvegarde incrémentale"),
     "files": ("odooguard-backup-files.service", "fichiers (filestore, modules, configuration)"),
     "copy": ("odooguard-copy.service", "copie vers les NAS"),
+    "self": ("odooguard-self-backup.service", "OdooGuard lui-même (configuration, historique)"),
 }
 
 

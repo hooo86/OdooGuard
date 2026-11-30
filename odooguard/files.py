@@ -113,8 +113,10 @@ class Restic:
         return self.exec(*args)
 
     def copy_to(self, dest: "Restic") -> Result:
+        # --tag répété = l'un OU l'autre : sauvegardes ET autosauvegarde d'OdooGuard
+        from odooguard.selfbackup import SELF_TAG
         return run([self.cfg.restic_bin, "copy", "--from-repo", self.repo,
-                    "--from-password-file", self.password_file, "--tag", RESTIC_TAG],
+                    "--from-password-file", self.password_file, "--tag", RESTIC_TAG, "--tag", SELF_TAG],
                    env=dest.env)
 
     def restore(self, snapshot: str, target: str, includes: list[str]) -> Result:

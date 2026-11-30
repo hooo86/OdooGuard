@@ -59,6 +59,7 @@ def what_fr(component: str, kind: str) -> str:
     if component.startswith("copy:"):
         return f"copie vers {component[5:]}"
     return {"verify": "vérification des dépôts", "maintenance": "maintenance hebdomadaire",
+            "self-backup": "sauvegarde d'OdooGuard (configuration, historique)",
             "restore": "restauration", "restore-test": "test de restauration"}.get(component, f"{component} ({kind})")
 
 
@@ -495,16 +496,82 @@ def cmd_maintenance(ctx: Ctx) -> int:
 
     def job():
         with file_lock(cfg.lock_dir, "files", wait=3600, holder="maintenance (rétention restic)"):
+            from odooguard import selfbackup
             Restic(cfg).forget(cfg.restic_keep, prune=True)
+            selfbackup.forget(Restic(cfg))
             for d in cfg.destinations.values():
                 if d.enabled:
                     try:
                         dest_mod.preflight(d)
                         dest_mod.restic_for(cfg, d).forget(cfg.restic_keep, prune=True)
+                        selfbackup.forget(dest_mod.restic_for(cfg, d))
                     except OdooGuardError as exc:
                         log.warning("maintenance %s : %s", d.name, exc)
         return {"message": "restic forget --prune effectué"}
     tracked(ctx, "maintenance", "weekly", job)
+    return 0
+
+
+def cmd_self_backup(ctx: Ctx) -> int:
+    """Sauvegarde d'OdooGuard lui-même (configuration, secrets sauf restic.pass, historique)."""
+    from odooguard import selfbackup
+    cfg = ctx.cfg
+
+    def job():
+        with file_lock(cfg.lock_dir, "files", wait=3600, holder="sauvegarde d'OdooGuard"):
+            return selfbackup.self_backup(cfg)
+    r = tracked(ctx, "self-backup", "daily", job)
+    print(r["message"], f"(instantané {r['label']})")
+    return 0
+
+
+def cmd_recover(ctx: Ctx) -> int:
+    """Reprise d'une installation neuve depuis une sauvegarde (NAS, disque, dépôt)."""
+    import getpass
+    from odooguard import selfbackup
+    a = ctx.args
+    location = a.location
+    if not location:
+        found = selfbackup.scan()
+        if not found:
+            print("Aucune sauvegarde OdooGuard trouvée sur les emplacements montés (/mnt, /media, /srv/odooguard).\n"
+                  "Monter le NAS ou brancher le disque, ou indiquer --from //192.168.8.30/odoo --smb-user <compte>.")
+            return 1
+        print("Sauvegardes trouvées (la plus récente d'abord) :")
+        for i, f in enumerate(found, 1):
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(f["mtime"])) if f["mtime"] else "?"
+            print(f"  {i}. {f['base']}  ({f['kind']}, modifiée le {when})")
+        location = found[0]["base"]
+        print(f"Emplacement retenu : {location}")
+    if location.startswith("//"):
+        user = a.smb_user or input("Compte du partage : ")
+        pw = os.environ.get("ODOOGUARD_SMB_PASSWORD") or getpass.getpass(f"Mot de passe de {user} : ")
+        location = selfbackup.mount_smb(location, user, pw, a.smb_domain or "")
+        print(f"partage monté en lecture seule sur {location}")
+    info = selfbackup.detect(location)
+    print(f"Sauvegarde reconnue : {info['kind']} dans {info['base']}")
+    print(f"  bases (pgBackRest) : {', '.join(info['stanzas']) or 'absent'}")
+    print(f"  fichiers et OdooGuard (restic) : {'présent' if info['restic'] else 'absent'}")
+    if info.get("manifest"):
+        m = info["manifest"]
+        print(f"  dernière copie : {m.get('date') or m.get('generated_at') or m.get('texte', '')}")
+    rep = selfbackup.recover(ctx.cfg, info, snapshot=a.snapshot, dry_run=True)
+    src = rep["source"]
+    print(f"Sauvegarde d'OdooGuard du {rep['date'][:19]} (instantané {rep['snapshot']}) : machine "
+          f"{src.get('hostname')}, version {src.get('version') or '?'}, {src.get('files')} fichiers")
+    if a.dry_run:
+        return 0
+    if not a.yes:
+        ans = input("Remplacer la configuration de CETTE installation et recopier les dépôts ? "
+                    "Taper REPRENDRE pour confirmer : ")
+        if ans.strip() != "REPRENDRE":
+            print("abandon")
+            return 1
+    rep = selfbackup.recover(ctx.cfg, info, snapshot=a.snapshot, copy_repos=not a.no_repos)
+    ctx.auditor.record("recover", info["base"], "success", snapshot=rep["snapshot"])
+    for step in rep["steps"]:
+        print(f"  ✓ {step}")
+    print("Reprise terminée. Vérifier : sudo odooguard list all ; sudo odooguard status")
     return 0
 
 
@@ -752,6 +819,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     m = sub.add_parser("maintenance", help="rétention restic (forget --prune)")
     m.set_defaults(func=cmd_maintenance)
+    sb = sub.add_parser("self-backup", help="sauvegarder OdooGuard lui-même (configuration, historique)")
+    sb.set_defaults(func=cmd_self_backup)
+    rc = sub.add_parser("recover", help="reprendre une installation neuve depuis une sauvegarde (root)")
+    rc.add_argument("--from", dest="location",
+                    help="emplacement : dossier (NAS monté, disque, /srv/odooguard) ou partage //hôte/partage ; "
+                         "absent = recherche automatique sur les emplacements montés")
+    rc.add_argument("--smb-user", help="compte du partage SMB (mot de passe demandé)")
+    rc.add_argument("--smb-domain")
+    rc.add_argument("--snapshot", default="latest", help="instantané d'OdooGuard (défaut : le plus récent)")
+    rc.add_argument("--no-repos", action="store_true", help="ne pas recopier les dépôts (déjà en place)")
+    rc.add_argument("--dry-run", action="store_true", help="reconnaître seulement, sans rien changer")
+    rc.add_argument("--yes", action="store_true", help="sans confirmation interactive")
+    rc.set_defaults(func=cmd_recover)
     nf = sub.add_parser("notify-failure", help="(systemd OnFailure) alerter sur l'échec d'une unité")
     nf.add_argument("unit")
     nf.set_defaults(func=cmd_notify_failure)
