@@ -87,8 +87,8 @@ clients, appeler une API externe ou être prise pour la production.
    ```
 
 5. **Agent OdooGuard** : même procédure que pour server01. Lancer
-   `install/install-server01.sh` avec `OG_IP=192.168.8.81`, puis ajouter dans
-   `/etc/odooguard-agent.conf` :
+   `install/install-server01.sh` avec `OG_IP=192.168.8.81`, puis **modifier** dans
+   `/etc/odooguard-agent.conf` (les lignes existent déjà, à `no` et avec d'autres chemins) :
 
    ```bash
    ALLOW_TEST_DROP=yes
