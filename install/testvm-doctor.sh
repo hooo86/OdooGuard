@@ -126,9 +126,11 @@ code=000
 for i in $(seq 1 30); do
     sleep 2
     code=$(python3 - "http://127.0.0.1:8069/web/login?db=$DB" <<'PY'
-import sys, urllib.request, urllib.error
+import sys, urllib.request, urllib.error, http.cookiejar
+# Comme un navigateur : Odoo mémorise la base (?db=) dans un cookie puis redirige.
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 try:
-    r = urllib.request.urlopen(sys.argv[1], timeout=60); body = r.read(); code = r.status
+    r = opener.open(sys.argv[1], timeout=60); body = r.read(); code = r.status
 except urllib.error.HTTPError as e:
     body = e.read(); code = e.code
 except Exception:
