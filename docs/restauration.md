@@ -18,12 +18,9 @@ Bases : `LNHC_Prod_2025` (production), `LNHC_08_07_26`.
 
 À vérifier une fois, puis après chaque changement d'infrastructure.
 
-- [ ] **Pli scellé**, rangé hors de la salle serveur. Il contient :
-  - `restic.pass` (fichiers) et `pgbackrest-cipher.pass` (bases). **Sans eux, aucune
-    sauvegarde n'est lisible, ni par OdooGuard ni par personne** ;
-  - le compte du NAS ;
-  - les mots de passe root de server01, d'OdooGuard et de la VM de test ;
-  - ce document imprimé.
+- [ ] **Pli scellé** complet, rangé hors de la salle serveur : voir la **section 3**
+  (clés et secrets à mettre de côté, et comment les relever). **Sans `restic.pass`,
+  aucune sauvegarde n'est lisible, ni par OdooGuard ni par personne.**
 - [ ] **Dernier test de restauration réussi** de moins d'une semaine (tableau de bord,
   *Tests de restauration*). C'est la seule preuve que les sauvegardes sont restaurables.
 - [ ] **Paquet Odoo sauvegardé** : `ls /srv/odooguard/mirror/_paquets/` sur OdooGuard doit
@@ -74,21 +71,22 @@ Bases : `LNHC_Prod_2025` (production), `LNHC_08_07_26`.
 
 ## 2. Quelle procédure ?
 
-| Situation | Procédure | Perte max. | Durée indicative |
-|---|---|---|---|
-| Quelques enregistrements supprimés ou modifiés par erreur (facture, contact…) | **A1** copie à côté, récupération à la main | aucune | 30-60 min |
-| Une base entière abîmée (mauvaise manipulation massive, import raté) | **A2** remettre la base à un instant | depuis l'instant choisi | 30-60 min |
-| PostgreSQL corrompu, toutes les bases touchées | **A3** remettre l'instance | depuis l'instant choisi | 1-2 h |
-| Un fichier de configuration, un module ou une pièce jointe perdus | **A4** fichiers | dernière sauvegarde des fichiers (≤ 1 h) | 10-30 min |
-| Mise à jour d'Odoo ou d'un module qui casse tout | **A5** retour arrière | depuis la mise à jour | 30-90 min |
-| server01 détruit (disque, VM perdue, ESXi) | **A6** reprise sur un Debian neuf | quelques secondes (WAL) | 2-4 h |
-| Rançongiciel, intrusion sur server01 | **A7** reprise sur machine saine | depuis l'instant avant l'attaque | 3-5 h |
-| Copie restaurée : « Internal Server Error », `Unallowed to fetch files…` | **A8** | — | 10 min |
-| Une restauration a été faite par erreur | **A9** annuler | — | 15 min |
-| La commande `odooguard` est en panne, la VM OdooGuard fonctionne | **B1** | comme A2/A3 | 1-2 h |
-| La VM OdooGuard est perdue | **B2** depuis le NAS, puis **B5** | ≤ 1 h (copie horaire) | 3-5 h |
-| OdooGuard et NAS perdus | **B5** OdooGuard neuf + disque hors ligne (page *Reprise*), ou **B4** sans OdooGuard, ou **B6** Veeam | date de la copie | 3-6 h |
-| Réinstaller OdooGuard et reprendre l'historique (configuration, comptes, clés comprises) | **B5** `odooguard recover` | — | 1-3 h (recopie des dépôts) |
+| Situation | Procédure | Depuis l'interface ? | Perte max. | Durée indicative |
+|---|---|---|---|---|
+| Quelques enregistrements supprimés ou modifiés par erreur (facture, contact…) | **A1** copie à côté, récupération à la main | **oui : G1** | aucune | 30-60 min |
+| Une base entière abîmée (mauvaise manipulation massive, import raté) | **A2** remettre la base à un instant | **oui : G2** (admin) | depuis l'instant choisi | 30-60 min |
+| PostgreSQL corrompu, toutes les bases touchées | **A3** remettre l'instance | non | depuis l'instant choisi | 1-2 h |
+| Un fichier de configuration, un module ou une pièce jointe perdus | **A4** fichiers | non (pièces jointes d'une base : G1/G2) | dernière sauvegarde des fichiers (≤ 1 h) | 10-30 min |
+| Mise à jour d'Odoo ou d'un module qui casse tout | **A5** retour arrière | en partie (base : G2) | depuis la mise à jour | 30-90 min |
+| server01 détruit (disque, VM perdue, ESXi) | **A6** reprise sur un Debian neuf | en partie (préparation : G4) | quelques secondes (WAL) | 2-4 h |
+| Rançongiciel, intrusion sur server01 | **A7** reprise sur machine saine | non | depuis l'instant avant l'attaque | 3-5 h |
+| Copie restaurée : « Internal Server Error », `Unallowed to fetch files…` | **A8** | non | — | 10 min |
+| Une restauration a été faite par erreur | **A9** annuler | non | — | 15 min |
+| Vérifier que les sauvegardes sont restaurables | test de restauration | **oui : G3** | — | 30-60 min |
+| La commande `odooguard` est en panne, la VM OdooGuard fonctionne | **B1** | non | comme A2/A3 | 1-2 h |
+| La VM OdooGuard est perdue | **B2** depuis le NAS, puis **B5** | **oui : G5** (OdooGuard neuf) | ≤ 1 h (copie horaire) | 3-5 h |
+| OdooGuard et NAS perdus | **B5** OdooGuard neuf + disque hors ligne, ou **B4** sans OdooGuard, ou **B6** Veeam | **oui : G5** | date de la copie | 3-6 h |
+| Réinstaller OdooGuard et reprendre l'historique (configuration, comptes, clés comprises) | **B5** | **oui : G5** | — | 1-3 h (recopie des dépôts) |
 
 Formats d'heure acceptés par OdooGuard (heure **locale**) : `"2026-11-22 14:30"`,
 `"hier 14:30"`, `"-2h"`. Sans `--time` : l'état le plus récent possible.
@@ -113,11 +111,160 @@ Règles communes à toutes les procédures A :
 
 ---
 
+## 3. Clés et secrets à mettre de côté
+
+Deux exemplaires : une **feuille imprimée sous pli scellé** (coffre, hors de la salle
+serveur) et, si possible, une **clé USB chiffrée** rangée dans un autre bâtiment.
+**Jamais** sur le NAS ni sur le disque de copie : qui vole la sauvegarde ne doit pas
+trouver la clé avec.
+
+| Secret | Où il est | Indispensable pour | Si on le perd |
+|---|---|---|---|
+| **`restic.pass`** (clé maîtresse) | OdooGuard : `/etc/odooguard/restic.pass` | lire les fichiers ET la sauvegarde d'OdooGuard ; toute reprise (G5, B5), restauration sans OdooGuard (B2, B4) | **sauvegardes de fichiers et d'OdooGuard définitivement illisibles** |
+| **`pgbackrest-cipher.pass`** (phrase des bases) | OdooGuard : `/etc/odooguard/pgbackrest-cipher.pass` | restaurer les bases **sans** OdooGuard (B2, B4) ; reprise « dépôts seulement » (G5) | sans elle et sans la sauvegarde d'OdooGuard : **bases illisibles** (elle est aussi dans la sauvegarde d'OdooGuard, donc récupérable avec `restic.pass`) |
+| Compte et mot de passe du **NAS** (`//192.168.8.30/odoo`) | gestionnaire du NAS | lire les copies (B2, G5 depuis le NAS) | réinitialisation par l'administrateur du NAS |
+| Comptes **admin du tableau de bord** d'OdooGuard | — | utiliser l'interface (après une reprise complète : ce sont les comptes de l'ancienne installation) | `sudo odooguard web-user add <nom>` en ligne de commande |
+| Mots de passe **root** (ou sudo) de server01, d'OdooGuard, de la VM de test | systèmes | commandes de ce document, *Préparer la VM* (G4), reconstruction d'un serveur | réinitialisation par la console de l'ESXi |
+| Accès à l'**ESXi** (et à Veeam s'il est utilisé) | — | brancher un disque USB sur une VM, recréer une VM, B6 | — |
+
+**Inutile de les mettre de côté** (sauvegardés et chiffrés dans la sauvegarde d'OdooGuard,
+récupérés avec `restic.pass`) : clés SSH d'OdooGuard, mot de passe de réplication
+(`pgpass`), mots de passe SMTP, Telegram et NAS enregistrés dans OdooGuard, certificat
+HTTPS (les comptes du tableau de bord sont aussi repris, mais il faut connaître leur mot
+de passe pour se reconnecter : d'où la ligne du tableau). La configuration d'Odoo (`/etc/odoo/odoo.conf`, mot
+de passe maître d'Odoo compris) est dans la sauvegarde des fichiers.
+
+**Relever les deux secrets** (sur OdooGuard), pour les recopier sur la feuille :
+
+```bash
+sudo sh -c 'echo "restic.pass            : $(cat /etc/odooguard/restic.pass)"; echo "pgbackrest-cipher.pass : $(cat /etc/odooguard/pgbackrest-cipher.pass)"'
+```
+
+Les recopier **à l'identique** (64 caractères environ ; attention aux `0`/`O`, `l`/`1`,
+`+`, `/`). Vérifier la feuille : un autre administrateur retape le secret dans un
+fichier temporaire et compare (la commande doit afficher `IDENTIQUE`) :
+
+```bash
+read -rsp "restic.pass recopié : " x; echo; [ "$x" = "$(sudo cat /etc/odooguard/restic.pass)" ] && echo IDENTIQUE || echo DIFFÉRENT
+```
+
+À refaire si un secret change (réinstallation sans reprise). Les deux secrets ne changent
+jamais d'eux-mêmes.
+
+---
+
+## Partie G — Depuis le tableau de bord (interface graphique)
+
+`https://odooguard.lnhc.dz:8443` (ou `https://192.168.8.81:8443`). Chaque action est
+exécutée par le service `odooguard-jobs` : on suit son avancement sur une page
+« Travail n° … » qui se met à jour toute seule (elle peut être fermée sans interrompre
+le travail). Tout est tracé dans *Audit*. Rôles : **opérateur** pour les copies et les
+tests, **admin** pour remplacer une base, préparer la VM et la reprise.
+
+### G1. Récupérer des données dans une copie (sans toucher à la production)
+
+1. Bouton **Restaurer** (en haut de la page *État*) ou menu **Restaurer**.
+2. **Base à restaurer** : `LNHC_Prod_2025`.
+3. **Instant** : *État le plus récent* ou **Instant précis** (date et heure, à la seconde).
+   La fenêtre possible est indiquée sous le champ.
+4. **Destination** : *VM de test* ; laisser **Copie sous un nouveau nom, neutralisée** ;
+   nom proposé automatiquement (`LNHC_Prod_2025_copie_AAAAMMJJ_HHMM`) ou à saisir.
+5. **Pièces jointes** : laisser coché pour avoir aussi les fichiers joints.
+6. **Étape suivante : vérifier** : relire le récapitulatif (base, instant, destination,
+   neutralisation : *oui*), puis **Lancer la restauration**.
+7. À la fin, la page du travail affiche le contrôle de la base (comptages, pièces
+   jointes). Ouvrir `http://192.168.8.82:8069/web/login?db=<nom de la copie>` et
+   récupérer les données (la bande rouge « Base de données neutralisée » est normale).
+
+### G2. Remettre une base de production à un instant donné (admin)
+
+1. **Arrêter Odoo** sur server01 (pas de bouton dans l'interface, volontairement) :
+
+   ```bash
+   sudo -u odooguard ssh -i /etc/odooguard/ssh/id_agent root@192.168.8.80 odoo-stop
+   ```
+
+2. **Restaurer** → base `LNHC_Prod_2025` → **Instant précis** (juste avant l'incident).
+3. **Destination** : *server01* (production) ; choisir **Remplacer la base existante du
+   même nom** ; pièces jointes cochées.
+4. **Étape suivante : vérifier** : le récapitulatif indique *PRODUCTION*, *existe déjà :
+   elle sera renommée …_avant_restauration_<date>* et *Neutralisation : NON*.
+5. **Retaper le nom exact** de la base (`LNHC_Prod_2025`), puis **Lancer la
+   restauration** (bouton rouge).
+6. À la fin : redémarrer Odoo, puis contrôles de la partie C :
+
+   ```bash
+   sudo -u odooguard ssh -i /etc/odooguard/ssh/id_agent root@192.168.8.80 odoo-start
+   ```
+
+Pour annuler ensuite : A9 (l'ancienne base est intacte sous `…_avant_restauration_…`).
+
+### G3. Tester la restauration (preuve que les sauvegardes sont bonnes)
+
+**Tests de restauration** → **Lancer un test maintenant**. OdooGuard prépare la VM de
+test (même version d'Odoo, modules, bibliothèques), restaure la base à « hier 16:00 »
+avec ses pièces jointes, la neutralise, contrôle les comptages, les pièces jointes et la
+page de connexion, puis envoie le rapport. Le test planifié fait la même chose chaque
+semaine (page *Planification*).
+
+### G4. Préparer une VM (de test, ou serveur neuf) à l'image de server01
+
+**Réglages → VM de test** : adresse et URL d'Odoo, **Enregistrer**, puis **Préparer la
+VM automatiquement** : utilisateur SSH, son mot de passe et, si le compte n'a pas
+`sudo`, le mot de passe root (utilisés une fois, jamais enregistrés). OdooGuard installe
+PostgreSQL, **Odoo à la version exacte de server01** (paquet sauvegardé), les
+bibliothèques Python, wkhtmltopdf et les modules, puis vérifie qu'Odoo répond.
+Pour un serveur de production neuf : voir les précautions de A6, point 5.
+
+### G5. Reprendre les sauvegardes sur une installation OdooGuard neuve (disque externe ou NAS)
+
+Prérequis : OdooGuard installé (`install-odooguard.sh`, phases 2 et 3), un compte admin
+du tableau de bord, et **`restic.pass`** (pli scellé). Sur la page *État*, un bandeau
+« Nouvelle installation ? » mène à la page.
+
+1. **Réglages → Reprise et sauvegarde d'OdooGuard**.
+2. **Disque externe** : le brancher sur la VM OdooGuard (ESXi : *Modifier les paramètres
+   → Ajouter un périphérique USB*), cliquer **Rechercher les disques et les
+   sauvegardes**, puis **Monter (lecture seule)** sur la partition du disque (NTFS,
+   exFAT, ext4…). Le disque système n'est jamais proposé ; rien n'est écrit sur le disque.
+   **NAS** : le déclarer et le monter depuis la page *NAS*, puis **Rechercher**.
+3. **Sauvegardes reconnues** : sur la ligne de l'emplacement (`…/OdooGuard` ou
+   `…/odooguard`), saisir **restic.pass** et cliquer **Analyser**. Le résultat indique
+   les bases trouvées, le nombre d'instantanés de fichiers et la date de la dernière
+   sauvegarde d'OdooGuard (un message clair si `restic.pass` ne correspond pas).
+4. **Type de reprise** :
+   - **Complète** (si une sauvegarde d'OdooGuard est trouvée, recommandée) :
+     configuration, secrets, comptes du tableau de bord, clés SSH, historique,
+     planification, puis recopie des dépôts. server01 et la VM de test reconnaissent
+     la nouvelle installation sans rien réautoriser si elle a **la même adresse IP** ;
+   - **Dépôts seulement** (disque copié avant l'autosauvegarde) : saisir aussi la
+     **phrase pgBackRest**.
+5. Ressaisir **restic.pass**, taper **REPRENDRE**, cliquer **Lancer la reprise**.
+   L'avancement s'affiche sur la page. Pendant la reprise, le tableau de bord s'arrête
+   quelques instants : recharger la page. La recopie des dépôts peut durer plusieurs
+   heures.
+6. À la fin (« terminée ») : **se reconnecter** (après une reprise complète, avec les
+   comptes de l'ancienne installation), vérifier *Sauvegardes* et *Historique*, lancer
+   **Sauvegardes → Base : sauvegarde complète**, puis **Démonter** le disque (page
+   *Reprise*) avant de le débrancher.
+
+En cas d'échec, le journal s'affiche sur la page ; la configuration remplacée est
+conservée dans `/etc/odooguard.avant-reprise-<date>`.
+
+### Ce qui reste en ligne de commande
+
+Instance PostgreSQL entière (A3), réinstallation de fichiers, modules ou configuration
+sur server01 (A4), reprise complète d'un serveur détruit (A6, A7), annulation (A9),
+restauration sans OdooGuard (partie B) : opérations rares et lourdes, gardées en ligne
+de commande avec confirmation explicite.
+
+---
+
 ## Partie A — Avec OdooGuard
 
 Toutes les commandes `odooguard` se lancent **sur la VM OdooGuard** (192.168.8.81). Les
-restaurations A1 et A2 sont aussi possibles depuis le tableau de bord, page
-**Restaurer** (assistant en 3 étapes, même code, même journal).
+restaurations A1 et A2 se font aussi depuis le tableau de bord : voir **G1** et **G2**
+(même code, même journal).
 
 ### A1. Récupérer des données sans toucher à la production
 
