@@ -87,7 +87,7 @@ Bases : `LNHC_Prod_2025` (production), `LNHC_08_07_26`.
 | Une restauration a été faite par erreur | **A9** annuler | — | 15 min |
 | La commande `odooguard` est en panne, la VM OdooGuard fonctionne | **B1** | comme A2/A3 | 1-2 h |
 | La VM OdooGuard est perdue | **B2** depuis le NAS, puis **B5** | ≤ 1 h (copie horaire) | 3-5 h |
-| OdooGuard et NAS perdus | **B4** disque hors ligne, ou **B6** Veeam | date de la copie | 3-6 h |
+| OdooGuard et NAS perdus | **B5** OdooGuard neuf + disque hors ligne (page *Reprise*), ou **B4** sans OdooGuard, ou **B6** Veeam | date de la copie | 3-6 h |
 | Réinstaller OdooGuard et reprendre l'historique (configuration, comptes, clés comprises) | **B5** `odooguard recover` | — | 1-3 h (recopie des dépôts) |
 
 Formats d'heure acceptés par OdooGuard (heure **locale**) : `"2026-11-22 14:30"`,
@@ -565,6 +565,10 @@ Le disque contient, sous `OdooGuard\`, la même arborescence qu'un NAS (`pgbackr
 
 Sans Linux : partager `G:\OdooGuard` en lecture seule depuis un poste Windows et le
 monter en CIFS sur le serveur à reconstruire.
+
+**Plus simple, si une VM OdooGuard neuve peut être installée** : brancher le disque sur
+elle et suivre **B5** par le tableau de bord (*Réglages → Reprise*) : tout est repris,
+y compris la possibilité de restaurer ensuite avec OdooGuard (partie A).
 
 ### B5. Réinstaller OdooGuard et reprendre les sauvegardes existantes
 
