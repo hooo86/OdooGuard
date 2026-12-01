@@ -250,17 +250,106 @@ def _chown_tree(path: str, user: str = "odooguard") -> None:
     run(["chown", "-R", f"{user}:{user}", path], check=False)
 
 
+def _say(msg: str) -> None:
+    """Étape de la reprise : journal (affiché en direct dans le tableau de bord)."""
+    log.info("%s", msg)
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def install_secret(src: str, dest: str, ts: str) -> None:
+    """Remplace un secret (restic.pass, phrase pgBackRest) ; l'ancien est gardé à côté."""
+    if os.path.exists(dest):
+        if open(dest, encoding="utf-8").read().strip() == open(src, encoding="utf-8").read().strip():
+            return
+        shutil.copy2(dest, f"{dest}.avant-reprise-{ts}")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    shutil.copyfile(src, dest)
+    os.chmod(dest, 0o600)
+    _chown_tree(dest)
+
+
+def inject_cipher(cipher_file: str) -> int:
+    """Phrase pgBackRest réinjectée dans /etc/pgbackrest/*.conf ; renvoie le nombre de fichiers."""
+    cipher = open(cipher_file, encoding="utf-8").read().strip()
+    n = 0
+    for conf in glob.glob(PGBACKREST_CONFS):
+        text = open(conf, encoding="utf-8").read()
+        if "repo1-cipher-pass=" in text:
+            lines = [f"repo1-cipher-pass={cipher}" if l.startswith("repo1-cipher-pass=") else l
+                     for l in text.splitlines()]
+            with open(conf, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+            n += 1
+    return n
+
+
+SERVICES = ["odooguard-web.service", "odooguard-jobs.service", "odooguard-walreceiver.service",
+            "odooguard-walingest.service"]
+
+
+def stop_services() -> list[str]:
+    run(["systemctl", "stop", *SERVICES], check=False)
+    units = run(["systemctl", "list-units", "--plain", "--no-legend", "odooguard-*.timer"], check=False).stdout
+    timers = [l.split()[0] for l in units.splitlines() if l.strip() and not l.startswith("odooguard-reprise")]
+    if timers:
+        run(["systemctl", "stop", *timers], check=False)
+    return timers
+
+
+def start_services(timers: list[str]) -> None:
+    run(["systemctl", "daemon-reload"], check=False)
+    if timers:
+        run(["systemctl", "start", *timers], check=False)
+    run(["systemctl", "start", *reversed(SERVICES)], check=False)
+
+
+def copy_repositories(info: dict, cfg: Config, report: dict) -> None:
+    for kind, dst in (("pgbackrest", cfg.repo_path), ("restic", cfg.restic_repo)):
+        if info.get(kind) and os.path.realpath(info[kind]) != os.path.realpath(dst):
+            os.makedirs(dst, exist_ok=True)
+            _say(f"recopie du dépôt {kind} : {info[kind]} -> {dst} (peut durer longtemps)")
+            res = run(["rsync", "-a", "--no-owner", "--no-group", "--chmod=Du=rwx,Dg=rx,Do=,Fu=rw,Fg=r,Fo=",
+                       info[kind].rstrip("/") + "/", dst.rstrip("/") + "/"], check=False, timeout=None)
+            if res.returncode not in (0, 24):
+                raise OdooGuardError(f"recopie du dépôt {kind} en échec : {res.stderr[-300:]}", "io")
+            _chown_tree(dst)
+            report["steps"].append(f"dépôt {kind} recopié dans {dst}")
+            _say(f"dépôt {kind} recopié")
+
+
+def recover_repos(cfg: Config, info: dict, *, cipher_file: str | None = None) -> dict:
+    """Reprise SANS sauvegarde d'OdooGuard : seuls les dépôts (bases et fichiers) sont
+    recopiés ; la configuration de cette installation est gardée. Il faut alors que
+    restic.pass et la phrase pgBackRest soient ceux de l'ancienne installation."""
+    if os.geteuid() != 0:
+        raise OdooGuardError("la reprise se lance en root", "usage")
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    report = {"mode": "dépôts seulement", "steps": []}
+    timers = stop_services()
+    try:
+        if cipher_file:
+            install_secret(cipher_file, os.path.join(os.path.dirname(cfg.path), "pgbackrest-cipher.pass"), ts)
+            n = inject_cipher(cipher_file)
+            report["steps"].append(f"phrase pgBackRest installée ({n} fichier(s) de configuration)")
+        copy_repositories(info, cfg, report)
+    finally:
+        start_services(timers)
+    report["steps"].append("services et minuteurs relancés")
+    return report
+
+
 def recover(cfg: Config, info: dict, *, snapshot: str = "latest", copy_repos: bool = True,
-            dry_run: bool = False) -> dict:
+            dry_run: bool = False, password_file: str | None = None) -> dict:
     """Restaure l'installation depuis l'emplacement reconnu ``info`` (root)."""
     from odooguard.files import Restic
     if os.geteuid() != 0 and not dry_run:
         raise OdooGuardError("la reprise se lance en root (sudo odooguard recover …)", "usage")
-    if not os.path.isfile(cfg.restic_password_file):
-        raise OdooGuardError(f"{cfg.restic_password_file} absent : y copier restic.pass (pli scellé)", "usage")
+    password_file = password_file or cfg.restic_password_file
+    if not os.path.isfile(password_file):
+        raise OdooGuardError(f"{password_file} absent : y copier restic.pass (pli scellé)", "usage")
     if not info.get("restic"):
         raise OdooGuardError("pas de dépôt restic à cet emplacement : configuration d'OdooGuard introuvable", "usage")
-    src = Restic(cfg, repo=info["restic"])
+    src = Restic(cfg, repo=info["restic"], password_file=password_file)
     try:
         snaps = self_snapshots(src)
     except OdooGuardError as exc:
@@ -288,12 +377,11 @@ def recover(cfg: Config, info: dict, *, snapshot: str = "latest", copy_repos: bo
         shutil.rmtree(work, ignore_errors=True)
         return report
     ts = time.strftime("%Y%m%d-%H%M%S")
-    run(["systemctl", "stop", "odooguard-web.service", "odooguard-jobs.service",
-         "odooguard-walreceiver.service", "odooguard-walingest.service"], check=False)
-    units = run(["systemctl", "list-units", "--plain", "--no-legend", "odooguard-*.timer"], check=False).stdout
-    timers = [l.split()[0] for l in units.splitlines() if l.strip()]
-    if timers:
-        run(["systemctl", "stop", *timers], check=False)
+    _say(f"sauvegarde d'OdooGuard du {snap['time'][:19]} ({meta.get('hostname')}) : restauration")
+    timers = stop_services()
+    if password_file != cfg.restic_password_file:
+        install_secret(password_file, cfg.restic_password_file, ts)
+        report["steps"].append("restic.pass installé")
 
     # 1. /etc/odooguard (l'actuel est gardé à côté ; restic.pass actuel conservé)
     etc_src = os.path.join(root, os.path.dirname(meta["config"]).lstrip("/"))
@@ -312,15 +400,9 @@ def recover(cfg: Config, info: dict, *, snapshot: str = "latest", copy_repos: bo
     # 2. phrase pgBackRest injectée dans la configuration de pgBackRest
     cipher_file = os.path.join(etc_dst, "pgbackrest-cipher.pass")
     if os.path.isfile(cipher_file):
-        cipher = open(cipher_file, encoding="utf-8").read().strip()
-        for conf in glob.glob(PGBACKREST_CONFS):
-            text = open(conf, encoding="utf-8").read()
-            if "repo1-cipher-pass=" in text:
-                lines = [f"repo1-cipher-pass={cipher}" if l.startswith("repo1-cipher-pass=") else l
-                         for l in text.splitlines()]
-                with open(conf, "w", encoding="utf-8") as fh:
-                    fh.write("\n".join(lines) + "\n")
+        inject_cipher(cipher_file)
         report["steps"].append("phrase de chiffrement pgBackRest réinjectée dans /etc/pgbackrest")
+    _say("configuration et secrets restaurés")
 
     # 3. historique, rapports, known_hosts, planification, audit
     from odooguard import config as config_mod
@@ -358,23 +440,13 @@ def recover(cfg: Config, info: dict, *, snapshot: str = "latest", copy_repos: bo
     if meta.get("timezone"):
         run(["timedatectl", "set-timezone", meta["timezone"]], check=False)
 
+    _say("historique, empreintes SSH et planification restaurés")
     # 4. dépôts recopiés (historique complet des sauvegardes)
-    if copy_repos:
-        for kind, dst in (("pgbackrest", new_cfg.repo_path), ("restic", new_cfg.restic_repo)):
-            if info.get(kind) and os.path.realpath(info[kind]) != os.path.realpath(dst):
-                os.makedirs(dst, exist_ok=True)
-                log.info("recopie du dépôt %s (%s -> %s) : peut être long", kind, info[kind], dst)
-                res = run(["rsync", "-a", "--info=progress2", info[kind].rstrip("/") + "/", dst.rstrip("/") + "/"],
-                          check=False, timeout=None)
-                if res.returncode not in (0, 24):
-                    raise OdooGuardError(f"recopie du dépôt {kind} en échec : {res.stderr[-300:]}", "io")
-                _chown_tree(dst)
-                report["steps"].append(f"dépôt {kind} recopié dans {dst}")
-    shutil.rmtree(work, ignore_errors=True)
-    run(["systemctl", "daemon-reload"], check=False)
-    if timers:
-        run(["systemctl", "start", *timers], check=False)
-    run(["systemctl", "start", "odooguard-walreceiver.service", "odooguard-walingest.service",
-         "odooguard-jobs.service", "odooguard-web.service"], check=False)
+    try:
+        if copy_repos:
+            copy_repositories(info, new_cfg, report)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        start_services(timers)
     report["steps"].append("services et minuteurs relancés")
     return report

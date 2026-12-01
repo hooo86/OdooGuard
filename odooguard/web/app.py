@@ -207,7 +207,10 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                        title="Perte de données maximale — fichiers (7 jours)",
                        threshold=3600, threshold_label="objectif 1 h"),
         ]
+        fresh_install = (history.last("db", status="success") is None
+                         and history.last("files", status="success") is None)
         return page(request, "dashboard.html", user=user, st=load_status(), charts=charts,
+                    fresh_install=fresh_install,
                     runs=history.recent(15), active=history.alerts_active(), speeds=nas_speeds())
 
     @app.get("/partials/status", response_class=HTMLResponse)
@@ -1000,6 +1003,66 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             return page(request, "vm_test.html", user=user, v=testvm_values(c), target_name=c.restore_test.target,
                         prod_host=c.source.host, error=str(exc))
         return queue(request, user, role, "testvm-prepare", params, target="vm-test")
+
+    # ---- reprise d'une installation (disque externe, NAS) et sauvegarde d'OdooGuard
+    def reprise_context(c: Config) -> dict:
+        from odooguard import recovery
+        scan = history.kv_get(recovery.KV_SCAN) or {}
+        analyse = history.kv_get(recovery.KV_ANALYSE) or {}
+        lines = recovery.read_log()
+        selfruns, _ = history.search(component="self-backup", limit=8)
+        return {"scan": scan, "analyse": analyse, "rlog": lines, "rstate": recovery.log_state(lines),
+                "selfruns": selfruns}
+
+    @app.get("/reprise", response_class=HTMLResponse)
+    def reprise(request: Request):
+        user, role, err = require(request, "admin")
+        if err:
+            return err
+        return page(request, "reprise.html", user=user, error=None, **reprise_context(fresh_cfg()))
+
+    @app.get("/partials/reprise-log", response_class=HTMLResponse)
+    def reprise_log(request: Request):
+        user, role, err = require(request, "admin")
+        if err:
+            return err
+        return page(request, "_reprise_log.html", user=user, **reprise_context(fresh_cfg()))
+
+    @app.post("/reprise/{action}")
+    async def reprise_action(request: Request, action: str):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        c = fresh_cfg()
+        try:
+            if action == "scan":
+                return queue(request, user, role, "recovery-scan", {}, target="reprise")
+            if action in ("mount", "umount"):
+                return queue(request, user, role, f"recovery-{action}", {"name": form.get("name", "")[:16]},
+                             target="reprise")
+            location = (form.get("location") or "")[:300]
+            if action == "analyse":
+                params = {"location": location}
+                if form.get("restic_pass"):
+                    params["restic_pass_token"] = settings.stash_secret(c, form["restic_pass"])
+                return queue(request, user, role, "recovery-analyse", params, target="reprise")
+            if action == "start":
+                if (form.get("confirm") or "").strip() != "REPRENDRE":
+                    raise OdooGuardError("taper REPRENDRE pour confirmer la reprise", "usage")
+                mode = form.get("mode", "")
+                if mode not in ("full", "repos"):
+                    raise OdooGuardError("choisir le type de reprise", "usage")
+                params = {"location": location, "mode": mode}
+                if form.get("restic_pass"):
+                    params["restic_pass_token"] = settings.stash_secret(c, form["restic_pass"])
+                if mode == "repos" and form.get("cipher_pass"):
+                    params["cipher_pass_token"] = settings.stash_secret(c, form["cipher_pass"])
+                return queue(request, user, role, "recovery-start", params, target="reprise")
+        except OdooGuardError as exc:
+            return page(request, "reprise.html", user=user, error=str(exc), **reprise_context(c))
+        return page(request, "reprise.html", user=user, error="action inconnue", **reprise_context(c))
 
     # ---- surveillance (seuils, services, sécurité)
     MON_FIELDS = ("disk_warn_pct", "disk_crit_pct", "services_local", "failed_logins_warn",

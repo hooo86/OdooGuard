@@ -1,0 +1,14 @@
+<div id="reprise-log" {% if rstate == 'running' %}hx-get="/partials/reprise-log" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
+  {% if rstate != 'none' %}
+  <section class="card wizard wizard-wide">
+    <h2>{{ icon('history') }}Reprise : avancement</h2>
+    <p>
+      {% if rstate == 'running' %}<span class="badge badge-unknown">… en cours</span> La recopie des dépôts peut durer plusieurs heures (volume des sauvegardes, vitesse du disque). Pendant la reprise, le tableau de bord s'arrête quelques instants : recharger la page s'il ne répond plus.
+      {% elif rstate == 'done' %}<span class="badge badge-ok">✓ terminée</span> Les sauvegardes de l'ancienne installation sont reprises. <strong>Reconnectez-vous</strong> si la configuration a été restaurée (comptes de l'ancienne installation), puis vérifiez la page <a href="/backups">Sauvegardes</a> et lancez une sauvegarde complète de la base.
+      {% elif rstate == 'failed' %}<span class="badge badge-critical">✕ en échec</span> Voir le journal ci-dessous ; la configuration précédente est conservée à côté (<code>/etc/odooguard.avant-reprise-…</code>).
+      {% else %}Dernière reprise (ancienne).{% endif %}
+    </p>
+    <pre class="log">{{ rlog|join('') }}</pre>
+  </section>
+  {% endif %}
+</div>

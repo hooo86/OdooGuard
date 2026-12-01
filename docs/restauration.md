@@ -589,7 +589,22 @@ réautoriser (si elle a la **même adresse IP** : la clé n'est acceptée que de
 
 3. Installer OdooGuard normalement (`install/install-odooguard.sh`, puis phases 2 et 3).
 
-4. **Reprendre** : OdooGuard reconnaît la sauvegarde, montre ce qu'il a trouvé et demande
+4. **Reprendre depuis le tableau de bord** : *Réglages → Reprise et sauvegarde
+   d'OdooGuard* (un bandeau « Nouvelle installation ? » y mène aussi depuis l'État).
+   1. brancher le **disque externe** sur la VM (ESXi : *Ajouter un périphérique USB*) puis
+      **Rechercher les disques et les sauvegardes** ; **Monter (lecture seule)** la
+      partition (NTFS, exFAT, ext4…). Un NAS se monte depuis la page *NAS* ;
+   2. dans *Sauvegardes reconnues*, saisir `restic.pass` (pli scellé) et **Analyser** :
+      bases, nombre d'instantanés, date de la dernière sauvegarde d'OdooGuard ;
+   3. choisir **Complète** (configuration, comptes, clés, historique, puis dépôts) ou
+      **Dépôts seulement** (disque sans sauvegarde d'OdooGuard : saisir alors aussi la
+      phrase pgBackRest), taper `REPRENDRE`, **Lancer la reprise** ; l'avancement
+      s'affiche sur la page (le tableau de bord s'arrête quelques instants pendant la
+      reprise ; après une reprise complète, se reconnecter avec les comptes de
+      l'ancienne installation) ;
+   4. **Démonter** le disque à la fin.
+
+   **Ou en ligne de commande** : OdooGuard reconnaît la sauvegarde, montre ce qu'il a trouvé et demande
    de taper `REPRENDRE`. Depuis le NAS (monté en lecture seule le temps de la reprise) :
 
    ```bash

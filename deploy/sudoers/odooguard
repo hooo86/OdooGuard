@@ -15,3 +15,6 @@ odooguard ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block odooguard-bac
 # Planification des sauvegardes depuis le tableau de bord : programme à liste
 # blanche (minuteurs OdooGuard uniquement, expressions validées par systemd).
 odooguard ALL=(root) NOPASSWD: /usr/local/sbin/odooguard-schedule-helper
+# Reprise d'une installation depuis un disque externe ou un NAS (page Reprise) :
+# programme à liste blanche (disques, montage en lecture seule, analyse, reprise).
+odooguard ALL=(root) NOPASSWD: /usr/local/sbin/odooguard-recover-helper

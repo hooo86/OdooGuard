@@ -555,7 +555,21 @@ def cmd_recover(ctx: Ctx) -> int:
     if info.get("manifest"):
         m = info["manifest"]
         print(f"  dernière copie : {m.get('date') or m.get('generated_at') or m.get('texte', '')}")
-    rep = selfbackup.recover(ctx.cfg, info, snapshot=a.snapshot, dry_run=True)
+    if a.repos_only:
+        if a.dry_run:
+            return 0
+        if not a.yes and input("Recopier les dépôts sur CETTE installation ? Taper REPRENDRE : ").strip() != "REPRENDRE":
+            print("abandon")
+            return 1
+        if a.restic_pass_file:
+            selfbackup.install_secret(a.restic_pass_file, ctx.cfg.restic_password_file, time.strftime("%Y%m%d-%H%M%S"))
+        rep = selfbackup.recover_repos(ctx.cfg, info, cipher_file=a.cipher_pass_file)
+        ctx.auditor.record("recover", info["base"], "success", mode="dépôts seulement")
+        for step in rep["steps"]:
+            print(f"  ✓ {step}")
+        print("Reprise des dépôts terminée. Vérifier : sudo odooguard list all")
+        return 0
+    rep = selfbackup.recover(ctx.cfg, info, snapshot=a.snapshot, dry_run=True, password_file=a.restic_pass_file)
     src = rep["source"]
     print(f"Sauvegarde d'OdooGuard du {rep['date'][:19]} (instantané {rep['snapshot']}) : machine "
           f"{src.get('hostname')}, version {src.get('version') or '?'}, {src.get('files')} fichiers")
@@ -567,7 +581,8 @@ def cmd_recover(ctx: Ctx) -> int:
         if ans.strip() != "REPRENDRE":
             print("abandon")
             return 1
-    rep = selfbackup.recover(ctx.cfg, info, snapshot=a.snapshot, copy_repos=not a.no_repos)
+    rep = selfbackup.recover(ctx.cfg, info, snapshot=a.snapshot, copy_repos=not a.no_repos,
+                             password_file=a.restic_pass_file)
     ctx.auditor.record("recover", info["base"], "success", snapshot=rep["snapshot"])
     for step in rep["steps"]:
         print(f"  ✓ {step}")
@@ -831,6 +846,10 @@ def build_parser() -> argparse.ArgumentParser:
     rc.add_argument("--no-repos", action="store_true", help="ne pas recopier les dépôts (déjà en place)")
     rc.add_argument("--dry-run", action="store_true", help="reconnaître seulement, sans rien changer")
     rc.add_argument("--yes", action="store_true", help="sans confirmation interactive")
+    rc.add_argument("--restic-pass-file", help="restic.pass de l'ancienne installation (installé à la reprise)")
+    rc.add_argument("--cipher-pass-file", help="phrase pgBackRest (mode --repos-only)")
+    rc.add_argument("--repos-only", action="store_true",
+                    help="sans sauvegarde d'OdooGuard : recopier seulement les dépôts (bases et fichiers)")
     rc.set_defaults(func=cmd_recover)
     nf = sub.add_parser("notify-failure", help="(systemd OnFailure) alerter sur l'échec d'une unité")
     nf.add_argument("unit")

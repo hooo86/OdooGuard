@@ -36,6 +36,7 @@ ADMIN_JOBS = ("schedule", "notify-save", "notify-test", "telegram-discover", "us
               "monitoring-save", "databases-save", "nas-enable",
               "testvm-save", "testvm-test", "thresholds-save",
               "retention-save", "externals-save")
+RECOVERY_JOBS = ("recovery-scan", "recovery-mount", "recovery-umount", "recovery-analyse", "recovery-start")
 
 # Sauvegardes lançables depuis le tableau de bord -> service systemd (le même que
 # celui des planifications : mêmes verrous, alertes OnFailure, journaux, progression).
@@ -226,6 +227,22 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
                 nas.refresh_status(fresh, history)
             except Exception as exc:  # noqa: BLE001
                 log.warning("actualisation de l'état : %s", exc)
+        elif job["kind"] in RECOVERY_JOBS:
+            if not can(job["role"], "admin"):
+                raise OdooGuardError("droits insuffisants (rôle admin requis)", "usage")
+            from odooguard import recovery
+            kind = job["kind"]
+            if kind == "recovery-scan":
+                result = recovery.job_scan(history)
+            elif kind in ("recovery-mount", "recovery-umount"):
+                result = recovery.job_mount(history, params, mount=kind == "recovery-mount")
+            elif kind == "recovery-analyse":
+                result = recovery.job_analyse(cfg, history, params)
+            else:
+                result = recovery.job_start(cfg, history, params)
+            log.info("%s", result["message"])
+            auditor.record(kind, str(params.get("location") or params.get("name") or "disques"), "success",
+                           **{k: v for k, v in params.items() if not k.endswith("_token")})
         elif job["kind"] == "testvm-prepare":
             if not can(job["role"], "admin"):
                 raise OdooGuardError("droits insuffisants (rôle admin requis)", "usage")

@@ -923,3 +923,38 @@ def test_history_page_filters_and_pagination(web):
     assert "date invalide" in lea.get("/history?date_from=31-12-2026").text
     # page au-delà de la fin : ramenée à la dernière
     assert "51–60 sur 60" in lea.get("/history?size=25&page_no=99").text
+
+
+def test_reprise_page(web, cfg):
+    import json as _json
+    from odooguard import recovery
+    client, hist = web
+    assert client("lea").get("/reprise").status_code == 403
+    ada = client("ada")
+    html = ada.get("/reprise").text
+    assert "Rechercher les disques" in html and "Sauvegarde d'OdooGuard lui-même" in html
+    hist.kv_put(recovery.KV_SCAN, {"ts": 1, "disks": [{"name": "sdb", "model": "Expansion", "tran": "usb", "partitions": [
+        {"name": "sdb1", "size": 10**12, "fstype": "ntfs", "label": "ODOOGUARD-A", "mountpoint": "", "mountable": True,
+         "ours": False}]}], "backups": [{"base": "/mnt/odooguard-reprise/sdb1/OdooGuard", "kind": "disque hors ligne",
+                                         "stanzas": ["lnhc"], "restic": "/x", "manifest": None}]})
+    hist.kv_put(recovery.KV_ANALYSE, {"location": "/mnt/odooguard-reprise/sdb1/OdooGuard", "ts": 2, "restic_ok": True,
+                                      "files_snapshots": 3, "info": {"stanzas": ["lnhc"]}, "self": []})
+    html = ada.get("/reprise").text
+    assert "Monter (lecture seule)" in html and "ODOOGUARD-A" in html and "Analyser" in html
+    assert 'value="full" disabled' in html and 'value="repos" checked' in html  # pas de sauvegarde d'OdooGuard
+    tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    loc = "/mnt/odooguard-reprise/sdb1/OdooGuard"
+    r = ada.post("/reprise/start", data={"csrf": tok, "location": loc, "mode": "repos", "confirm": "non"},
+                 follow_redirects=False)
+    assert r.status_code == 200 and "REPRENDRE" in r.text
+    r = ada.post("/reprise/start", data={"csrf": tok, "location": loc, "mode": "repos", "confirm": "REPRENDRE",
+                                         "restic_pass": "R3st!c", "cipher_pass": "Ph@se"}, follow_redirects=False)
+    assert r.status_code == 303
+    job = hist.jobs_recent(1)[0]
+    p = _json.loads(job["params"]) if isinstance(job["params"], str) else job["params"]
+    assert job["kind"] == "recovery-start" and p["mode"] == "repos"
+    assert "R3st!c" not in _json.dumps(p) and "Ph@se" not in _json.dumps(p)
+    r = ada.post("/reprise/mount", data={"csrf": tok, "name": "sdb1"}, follow_redirects=False)
+    assert r.status_code == 303 and hist.jobs_recent(1)[0]["kind"] == "recovery-mount"
+    # bandeau « nouvelle installation » sur l'état
+    assert "Nouvelle installation" in ada.get("/").text

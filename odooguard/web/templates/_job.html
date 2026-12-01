@@ -16,6 +16,11 @@
     {% if job.result_d.recovery_point %}<tr><th scope="row">fin du rejeu</th><td class="small">{{ job.result_d.recovery_point }}</td></tr>{% endif %}
   </tbody></table></div>
   {% endif %}
+  {% if job.kind.startswith('recovery-') %}
+  <p class="actions-line"><a class="button {{ 'primary' if job.status in ('success', 'failed') else '' }}" href="/reprise">← Retour à la page Reprise</a></p>
+  {% elif job.kind.startswith('testvm-') %}
+  <p class="actions-line"><a class="button" href="/vm-test">← Retour à la VM de test</a></p>
+  {% endif %}
   {% if job.result_d and job.result_d.databases %}
   <p><a href="/restore-tests">Voir le rapport du test de restauration</a></p>
   {% endif %}

@@ -21,6 +21,7 @@ install -d -o odooguard -g odooguard -m 750 /var/lib/odooguard/jobs /var/lib/odo
 step "1 bis. Gestion des NAS depuis le tableau de bord (programme root à liste blanche)"
 install -m 755 "$SRC/server/odooguard-nas-helper" /usr/local/sbin/odooguard-nas-helper
 install -m 755 "$SRC/server/odooguard-schedule-helper" /usr/local/sbin/odooguard-schedule-helper
+install -m 755 "$SRC/server/odooguard-recover-helper" /usr/local/sbin/odooguard-recover-helper
 install -d -m 755 /mnt/odooguard
 install -m 440 "$SRC/deploy/sudoers/odooguard" /etc/sudoers.d/odooguard.new
 if visudo -cf /etc/sudoers.d/odooguard.new >/dev/null; then
@@ -29,6 +30,8 @@ else
     rm -f /etc/sudoers.d/odooguard.new; echo "  ERREUR : règle sudoers invalide, non installée" >&2; exit 1
 fi
 command -v mount.cifs >/dev/null || apt-get install -y -q cifs-utils >/dev/null 2>&1 || true
+# Disques externes (page Reprise) : NTFS et exFAT en plus des pilotes du noyau
+command -v mount.ntfs >/dev/null || apt-get install -y -q ntfs-3g exfatprogs >/dev/null 2>&1 || true
 
 step "2. Configuration : section [restore_test] si absente"
 if ! grep -q '^\[restore_test\]' "$CONF"; then

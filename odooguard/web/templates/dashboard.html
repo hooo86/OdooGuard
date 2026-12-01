@@ -4,6 +4,11 @@
 {% block page_subtitle %}Odoo de production du {{ site }} : base, fichiers, copies et contrôles, mis à jour toutes les 5 minutes.{% endblock %}
 {% block page_actions %}{% if role in ('operateur', 'admin') %}<a class="button" href="/restore">{{ icon('settings_backup_restore') }}Restaurer</a><a class="button primary" href="/backups">{{ icon('backup') }}Sauvegarder maintenant</a>{% endif %}{% endblock %}
 {% block content %}
+{% if fresh_install and role == 'admin' %}
+<p class="banner banner-info" role="status">{{ icon('restore') }}<span><strong>Nouvelle installation ?</strong>
+  Aucune sauvegarde réussie pour l'instant. Pour récupérer les sauvegardes d'une installation précédente
+  (disque externe, NAS) : <a href="/reprise">page Reprise</a>.</span></p>
+{% endif %}
 {% include "_status.html" %}
 <section class="charts">
   {% for ch in charts %}{{ ch|safe }}{% endfor %}
