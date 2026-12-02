@@ -8,24 +8,31 @@
     <dt>Base source</dt><dd><strong>{{ v.db }}</strong></dd>
     <dt>Instant</dt><dd>{{ fmt_time(v.when) if v.when else "état le plus récent (dernier WAL reçu)" }}</dd>
     <dt>Destination</dt><dd>{{ target.name }} ({{ target.host }}){% if target.is_production %} — <strong>PRODUCTION</strong>{% endif %}</dd>
+    <dt>Mode</dt><dd>{{ {'copy': 'copie sous un nouveau nom', 'replace': 'remplacement sur place', 'promote': 'restauration puis MISE EN PRODUCTION'}[v.mode] }}</dd>
+    {% if v.promote %}
+    <dt>Déroulement</dt><dd>1. restauration à côté sous un nom temporaire, fermée à Odoo (Odoo continue de tourner) ;
+      2. contrôles (comptes, sociétés, pièces jointes) — en cas d'anomalie, <strong>la production n'est pas touchée</strong> ;
+      3. bascule : Odoo arrêté, <code>{{ v.as_name }}</code> renommée « {{ v.as_name }}_avant_restauration_&lt;date&gt; », la base restaurée prend son nom, Odoo redémarré.</dd>
+    {% else %}
     <dt>Base créée</dt><dd><code>{{ v.as_name }}</code>{% if exists %} — <strong>existe déjà : elle sera renommée « {{ v.as_name }}_avant_restauration_&lt;date&gt; » puis remplacée</strong>{% endif %}</dd>
+    {% endif %}
     <dt>Filestore</dt><dd>{{ "oui" if v.with_filestore else "non" }}</dd>
     <dt>Neutralisation</dt><dd>{{ "oui : courriels sortants et tâches planifiées désactivés" if neutral else "NON : la base reprend son fonctionnement normal (envois de courriels compris)" }}</dd>
   </dl>
-  {% if target.is_production and v.replace %}
+  {% if target.is_production and v.replace and not v.promote %}
   <p class="banner banner-critical">Avant de confirmer : <strong>arrêter Odoo</strong> sur server01, sinon les utilisateurs continuent d'écrire dans la base remplacée.</p>
   {% endif %}
 </section>
 <form method="post" action="/restore/submit" class="card wizard">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="params" value="{{ params }}">
-  {% if v.replace %}
-  <label>Pour confirmer le remplacement, retapez exactement <code>{{ v.as_name }}</code>
+  {% if v.needs_confirm %}
+  <label>Pour confirmer {{ 'la mise en production' if v.promote else 'le remplacement' }}, retapez exactement <code>{{ v.as_name }}</code>
     <input name="confirm" autocomplete="off" required></label>
   {% endif %}
   <div class="actions">
     <a href="/restore">← Modifier</a>
-    <button type="submit" class="{{ 'danger' if v.replace else 'primary' }}">Lancer la restauration</button>
+    <button type="submit" class="{{ 'danger' if v.needs_confirm else 'primary' }}">{{ 'Restaurer et mettre en production' if v.promote else 'Lancer la restauration' }}</button>
   </div>
 </form>
 {% endblock %}

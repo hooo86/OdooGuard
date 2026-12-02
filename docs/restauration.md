@@ -178,26 +178,56 @@ tests, **admin** pour remplacer une base, préparer la VM et la reprise.
 
 ### G2. Remettre une base de production à un instant donné (admin)
 
+Deux façons, dans **Restaurer** → base `LNHC_Prod_2025` → **Instant précis** (juste avant
+l'incident) → **Destination** : *server01 - PRODUCTION* :
+
+**a) Restaurer puis mettre en production** (recommandé : coupure minimale, contrôle avant bascule)
+
+1. Choisir **Restaurer puis mettre en production** ; pièces jointes cochées.
+2. **Étape suivante : vérifier** : le récapitulatif décrit le déroulement ; retaper
+   `LNHC_Prod_2025`, puis **Restaurer et mettre en production**.
+3. OdooGuard restaure la base **à côté** de la production, sous un nom temporaire
+   (`LNHC_Prod_2025_restauree_<date>`), **fermée à Odoo** (aucune tâche planifiée ne peut
+   y tourner) : **Odoo continue de fonctionner** pendant toute la restauration.
+4. Contrôles automatiques (comptes, sociétés, pièces jointes lisibles). En cas
+   d'anomalie : **arrêt, la production n'est pas touchée**, la base restaurée reste à côté
+   pour examen.
+5. Bascule automatique : Odoo arrêté, la production actuelle renommée
+   `LNHC_Prod_2025_avant_restauration_<date>` (base et pièces jointes), la base restaurée
+   prend le nom `LNHC_Prod_2025`, Odoo redémarré. La page du travail l'indique.
+6. Contrôles de la partie C ; données saisies après l'instant choisi à ressaisir.
+
+**b) Remplacer la base existante du même nom, sur place** (Odoo à arrêter avant, la base
+est indisponible pendant toute la restauration) :
+
 1. **Arrêter Odoo** sur server01 (pas de bouton dans l'interface, volontairement) :
 
    ```bash
    sudo -u odooguard ssh -i /etc/odooguard/ssh/id_agent root@192.168.8.80 odoo-stop
    ```
 
-2. **Restaurer** → base `LNHC_Prod_2025` → **Instant précis** (juste avant l'incident).
-3. **Destination** : *server01* (production) ; choisir **Remplacer la base existante du
-   même nom** ; pièces jointes cochées.
-4. **Étape suivante : vérifier** : le récapitulatif indique *PRODUCTION*, *existe déjà :
-   elle sera renommée …_avant_restauration_<date>* et *Neutralisation : NON*.
-5. **Retaper le nom exact** de la base (`LNHC_Prod_2025`), puis **Lancer la
-   restauration** (bouton rouge).
-6. À la fin : redémarrer Odoo, puis contrôles de la partie C :
+2. Choisir **Remplacer la base existante du même nom** ; vérifier ; retaper
+   `LNHC_Prod_2025` ; **Lancer la restauration**.
+3. À la fin, redémarrer Odoo, puis contrôles de la partie C :
 
    ```bash
    sudo -u odooguard ssh -i /etc/odooguard/ssh/id_agent root@192.168.8.80 odoo-start
    ```
 
-Pour annuler ensuite : A9 (l'ancienne base est intacte sous `…_avant_restauration_…`).
+**Écraser ou non** : pour une copie (G1), la case **Écraser la base de destination si
+elle existe déjà** décide : décochée, une base du même nom n'est jamais touchée (la
+restauration est refusée) ; cochée, l'existante est renommée
+`…_avant_restauration_<date>` puis remplacée (VM de test : opérateur ; serveur de
+production : admin et nom à retaper).
+
+Dans tous les cas, l'ancienne base est intacte sous `…_avant_restauration_…` : pour
+revenir en arrière, A9.
+
+En ligne de commande, équivalent de a) :
+
+```bash
+sudo odooguard restore db --db LNHC_Prod_2025 --time "2026-11-22 14:30" --promote --force
+```
 
 ### G3. Tester la restauration (preuve que les sauvegardes sont bonnes)
 

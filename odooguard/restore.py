@@ -175,11 +175,25 @@ class Restorer:
     # ------------------------------------------------------------ une base
     def restore_db(self, *, db: str, as_name: str | None, when: dt.datetime | None,
                    target_name: str, neutralize: bool | None, with_filestore: bool,
-                   force: bool, confirm: str | None, keep_staging: bool = False) -> dict:
+                   force: bool, confirm: str | None, keep_staging: bool = False,
+                   promote: bool = False) -> dict:
+        """Restaure une base. ``promote`` : restaurée à côté sous un nom temporaire, fermée
+        à Odoo, contrôlée, puis mise en production sous ``as_name`` (bascule rapide)."""
         validate_db_name(db)
         as_name = validate_db_name(as_name or db)
         target = self.cfg.target(target_name)
         agent = Agent(target)
+        final = None
+        if promote:
+            if not target.is_production:
+                raise OdooGuardError("la mise en production ne vise que le serveur de production", "usage")
+            confirm_destructive(
+                action="mise en production", expected=as_name, force=force, confirm=confirm,
+                description=(f"La base restaurée remplacera « {as_name} » en production sur {target.name} "
+                             f"({target.host}) après contrôle ; l'actuelle sera renommée "
+                             f"« {as_name}_avant_restauration_<date> »."))
+            final, as_name = as_name, validate_db_name(f"{as_name[:40]}_restauree_{time.strftime('%Y%m%d_%H%M%S')}")
+            neutralize = False  # elle devient la production
         if neutralize is None:
             neutralize = not (target.is_production and as_name == db)
 
@@ -193,8 +207,9 @@ class Restorer:
                              f"(pas supprimée), puis remplacée par « {db} » "
                              f"au {fmt_time(when) if when else 'dernier état connu'}."))
 
-        details = {"db": db, "as": as_name, "when": fmt_time(when) if when else "latest",
-                   "target": target.name, "neutralize": neutralize, "replace": replace}
+        details = {"db": db, "as": final or as_name, "when": fmt_time(when) if when else "latest",
+                   "target": target.name, "neutralize": neutralize, "replace": replace,
+                   "promote": bool(promote)}
         self.auditor.record("restore-db", f"{target.name}:{as_name}", "started", **details)
         check_free_space(self.cfg.staging_dir, self.cfg.min_free_gb, "zone de travail")
         root = os.path.join(self.cfg.staging_dir, f"restore-{time.strftime('%Y%m%d-%H%M%S')}-"
@@ -210,7 +225,7 @@ class Restorer:
 
             # pg_dump (OdooGuard) -> pg_restore (cible), en flux, sans fichier intermédiaire
             t1 = time.monotonic()
-            args = ["db-import", as_name] + (["--replace"] if replace else [])
+            args = ["db-import", as_name] + (["--replace"] if replace else []) + (["--private"] if promote else [])
             dump = subprocess.Popen(staging.dump_cmd(db), stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE)
             try:
@@ -231,6 +246,13 @@ class Restorer:
                 report["neutralized"] = True
                 report["orphan_assets"] = [p for p in str(neut.get("orphan_assets") or "").split() if p]
             report["control"] = agent.call_json("db-report", as_name, timeout=600)
+            if promote:
+                self._check_before_promote(report["control"], report.get("filestore"), with_filestore)
+                log.info("contrôles réussis : mise en production de %s sous le nom %s", as_name, final)
+                res = agent.call_json("db-promote", as_name, final, timeout=1800)
+                report["promoted"] = final
+                report["previous"] = res.get("previous") or ""
+                log.info("%s est en production ; ancienne base : %s", final, report["previous"] or "aucune")
         except Exception as exc:
             self.auditor.record("restore-db", f"{target.name}:{as_name}", "failed",
                                 error=str(exc)[:1000], **details)
@@ -241,6 +263,25 @@ class Restorer:
                 shutil.rmtree(root, ignore_errors=True)
         self.auditor.record("restore-db", f"{target.name}:{as_name}", "success", **report)
         return report
+
+    @staticmethod
+    def _check_before_promote(control: dict, filestore: dict | None, with_filestore: bool) -> None:
+        """Refuse la bascule si la base restaurée paraît vide ou ses pièces jointes manquantes."""
+        problems = []
+        if not control:
+            problems.append("contrôle de la base indisponible")
+        else:
+            for key in ("users", "companies"):
+                if not int(control.get(key) or 0):
+                    problems.append(f"aucun enregistrement « {key} »")
+            if int(control.get("attachments_missing") or 0):
+                problems.append(f"{control['attachments_missing']} pièce(s) jointe(s) illisible(s)")
+        if with_filestore and not filestore:
+            problems.append("filestore non restauré")
+        if problems:
+            raise OdooGuardError("mise en production refusée, la production n'a pas été touchée : "
+                                 + " ; ".join(problems) + " (la base restaurée reste à côté pour examen)",
+                                 "command")
 
     def _restore_filestore(self, agent: Agent, db: str, as_name: str,
                            when: dt.datetime | None, root: str, replace: bool) -> dict:

@@ -155,3 +155,49 @@ def test_restore_test_button_and_reports(mk, cfg):
     assert "/restore-tests/20261123-063000" in lst
     det = c.get("/restore-tests/20261123-063000").text
     assert "ogtest_X" in det and "Comptages de contrôle" in det and ">12<" in det
+
+
+def test_overwrite_copy_on_testvm_by_operator(mk):
+    client, hist, existing = mk
+    existing["testvm"].add("LNHC_TEST")
+    c = client("oscar")
+    tok = csrf_of(c.get("/restore").text)
+    assert "Écraser la base de destination" in c.get("/restore").text
+    r = c.post("/restore/preview", data=form(csrf=tok, as_name="LNHC_TEST"))
+    assert "cocher « Écraser" in r.text
+    r = c.post("/restore/preview", data=form(csrf=tok, as_name="LNHC_TEST", overwrite="on"))
+    assert "existe déjà : elle sera renommée" in r.text and 'name="confirm"' not in r.text
+    params = re.search(r'name="params" value="([^"]+)"', r.text).group(1).replace("&#34;", '"')
+    ok = c.post("/restore/submit", data={"csrf": tok, "params": params}, follow_redirects=False)
+    p = json.loads(hist.jobs_recent(1)[0]["params"])
+    assert ok.status_code == 303 and p["overwrite"] is True and p["mode"] == "copy"
+
+
+def test_overwrite_on_production_needs_admin(mk):
+    client, hist, existing = mk
+    existing["odoo"].add("COPIE_PROD")
+    c = client("oscar")
+    tok = csrf_of(c.get("/restore").text)
+    r = c.post("/restore/preview", data=form(csrf=tok, target="odoo", as_name="COPIE_PROD", overwrite="on"))
+    assert "rôle admin" in r.text
+
+
+def test_promote_flow(mk):
+    client, hist, _ = mk
+    c = client("ada")
+    tok = csrf_of(c.get("/restore").text)
+    assert "Restaurer puis mettre en production" in c.get("/restore").text
+    bad = c.post("/restore/preview", data=form(csrf=tok, mode="promote"))  # cible : VM de test
+    assert "ne vise que le serveur de production" in bad.text
+    r = c.post("/restore/preview", data=form(csrf=tok, target="odoo", mode="promote"))
+    assert "MISE EN PRODUCTION" in r.text and "la production n'est pas touchée" in r.text
+    assert "Restaurer et mettre en production" in r.text and "Neutralisation" in r.text
+    params = re.search(r'name="params" value="([^"]+)"', r.text).group(1).replace("&#34;", '"')
+    assert "retaper" in c.post("/restore/submit", data={"csrf": tok, "params": params, "confirm": "x"}).text
+    ok = c.post("/restore/submit", data={"csrf": tok, "params": params, "confirm": "LNHC_Prod_2025"},
+                follow_redirects=False)
+    p = json.loads(hist.jobs_recent(1)[0]["params"])
+    assert ok.status_code == 303 and p["mode"] == "promote"
+    oscar = client("oscar")
+    t2 = csrf_of(oscar.get("/restore").text)
+    assert "admin" in oscar.post("/restore/preview", data=form(csrf=t2, target="odoo", mode="promote")).text

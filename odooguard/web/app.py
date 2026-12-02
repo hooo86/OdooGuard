@@ -532,14 +532,16 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             if not raw:
                 raise OdooGuardError("indiquer la date et l'heure à restaurer", "usage")
             when = dt.datetime.fromisoformat(raw).astimezone().isoformat()
-        replace = form.get("mode") == "replace"
-        as_name = (form.get("db") or "") if replace else (form.get("as_name") or "").strip()
+        mode = form.get("mode") if form.get("mode") in ("copy", "replace", "promote") else "copy"
+        same_name = mode in ("replace", "promote")
+        as_name = (form.get("db") or "") if same_name else (form.get("as_name") or "").strip()
         if not as_name:
             stamp = dt.datetime.fromisoformat(when).strftime("%Y%m%d_%H%M") if when else \
                 time.strftime("%Y%m%d_%H%M")
             as_name = f"{form.get('db')}_copie_{stamp}"
         return {"db": form.get("db", ""), "as_name": as_name, "target": form.get("target", ""),
-                "when": when, "replace": replace, "neutralize": "auto",
+                "when": when, "mode": mode, "replace": mode == "replace",
+                "overwrite": form.get("overwrite") == "on", "neutralize": "auto",
                 "with_filestore": form.get("with_filestore") == "on",
                 "confirm": (form.get("confirm") or "").strip() or None}
 
@@ -562,14 +564,15 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         start, werr = pitr_window()
         try:
             params = form_params(form)
-            params["confirm"] = params["as_name"] if params["replace"] else None  # validé à l'étape suivante
+            params["confirm"] = params["db"] if params["mode"] != "copy" else params["as_name"]  # validé à l'étape suivante
             v = jobs.validate_restore_params(cfg, role, params)
             if v["when"] and start and v["when"].timestamp() < start:
                 raise OdooGuardError(f"instant antérieur à la plus ancienne sauvegarde ({fmt_time(start)})", "usage")
             from odooguard.remote import Agent
             exists = Agent(cfg.target(v["target"])).call_json("db-exists", v["as_name"]).get("exists", False)
-            if exists and not v["replace"]:
-                raise OdooGuardError(f"la base « {v['as_name']} » existe déjà sur la cible : choisir un autre nom", "usage")
+            if exists and not v["overwrite"]:
+                raise OdooGuardError(f"la base « {v['as_name']} » existe déjà sur la cible : choisir un autre nom, "
+                                     "ou cocher « Écraser la base de destination si elle existe déjà »", "usage")
         except (OdooGuardError, ValueError) as exc:
             return page(request, "restore.html", user=user, databases=cfg.databases, targets=targets(),
                         window_start=start, window_error=werr, form=form, error=str(exc),
@@ -594,7 +597,8 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         job_id = history.job_create(user, role, "restore-db", params)
         history.audit("web-restore-request", f"{params['target']}:{params['as_name']}", "queued",
                       {"job": job_id, "user": user, "db": params["db"], "when": params["when"],
-                       "replace": params["replace"], "ip": client_ip(request)})
+                       "mode": params.get("mode", "copy"), "overwrite": params.get("overwrite", False),
+                       "ip": client_ip(request)})
         return RedirectResponse(f"/jobs/{job_id}", status_code=303)
 
     @app.post("/restore-tests/run")

@@ -286,3 +286,80 @@ def test_worker_testvm_prepare_uses_and_erases_secrets(cfg, monkeypatch):
     assert not os.listdir(settings._secrets_dir(cfg))  # secret effacé après usage
     assert "S3cret!" not in open(h.job_get(jid)["log_path"]).read()
     assert h.job_get(denied)["status"] == "failed"
+
+
+def _promote_restorer(cfg, monkeypatch, control):
+    from odooguard import restore
+    from odooguard.audit import Auditor
+    calls = []
+
+    class Agent:
+        def __init__(self, t):
+            self.t = t
+
+        def call_json(self, verb, *a, **k):
+            calls.append((verb, *a))
+            if verb == "db-exists":
+                return {"exists": a[0] == "LNHC_Prod_2025"}
+            if verb == "db-report":
+                return control
+            if verb == "db-promote":
+                return {"promoted": a[1], "previous": "LNHC_Prod_2025_avant_restauration_X"}
+            return {}
+
+        def stream_in(self, *a, source=None):
+            calls.append(("stream", *a))
+
+    class Staging:
+        def __init__(self, *a):
+            pass
+
+        restore = start = stop = lambda self, *a: None
+        recovery_point = lambda self: "ok"  # noqa: E731
+        dump_cmd = lambda self, db: ["true"]  # noqa: E731
+    monkeypatch.setattr(restore, "Agent", Agent)
+    monkeypatch.setattr(restore, "StagingCluster", Staging)
+    monkeypatch.setattr(restore, "check_free_space", lambda *a: None)
+    monkeypatch.setattr(restore.Restorer, "_restore_filestore", lambda self, *a: {"files": 10})
+    h = History(cfg.history_db)
+    return restore.Restorer(cfg, Auditor(h, cfg.audit_log)), calls
+
+
+def test_restore_promote_runs_beside_then_switches(cfg, monkeypatch):
+    r, calls = _promote_restorer(cfg, monkeypatch, {"users": 12, "companies": 1, "attachments_missing": 0})
+    rep = r.restore_db(db="LNHC_Prod_2025", as_name="LNHC_Prod_2025", when=None, target_name="odoo",
+                       neutralize=None, with_filestore=True, force=True, confirm="LNHC_Prod_2025", promote=True)
+    imp = next(c for c in calls if c[0] == "stream")
+    assert imp[1] == "db-import" and imp[2].startswith("LNHC_Prod_2025_restauree_") and "--private" in imp
+    assert not any(c[0] == "neutralize" for c in calls)  # elle devient la production
+    promote = next(c for c in calls if c[0] == "db-promote")
+    assert promote[1] == imp[2] and promote[2] == "LNHC_Prod_2025"
+    assert rep["promoted"] == "LNHC_Prod_2025" and rep["previous"].endswith("avant_restauration_X")
+
+
+def test_restore_promote_refused_when_checks_fail(cfg, monkeypatch):
+    r, calls = _promote_restorer(cfg, monkeypatch, {"users": 0, "companies": 1, "attachments_missing": 3})
+    with pytest.raises(OdooGuardError, match="production n'a pas été touchée"):
+        r.restore_db(db="LNHC_Prod_2025", as_name="LNHC_Prod_2025", when=None, target_name="odoo",
+                     neutralize=None, with_filestore=True, force=True, confirm="LNHC_Prod_2025", promote=True)
+    assert not any(c[0] == "db-promote" for c in calls)
+
+
+def test_restore_promote_only_production(cfg, monkeypatch):
+    r, calls = _promote_restorer(cfg, monkeypatch, {})
+    with pytest.raises(OdooGuardError, match="production"):
+        r.restore_db(db="LNHC_Prod_2025", as_name="X", when=None, target_name="testvm", neutralize=None,
+                     with_filestore=False, force=True, confirm="X", promote=True)
+
+
+def test_validate_overwrite_and_promote_rules(cfg):
+    v = jobs.validate_restore_params(cfg, "operateur", base(as_name="LNHC_TEST", overwrite=True))
+    assert v["overwrite"] and not v["needs_confirm"] and v["confirm"] == "LNHC_TEST"
+    with pytest.raises(OdooGuardError, match="admin"):
+        jobs.validate_restore_params(cfg, "operateur", base(target="odoo", as_name="AUTRE", overwrite=True))
+    with pytest.raises(OdooGuardError, match="admin"):
+        jobs.validate_restore_params(cfg, "operateur", base(target="odoo", mode="promote"))
+    with pytest.raises(OdooGuardError, match="retaper"):
+        jobs.validate_restore_params(cfg, "admin", base(target="odoo", mode="promote", confirm="non"))
+    v = jobs.validate_restore_params(cfg, "admin", base(target="odoo", mode="promote", confirm="LNHC_Prod_2025"))
+    assert v["promote"] and v["as_name"] == "LNHC_Prod_2025" and v["neutralize"] is False and v["overwrite"]

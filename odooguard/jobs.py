@@ -135,14 +135,28 @@ def validate_restore_params(cfg: Config, role: str, p: dict) -> dict:
             when = when.astimezone()
         if when > dt.datetime.now(dt.timezone.utc):
             raise OdooGuardError("l'instant demandé est dans le futur", "usage")
-    replace = bool(p.get("replace"))
+    # mode : copy (nouveau nom, neutralisée) | replace (même nom, sur place) |
+    #        promote (restaurée à côté, contrôlée, puis mise en production)
+    mode = str(p.get("mode") or ("replace" if p.get("replace") else "copy"))
+    if mode not in ("copy", "replace", "promote"):
+        raise OdooGuardError(f"mode de restauration inconnu : {mode}", "usage")
+    promote = mode == "promote"
+    replace = mode == "replace"
+    # Écraser la base de destination si elle existe (l'ancienne est renommée, jamais supprimée)
+    overwrite = bool(p.get("overwrite")) or replace or promote
     if not can(role, "operateur"):
         raise OdooGuardError("droits insuffisants (rôle opérateur requis)", "usage")
-    if replace and not can(role, "admin"):
-        raise OdooGuardError("remplacer une base existante exige le rôle admin", "usage")
-    if target.is_production and as_name == db and not replace:
+    if (replace or promote) and not can(role, "admin"):
+        raise OdooGuardError("remplacer ou mettre en production une base exige le rôle admin", "usage")
+    if overwrite and target.is_production and not can(role, "admin"):
+        raise OdooGuardError("écraser une base sur le serveur de production exige le rôle admin", "usage")
+    if promote:
+        if not target.is_production:
+            raise OdooGuardError("« mettre en production » ne vise que le serveur de production", "usage")
+        as_name = db
+    if target.is_production and as_name == db and mode == "copy":
         raise OdooGuardError("restaurer sous le même nom en production remplace la base : "
-                             "cocher « remplacer » (rôle admin)", "usage")
+                             "choisir « remplacer » ou « mettre en production » (rôle admin)", "usage")
     neutralize = p.get("neutralize", "auto")
     if neutralize not in ("auto", "yes", "no"):
         raise OdooGuardError("neutralisation : auto, yes ou no", "usage")
@@ -150,11 +164,14 @@ def validate_restore_params(cfg: Config, role: str, p: dict) -> dict:
         # Une copie non neutralisée enverrait des courriels réels aux clients.
         raise OdooGuardError("une copie (autre nom ou VM de test) est toujours neutralisée", "usage")
     confirm = p.get("confirm") or None
-    if replace and confirm != as_name:
+    # Retaper le nom : tout ce qui touche la production ; une copie écrasée ailleurs : case cochée suffit
+    needs_confirm = replace or promote or (overwrite and target.is_production)
+    if needs_confirm and confirm != as_name:
         raise OdooGuardError(f"confirmation : retaper exactement « {as_name} »", "usage")
-    return {"db": db, "as_name": as_name, "target": target.name, "when": when,
-            "replace": replace, "neutralize": {"auto": None, "yes": True, "no": False}[neutralize],
-            "with_filestore": bool(p.get("with_filestore", True)), "confirm": confirm}
+    return {"db": db, "as_name": as_name, "target": target.name, "when": when, "mode": mode,
+            "replace": replace, "promote": promote, "overwrite": overwrite, "needs_confirm": needs_confirm,
+            "neutralize": False if promote else {"auto": None, "yes": True, "no": False}[neutralize],
+            "with_filestore": bool(p.get("with_filestore", True)), "confirm": confirm if needs_confirm else as_name}
 
 
 class _JobLog(logging.Handler):
@@ -198,7 +215,7 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
                     result = Restorer(cfg, auditor).restore_db(
                         db=v["db"], as_name=v["as_name"], when=v["when"], target_name=v["target"],
                         neutralize=v["neutralize"], with_filestore=v["with_filestore"],
-                        force=v["replace"], confirm=v["confirm"])
+                        force=v["overwrite"], confirm=v["confirm"], promote=v["promote"])
                 except Exception as exc:
                     history.finish(run_id, "failed", message=str(exc), category=getattr(exc, "category", "error"))
                     raise

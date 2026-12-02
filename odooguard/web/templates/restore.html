@@ -25,11 +25,19 @@
     <select name="target" required>
       {% for t in targets %}<option value="{{ t.name }}" {% if (form.target or 'testvm') == t.name %}selected{% endif %}>{{ t.label }}</option>{% endfor %}
     </select>
-    <label class="radio"><input type="radio" name="mode" value="copy" {% if form.mode != 'replace' %}checked{% endif %}>
-      Copie sous un nouveau nom, <strong>neutralisée</strong> (recommandé : rien n'est écrasé)</label>
-    <label>Nom de la copie <input name="as_name" value="{{ form.as_name or '' }}" placeholder="automatique : &lt;base&gt;_copie_AAAAMMJJ_HHMM" pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]{0,62}"></label>
-    <label class="radio {% if role != 'admin' %}disabled{% endif %}"><input type="radio" name="mode" value="replace" {% if role != 'admin' %}disabled{% endif %} {% if form.mode == 'replace' %}checked{% endif %}>
-      Remplacer la base existante du même nom {% if role != 'admin' %}<span class="small">(rôle admin requis)</span>{% else %}<span class="small">— l'ancienne est renommée, jamais supprimée</span>{% endif %}</label>
+    <label class="choice"><input type="radio" name="mode" value="copy" {% if form.mode not in ('replace', 'promote') %}checked{% endif %}>
+      <span><strong>Copie sous un nouveau nom, neutralisée</strong> (recommandé : courriels et tâches planifiées désactivés)</span></label>
+    <label class="indent">Nom de la copie <input name="as_name" value="{{ form.as_name or '' }}" placeholder="automatique : &lt;base&gt;_copie_AAAAMMJJ_HHMM" pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]{0,62}"></label>
+    <label class="choice {% if role != 'admin' %}disabled{% endif %}"><input type="radio" name="mode" value="replace" {% if role != 'admin' %}disabled{% endif %} {% if form.mode == 'replace' %}checked{% endif %}>
+      <span><strong>Remplacer la base existante du même nom, sur place</strong>{% if role != 'admin' %} <span class="small">(rôle admin requis)</span>{% else %} — arrêter Odoo avant ; l'ancienne est renommée, jamais supprimée{% endif %}</span></label>
+    <label class="choice {% if role != 'admin' %}disabled{% endif %}"><input type="radio" name="mode" value="promote" {% if role != 'admin' %}disabled{% endif %} {% if form.mode == 'promote' %}checked{% endif %}>
+      <span><strong>Restaurer puis mettre en production</strong>{% if role != 'admin' %} <span class="small">(rôle admin requis)</span>{% else %} — destination : serveur de production. La base est restaurée <em>à côté</em> (Odoo continue de tourner, la copie lui reste fermée), contrôlée, puis basculée automatiquement : Odoo n'est arrêté que le temps de la bascule, l'actuelle est renommée « …_avant_restauration_&lt;date&gt; »{% endif %}</span></label>
+  </fieldset>
+  <fieldset>
+    <legend>Si la base de destination existe déjà</legend>
+    <label class="choice"><input type="checkbox" name="overwrite" {% if form.overwrite == 'on' %}checked{% endif %}>
+      <span><strong>Écraser la base de destination</strong> (l'existante est renommée « …_avant_restauration_&lt;date&gt; », jamais supprimée).
+      Décoché : la restauration est refusée si une base de ce nom existe. Sur le serveur de production : rôle admin et confirmation.</span></label>
   </fieldset>
   <fieldset>
     <legend>Pièces jointes</legend>

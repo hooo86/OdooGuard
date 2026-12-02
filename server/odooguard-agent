@@ -19,7 +19,10 @@
 #   wal-status VER CLUSTER         état du flux WAL vers OdooGuard (JSON)
 #   export                         met à jour /var/lib/odooguard-export (versions, pip...)
 #   db-exists NOM                  {"exists": true|false}
-#   db-import NOM [--replace]      pg_restore depuis l'entrée standard
+#   db-import NOM [--replace] [--private]  pg_restore depuis l'entrée standard
+#                                  (--private : base fermée à Odoo jusqu'à db-promote)
+#   db-promote NOUVELLE PROD       met NOUVELLE en production sous le nom PROD (Odoo
+#                                  arrêté le temps de la bascule ; l'ancienne est renommée)
 #   filestore-import NOM [--replace]  tar depuis l'entrée standard
 #   fs-import CHEMIN               tar depuis l'entrée standard (chemins autorisés)
 #   neutralize NOM                 odoo neutralize
@@ -430,7 +433,16 @@ create-slot)
     ;;
 db-import)
     valid_db "$1"
-    db="$1"; replace="${2:-}"
+    db="$1"; replace=""; private=""
+    for opt in "${@:2}"; do
+        case "$opt" in
+            --replace) replace="--replace" ;;
+            # Base fermée à Odoo (CONNECTION LIMIT 0 pour son rôle) jusqu'à sa mise en
+            # production : ses tâches planifiées ne peuvent pas tourner avant la bascule.
+            --private) private=1 ;;
+            *) die "option inconnue : $opt" ;;
+        esac
+    done
     if db_exists "$db"; then
         [[ "$replace" == "--replace" ]] || die "la base $db existe déjà (remplacement non demandé)"
         old="${db}_avant_restauration_${TS}"
@@ -440,6 +452,7 @@ db-import)
     fi
     log "création de la base $db"
     as_pg createdb -O "$ODOO_DB_USER" -E UTF8 -T template0 "$db"
+    [[ -n "$private" ]] && psql_q -v n="$db" <<< 'alter database :"n" connection limit 0' >/dev/null
     # pg_restore lit le flux pg_dump sur l'entrée standard
     if ! as_pg pg_restore --no-owner --no-acl --role="$ODOO_DB_USER" -d "$db"; then
         pg_failure_diag
@@ -448,6 +461,34 @@ db-import)
     as_pg vacuumdb --analyze-only -d "$db" >/dev/null 2>&1 || true
     log "base $db restaurée"
     echo "{\"db\": $(json_str "$db"), \"status\": \"ok\"}"
+    ;;
+db-promote)
+    # Mise en production d'une base restaurée à côté : NOUVELLE prend le nom de PROD.
+    # Coupure d'Odoo limitée à la bascule ; l'ancienne PROD (base et filestore) est
+    # renommée « <PROD>_avant_restauration_<date> », jamais supprimée.
+    valid_db "$1"; valid_db "$2"
+    new="$1"; prod="$2"
+    [[ "$new" != "$prod" ]] || die "les deux noms sont identiques"
+    db_exists "$new" || die "base à mettre en production absente : $new"
+    old="${prod}_avant_restauration_${TS}"
+    log "mise en production de $new sous le nom $prod (ancienne : $old)"
+    systemctl stop "$ODOO_SERVICE" || true
+    if db_exists "$prod"; then
+        terminate_db "$prod"
+        psql_q -v a="$prod" -v b="$old" <<< 'alter database :"a" rename to :"b"'
+    else
+        old=""
+    fi
+    terminate_db "$new"
+    psql_q -v a="$new" -v b="$prod" <<< 'alter database :"a" rename to :"b"'
+    psql_q -v n="$prod" <<< 'alter database :"n" connection limit -1' >/dev/null
+    if [[ -e "$FILESTORE/$prod" ]]; then
+        mv "$FILESTORE/$prod" "$FILESTORE/${prod}_avant_restauration_${TS}"
+    fi
+    [[ -e "$FILESTORE/$new" ]] && mv "$FILESTORE/$new" "$FILESTORE/$prod"
+    systemctl start "$ODOO_SERVICE" || true
+    log "$prod en production (ancienne base : ${old:-aucune})"
+    echo "{\"promoted\": $(json_str "$prod"), \"previous\": $(json_str "$old")}"
     ;;
 filestore-import)
     valid_db "$1"

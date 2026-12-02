@@ -16,6 +16,10 @@
     </form>
     {% endif %}
   </section>
+  {% if job.result_d and job.result_d.promoted %}
+  <p class="banner banner-info"><strong>{{ job.result_d.promoted }} est en production.</strong>
+    Ancienne base conservée : <code>{{ job.result_d.previous or 'aucune' }}</code> (à supprimer après validation ; pour revenir en arrière : procédure A9).</p>
+  {% endif %}
   {% if job.result_d and job.result_d.control %}
   <h2>Contrôle de la base restaurée</h2>
   <div class="table-wrap"><table><tbody>

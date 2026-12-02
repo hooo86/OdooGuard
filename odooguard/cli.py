@@ -455,7 +455,7 @@ def cmd_restore(ctx: Ctx) -> int:
             rep = tracked(ctx, "restore", "db", lambda: r.restore_db(
                 db=a.db, as_name=a.as_name, when=when, target_name=a.target,
                 neutralize=neutralize, with_filestore=not a.no_filestore, force=a.force,
-                confirm=a.confirm, keep_staging=a.keep_staging), alert=False)
+                confirm=a.confirm, keep_staging=a.keep_staging, promote=a.promote), alert=False)
         elif a.what == "cluster":
             rep = tracked(ctx, "restore", "cluster", lambda: r.restore_cluster(
                 target_name=a.target, when=when, force=a.force, confirm=a.confirm), alert=False)
@@ -820,6 +820,9 @@ def build_parser() -> argparse.ArgumentParser:
     rdb.add_argument("--neutralize", choices=["auto", "yes", "no"], default="auto",
                      help="auto : neutralisée sauf si restaurée sous son nom en production")
     rdb.add_argument("--no-filestore", action="store_true")
+    rdb.add_argument("--promote", action="store_true",
+                     help="restaurer à côté (fermée à Odoo), contrôler, puis mettre en production sous le nom "
+                          "--as (défaut : --db) ; l'actuelle est renommée ; exige --force")
     rdb.add_argument("--keep-staging", action="store_true", help="garder la zone de travail (diagnostic)")
     rcl = rs.add_parser("cluster", parents=[common], help="toute l'instance PostgreSQL de la cible")
     rcl.add_argument("--target", required=True)
