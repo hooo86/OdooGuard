@@ -144,6 +144,12 @@ class History:
             # Migration : numéro du processus qui exécute (détection des exécutions tuées)
             if "pid" not in {r[1] for r in c.execute("PRAGMA table_info(runs)")}:
                 c.execute("ALTER TABLE runs ADD COLUMN pid INTEGER")
+            # Migration : arrêt d'un travail à la demande (processus et demande d'arrêt)
+            jcols = {r[1] for r in c.execute("PRAGMA table_info(jobs)")}
+            if "pid" not in jcols:
+                c.execute("ALTER TABLE jobs ADD COLUMN pid INTEGER")
+            if "cancel_requested" not in jcols:
+                c.execute("ALTER TABLE jobs ADD COLUMN cancel_requested TEXT")
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -416,11 +422,15 @@ class History:
             row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
             return dict(row) if row else None
 
-    def job_claim(self) -> dict | None:
-        """Prend le plus ancien travail en attente (atomique)."""
+    def job_claim(self, kinds: tuple[str, ...] | None = None) -> dict | None:
+        """Prend le plus ancien travail en attente (atomique), éventuellement parmi ``kinds``."""
         with self._conn() as c:
             c.execute("BEGIN IMMEDIATE")
-            row = c.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+            if kinds:
+                row = c.execute(f"SELECT * FROM jobs WHERE status='queued' AND kind IN ({','.join('?' * len(kinds))})"
+                                " ORDER BY id LIMIT 1", kinds).fetchone()
+            else:
+                row = c.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
             if row is None:
                 return None
             c.execute("UPDATE jobs SET status='running', started_at=? WHERE id=?", (time.time(), row["id"]))
@@ -432,6 +442,33 @@ class History:
         sets = ", ".join(f"{k}=?" for k in fields)
         with self._conn() as c:
             c.execute(f"UPDATE jobs SET {sets} WHERE id=?", [*fields.values(), job_id])
+
+    def job_request_cancel(self, job_id: int, by: str) -> str:
+        """Demande l'arrêt d'un travail : en attente -> annulé tout de suite ; en cours ->
+        demande transmise au service des travaux. Renvoie le nouvel état."""
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if row is None:
+                return "absent"
+            if row["status"] == "queued":
+                c.execute("UPDATE jobs SET status='cancelled', ended_at=?, error=? WHERE id=?",
+                          (time.time(), f"annulé par {by} avant son démarrage", job_id))
+                return "cancelled"
+            if row["status"] == "running":
+                c.execute("UPDATE jobs SET cancel_requested=? WHERE id=?", (by, job_id))
+                return "cancel-requested"
+            return row["status"]
+
+    def job_by_pid(self, pid: int) -> dict | None:
+        with self._conn() as c:
+            row = c.execute("SELECT * FROM jobs WHERE pid=? AND status='running' ORDER BY id DESC LIMIT 1",
+                            (pid,)).fetchone()
+            return dict(row) if row else None
+
+    def running_runs(self) -> list[dict]:
+        with self._conn() as c:
+            return [dict(r) for r in c.execute("SELECT * FROM runs WHERE status='running' ORDER BY started_at")]
 
     def jobs_recent(self, limit: int = 50) -> list[dict]:
         with self._conn() as c:

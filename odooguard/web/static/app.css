@@ -439,3 +439,10 @@ label.choice { display: flex; gap: 10px; align-items: flex-start; margin: 6px 0;
 label.choice input { margin-top: 3px; flex: 0 0 auto; }
 label.confirm-field { display: grid; gap: 4px; max-width: 260px; margin: 8px 0; }
 label.confirm-field span { font: 600 12px/16px var(--font-body); color: var(--on-surface-variant); }
+
+/* Arrêt d'une tâche */
+.stop-form { margin-top: 10px; }
+.stop-form.inline { display: inline-block; margin: 0 0 0 6px; }
+button.stop { border-color: var(--error); color: var(--error); background: var(--surface-lowest); }
+button.stop:hover { background: var(--error); color: #fff; }
+button.stop.small-btn { padding: 2px 8px; font-size: 12px; min-height: 0; }

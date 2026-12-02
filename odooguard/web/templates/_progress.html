@@ -21,6 +21,14 @@
         {% if p.files_total %}<span>Fichiers : {{ '{:,}'.format(p.files_done or 0).replace(',', ' ') }} / {{ '{:,}'.format(p.files_total).replace(',', ' ') }}</span>{% endif %}
         <span>Reste : {% if p.eta_s is not none %}≈ {{ fmt_age(p.eta_s) }}{% else %}—{% endif %}</span>
       </div>
+      {% if role in ('operateur', 'admin') and p.pid %}
+      <form method="post" action="/tasks/stop" class="stop-form" hx-post="/tasks/stop"
+            hx-confirm="Arrêter « {{ p.label }} » ? L'opération en cours est interrompue ; elle reprendra à sa prochaine exécution planifiée.">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="pid" value="{{ p.pid }}">
+        <input type="hidden" name="label" value="{{ p.label }}">
+        <button type="submit" class="stop">{{ icon('stop') }}Arrêter</button>
+      </form>
+      {% endif %}
       {% if p.stale %}<p class="small error">Aucune nouvelle depuis plus de 3 minutes : l'opération est peut-être bloquée ou interrompue (voir Historique).</p>{% endif %}
     </div>
   {% endfor %}

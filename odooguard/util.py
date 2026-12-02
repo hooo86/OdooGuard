@@ -384,3 +384,29 @@ def ssh_base(host: str, user: str, key: str) -> list[str]:
         "-o", "ServerAliveCountMax=4",
         f"{user}@{host}",
     ]
+
+
+def unit_of_pid(pid: int) -> str:
+    """Unité systemd qui contient le processus ``pid`` (« odooguard-copy.service »), ou ""."""
+    try:
+        with open(f"/proc/{int(pid)}/cgroup", encoding="utf-8") as fh:
+            for line in fh:
+                path = line.strip().split(":", 2)[-1]
+                for part in reversed(path.split("/")):
+                    if part.endswith(".service"):
+                        return part
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def pid_alive(pid: int | None) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True

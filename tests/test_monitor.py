@@ -958,3 +958,27 @@ def test_reprise_page(web, cfg):
     assert r.status_code == 303 and hist.jobs_recent(1)[0]["kind"] == "recovery-mount"
     # bandeau « nouvelle installation » sur l'état
     assert "Nouvelle installation" in ada.get("/").text
+
+
+def test_stop_buttons(web, cfg):
+    from odooguard.progress import Progress
+    client, hist = web
+    with Progress(cfg.state_dir, "copy:nas1", "Copie vers nas1") as p:
+        p.update(phase="1/2 copie", force=True)
+        ada = client("ada")
+        html = ada.get("/partials/progress").text
+        assert "Arrêter" in html and 'name="pid" value="%d"' % os.getpid() in html and "hx-confirm" in html
+        assert "Arrêter" not in client("lea").get("/partials/progress").text  # lecteur : pas de bouton
+        tok = re.search(r'name="csrf" value="([^"]+)"', ada.get("/").text).group(1)
+        r = ada.post("/tasks/stop", data={"csrf": tok, "pid": str(os.getpid()), "label": "Copie vers nas1"},
+                     follow_redirects=False)
+        assert r.status_code == 303 and hist.jobs_recent(1)[0]["kind"] == "task-stop"
+        r = ada.post("/tasks/stop", data={"csrf": tok, "pid": "1"}, headers={"HX-Request": "true"})
+        assert r.headers.get("HX-Redirect", "").startswith("/jobs/")
+    jid = hist.job_create("ada", "admin", "restore-test", {})
+    page_html = ada.get(f"/jobs/{jid}").text
+    assert "Annuler ce travail" in page_html
+    assert client("lea").post(f"/jobs/{jid}/cancel", data={"csrf": tok}, follow_redirects=False).status_code in (403, 200)
+    r = ada.post(f"/jobs/{jid}/cancel", data={"csrf": tok}, follow_redirects=False)
+    assert r.status_code == 303 and hist.job_get(jid)["status"] == "cancelled"
+    assert "■ arrêté" in ada.get(f"/jobs/{jid}").text

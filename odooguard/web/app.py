@@ -708,12 +708,47 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         return RedirectResponse(f"/jobs/{job_id}", status_code=303)
 
     # ------------------------------------------------------------ Réglages (admin)
-    def queue(request, user, role, kind, params, target="") -> RedirectResponse:
+    def go(request, url: str):
+        """Redirection, aussi pour une requête htmx (formulaire avec confirmation)."""
+        if request.headers.get("HX-Request"):
+            return Response(status_code=200, headers={"HX-Redirect": url})
+        return RedirectResponse(url, status_code=303)
+
+    def queue(request, user, role, kind, params, target=""):
         job_id = history.job_create(user, role, kind, params)
         safe = {k: v for k, v in params.items() if not k.endswith("_token") and k != "confirm"}
         history.audit(f"web-{kind}-request", target or kind, "queued",
                       {"job": job_id, "ip": client_ip(request), **safe})
-        return RedirectResponse(f"/jobs/{job_id}", status_code=303)
+        return go(request, f"/jobs/{job_id}")
+
+    @app.post("/tasks/stop")
+    async def task_stop(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "operateur", form.get("csrf", ""))
+        if err:
+            return err
+        try:
+            pid = int(form.get("pid") or 0)
+        except ValueError:
+            pid = 0
+        return queue(request, user, role, "task-stop", {"pid": pid, "label": (form.get("label") or "")[:120]},
+                     target=(form.get("label") or "tâche")[:120])
+
+    @app.post("/jobs/{job_id}/cancel")
+    async def job_cancel(request: Request, job_id: int):
+        form = dict(await request.form())
+        user, role, err = require(request, "operateur", form.get("csrf", ""))
+        if err:
+            return err
+        job = history.job_get(job_id)
+        if not job:
+            return page(request, "error.html", user=user, status_code=404, message="travail introuvable")
+        if job["user"] != user and role != "admin":
+            return page(request, "error.html", user=user, status_code=403,
+                        message="Seul l'auteur du travail ou un admin peut l'arrêter.")
+        state = history.job_request_cancel(job_id, user)
+        history.audit("web-job-cancel", f"travail {job_id} ({job['kind']})", state, {"ip": client_ip(request)})
+        return go(request, f"/jobs/{job_id}")
 
     @app.get("/reglages", response_class=HTMLResponse)
     def reglages(request: Request):

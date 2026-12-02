@@ -22,7 +22,9 @@ class Progress:
         self.dir = os.path.join(state_dir, "progress")
         os.makedirs(self.dir, exist_ok=True)
         self.path = os.path.join(self.dir, re.sub(r"[^a-z0-9_.-]", "_", component.lower()) + ".json")
+        from odooguard.util import unit_of_pid
         self.data = {"component": component, "label": label, "started_at": time.time(),
+                     "pid": os.getpid(), "unit": unit_of_pid(os.getpid()),
                      "phase": "", "percent": None, "bytes_done": None, "bytes_total": None,
                      "speed_bps": None, "eta_s": None, "files_done": None, "files_total": None}
         self._last = (time.time(), 0)

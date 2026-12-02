@@ -20,6 +20,8 @@ import datetime as dt
 import json
 import logging
 import os
+import re
+import signal
 import time
 
 from odooguard.audit import Auditor
@@ -66,6 +68,53 @@ def start_backup(what: str) -> dict:
     return {"unit": unit, "message": f"{label} lancée (service {unit}) : suivre la progression "
                                      "dans « Sauvegardes »"}
 ROLE_RANK = {r: i for i, r in enumerate(ROLES)}
+
+# Travaux de commande, exécutés tout de suite par le service même pendant un travail long
+CONTROL_JOBS = ("task-stop",)
+# Services qu'un opérateur peut arrêter depuis le tableau de bord (systemctl stop : le service
+# et tout ce qu'il a lancé, rsync, restic, pgBackRest ; l'exécution est notée « interrompue »).
+STOPPABLE_UNIT = re.compile(r"^odooguard-(backup-db@(full|diff|incr)|backup-files|copy|self-backup|"
+                            r"verify@(quick|full)|maintenance|restore-test)\.service$")
+JOBS_UNIT = "odooguard-jobs.service"
+
+
+class JobCancelled(KeyboardInterrupt):
+    """Arrêt d'un travail demandé depuis le tableau de bord (traité comme une interruption)."""
+
+
+def stop_task(history: History, pid: int, by: str) -> dict:
+    """Arrête la tâche exécutée par le processus ``pid`` (sauvegarde, copie, travail…)."""
+    from odooguard.progress import read_all
+    from odooguard.util import pid_alive, unit_of_pid
+    known = {r.get("pid") for r in history.running_runs()} | {p.get("pid") for p in read_all(_state_dir[0])}
+    if not pid or pid not in known:
+        raise OdooGuardError("tâche introuvable ou déjà terminée", "usage")
+    if not pid_alive(pid):
+        raise OdooGuardError("la tâche est déjà terminée", "usage")
+    unit = unit_of_pid(pid)
+    if unit == JOBS_UNIT:
+        job = history.job_by_pid(pid)
+        if not job:
+            raise OdooGuardError("travail introuvable", "usage")
+        history.job_request_cancel(job["id"], by)
+        return {"message": f"arrêt du travail n°{job['id']} ({job['kind']}) demandé", "job": job["id"]}
+    if STOPPABLE_UNIT.match(unit or ""):
+        from odooguard.util import run
+        res = run(["sudo", "-n", "/usr/bin/systemctl", "stop", "--no-block", unit], check=False)
+        if res.returncode != 0:
+            raise OdooGuardError(f"arrêt de {unit} impossible : {(res.stderr or res.stdout).strip()[-300:]}",
+                                 "command")
+        return {"message": f"arrêt demandé : {unit} (l'exécution sera notée « interrompue »)", "unit": unit}
+    if unit:
+        raise OdooGuardError(f"{unit} ne peut pas être arrêté depuis le tableau de bord", "usage")
+    try:  # lancée à la main (sans systemd) par le compte odooguard
+        os.kill(pid, signal.SIGTERM)
+    except PermissionError:
+        raise OdooGuardError("tâche lancée par un autre compte (root ?) : l'arrêter sur le serveur", "usage") from None
+    return {"message": f"signal d'arrêt envoyé au processus {pid}"}
+
+
+_state_dir = [""]
 
 
 def can(role: str, needed: str) -> bool:
@@ -243,6 +292,13 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
             log.info("%s", result["message"])
             auditor.record(kind, str(params.get("location") or params.get("name") or "disques"), "success",
                            **{k: v for k, v in params.items() if not k.endswith("_token")})
+        elif job["kind"] == "task-stop":
+            if not can(job["role"], "operateur"):
+                raise OdooGuardError("droits insuffisants (rôle opérateur requis)", "usage")
+            result = stop_task(history, int(params.get("pid") or 0), job["user"])
+            log.info("%s", result["message"])
+            auditor.record("task-stop", result.get("unit") or str(params.get("label") or params.get("pid")),
+                           "success", pid=params.get("pid"))
         elif job["kind"] == "testvm-prepare":
             if not can(job["role"], "admin"):
                 raise OdooGuardError("droits insuffisants (rôle admin requis)", "usage")
@@ -283,6 +339,10 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
         log.info("travail terminé avec succès")
         history.job_update(job["id"], status="success", ended_at=time.time(),
                            result=json.dumps(result, ensure_ascii=False, default=str))
+    except KeyboardInterrupt:
+        who = (history.job_get(job["id"]) or {}).get("cancel_requested") or "arrêt du service"
+        log.warning("travail arrêté (%s)", who)
+        history.job_update(job["id"], status="cancelled", ended_at=time.time(), error=f"arrêté par {who}")
     except Exception as exc:  # noqa: BLE001
         log.error("échec : %s", exc)
         history.job_update(job["id"], status="failed", ended_at=time.time(), error=str(exc)[:4000])
@@ -293,15 +353,79 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
         handler.close()
 
 
+def _child_main(cfg: Config, history: History, job: dict) -> None:
+    """Processus d'un travail : groupe de processus à lui (arrêt de tout ce qu'il lance)."""
+    os.setsid()
+
+    def on_term(_signum, _frame):
+        raise JobCancelled()
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGINT, on_term)
+    try:
+        run_job(cfg, history, job)
+    finally:
+        os._exit(0)
+
+
 def worker(cfg: Config, history: History, interval: float = 3.0, once: bool = False) -> None:
+    """Exécute les travaux. Chaque travail tourne dans un processus enfant : le service reste
+    disponible pour traiter un arrêt (travail « task-stop » ou demande d'arrêt du travail)."""
+    _state_dir[0] = cfg.state_dir
     n = history.jobs_fail_stale()
     if n:
         log.warning("%d travail(aux) interrompu(s) marqué(s) en échec", n)
+    if once:  # tests, exécution directe : dans ce processus
+        while True:
+            job = history.job_claim()
+            if not job:
+                return
+            run_job(cfg, history, job)
+    child = None  # {"pid", "job", "term_at"}
     while True:
+        if child:
+            done, status = os.waitpid(child["pid"], os.WNOHANG)
+            if done:
+                row = history.job_get(child["job"]) or {}
+                if row.get("status") == "running":  # tué sans avoir pu conclure
+                    who = row.get("cancel_requested")
+                    history.job_update(child["job"], status="cancelled" if who else "failed", ended_at=time.time(),
+                                       error=f"arrêté par {who}" if who else "processus du travail terminé brutalement")
+                child = None
+                continue
+            row = history.job_get(child["job"]) or {}
+            if row.get("cancel_requested") and not child["term_at"]:
+                log.info("arrêt du travail n°%s demandé par %s", child["job"], row["cancel_requested"])
+                _kill_group(child["pid"], signal.SIGTERM)
+                child["term_at"] = time.monotonic()
+            elif child["term_at"] and time.monotonic() - child["term_at"] > 30:
+                _kill_group(child["pid"], signal.SIGKILL)
+            ctrl = history.job_claim(kinds=CONTROL_JOBS)
+            if ctrl:
+                run_job(cfg, history, ctrl)
+                continue
+            time.sleep(1)
+            continue
         job = history.job_claim()
-        if job:
+        if not job:
+            time.sleep(interval)
+            continue
+        if job["kind"] in CONTROL_JOBS:
             run_job(cfg, history, job)
             continue
-        if once:
-            return
-        time.sleep(interval)
+        pid = os.fork()
+        if pid == 0:
+            _child_main(cfg, history, job)
+        history.job_update(job["id"], pid=pid)
+        child = {"pid": pid, "job": job["id"], "term_at": 0.0}
+
+
+def _kill_group(pid: int, sig: int) -> None:
+    try:
+        os.killpg(pid, sig)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            pass

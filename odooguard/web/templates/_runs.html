@@ -7,7 +7,11 @@
       <td class="nowrap">{{ fmt_time(r.started_at) }}</td>
       <td>{{ run_label(r.component) if run_label is defined else r.component }}</td>
       <td>{{ r.kind }}</td>
-      <td>{% if r.status == 'success' %}{{ badge('ok') }}{% elif r.status == 'running' %}<span class="badge badge-unknown">… en cours</span>{% elif r.category == 'interrupted' %}<span class="badge badge-unknown">interrompue</span>{% else %}{{ badge('critical') }} <span class="small">{{ r.category or '' }}</span>{% endif %}</td>
+      <td>{% if r.status == 'success' %}{{ badge('ok') }}{% elif r.status == 'running' %}<span class="badge badge-unknown">… en cours</span>{% if role in ('operateur', 'admin') and r.pid %}
+        <form method="post" action="/tasks/stop" class="inline stop-form" hx-post="/tasks/stop" hx-confirm="Arrêter cette exécution ({{ r.component }}) ?">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="pid" value="{{ r.pid }}">
+          <input type="hidden" name="label" value="{{ r.component }} ({{ r.kind }})">
+          <button type="submit" class="stop small-btn">Arrêter</button></form>{% endif %}{% elif r.category == 'interrupted' %}<span class="badge badge-unknown">interrompue</span>{% else %}{{ badge('critical') }} <span class="small">{{ r.category or '' }}</span>{% endif %}</td>
       <td class="num">{{ fmt_age((r.ended_at or now_ts) - r.started_at) }}</td>
       <td class="num">{{ fmt_size(r.size_bytes) if r.size_bytes is not none else '—' }}</td>
       <td class="num">{{ fmt_size(r.added_bytes) if r.added_bytes is not none else '—' }}</td>
