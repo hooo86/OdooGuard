@@ -169,3 +169,39 @@ def test_orphan_cards_removed(tmp_path):
     names = sorted(p["component"] for p in read_all(str(tmp_path)))
     assert names == ["ancienne-recente", "vivante"]
     assert not (d / "morte.json").exists() and not (d / "ancienne-figee.json").exists()
+
+
+def test_backups_page_pagination(cfg, tmp_path, monkeypatch):
+    import re as _re
+    from fastapi.testclient import TestClient
+
+    import odooguard.files
+    import odooguard.pg
+    from odooguard.history import History
+    from odooguard.pg import BackupInfo, StanzaInfo
+    from odooguard.web import app as app_mod
+    from odooguard.web import auth
+    cfg.web.users_file = str(tmp_path / "users")
+    cfg.web.secret_file = str(tmp_path / "secret")
+    auth.write_accounts(cfg.web.users_file, {"lea": {"role": "lecteur", "hash": auth.hash_password("motdepasse-solide", 1000)}})
+    t0 = 1764000000
+    backups = [BackupInfo(f"20261101-{i:06d}{'F' if i % 10 == 0 else 'I'}", "full" if i % 10 == 0 else "incr",
+                          t0 + i * 3600, t0 + i * 3600 + 60, 10**9, 10**8, 10**6, "", "", False) for i in range(60)]
+    monkeypatch.setattr(odooguard.pg.PgBackRest, "info", lambda self, repo_path=None: StanzaInfo(
+        0, "ok", backups, "A", "B", "15", 1))
+    snaps = [{"id": f"{i:064x}", "short_id": f"{i:08x}", "time": f"2026-11-{1 + i // 24:02d}T{i % 24:02d}:00:00Z"}
+             for i in range(130)]
+    monkeypatch.setattr(odooguard.files.Restic, "snapshots", lambda self: snaps)
+    c = TestClient(app_mod.create_app(cfg, History(cfg.history_db)), base_url="https://testserver")
+    c.post("/login", data={"username": "lea", "password": "motdepasse-solide"})
+    html = c.get("/backups").text
+    assert "1–25 sur 60" in html and "1–25 sur 130 instantanés" in html
+    assert html.count('aria-current="page">1<') == 2  # deux paginations indépendantes
+    assert "Tous (60)" in html and "Complètes (6)" in html
+    p2 = c.get("/backups?db_page=3&fs_page=6").text
+    assert "51–60 sur 60" in p2 and "126–130 sur 130" in p2
+    # le lien de page d'un tableau garde la page de l'autre
+    assert _re.search(r'href="/backups\?db_page=2&amp;fs_page=6#base"', p2)
+    full = c.get("/backups?db_type=full&db_size=50").text
+    assert "1–6 sur 6" in full and "incrémentale" not in full.split('id="base"')[1].split('id="fichiers"')[0]
+    assert "51–60 sur 60" in c.get("/backups?db_page=99").text  # page au-delà de la fin : dernière

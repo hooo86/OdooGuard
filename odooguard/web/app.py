@@ -34,6 +34,7 @@ from odooguard.web.charts import line_chart
 log = logging.getLogger("odooguard.web")
 HERE = Path(__file__).parent
 STALE_AFTER = 15 * 60
+PAGE_SIZES = (25, 50, 100, 200)
 LEVEL_FR = {"ok": "OK", "warning": "Avertissement", "critical": "Critique", "unknown": "Inconnu"}
 LEVEL_ICON = {"ok": "✓", "warning": "!", "critical": "✕", "unknown": "?"}
 COMPONENT_FR = {
@@ -224,7 +225,6 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
     RUN_STATUS = {"success": "Réussie", "failed": "En échec", "running": "En cours", "interrupted": "Interrompue"}
     PERIODS = {"24h": ("Dernières 24 h", 86400), "7j": ("7 derniers jours", 7 * 86400),
                "30j": ("30 derniers jours", 30 * 86400), "90j": ("90 derniers jours", 90 * 86400)}
-    PAGE_SIZES = (25, 50, 100, 200)
 
     def run_label(name: str) -> str:
         fixed = {"db": "Base (pgBackRest)", "files": "Fichiers (restic)", "verify": "Vérification",
@@ -310,32 +310,69 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                       {"job": job_id, "ip": client_ip(request)})
         return RedirectResponse(f"/backups?lancee={what}&travail={job_id}", status_code=303)
 
+    def paginate(items: list, page_no: int, size: int) -> tuple[list, int, int]:
+        """(tranche, page ramenée dans les bornes, nombre de pages)."""
+        pages = max(1, -(-len(items) // size))
+        page_no = min(max(1, page_no), pages)
+        return items[(page_no - 1) * size: page_no * size], page_no, pages
+
     @app.get("/backups", response_class=HTMLResponse)
-    def backups(request: Request):
+    def backups(request: Request, db_type: str = "", db_page: int = 1, db_size: int = 25,
+                fs_page: int = 1, fs_size: int = 25):
         user, redirect = login_required(request)
         if redirect:
             return redirect
+        from urllib.parse import urlencode
+        db_size = db_size if db_size in PAGE_SIZES else 25
+        fs_size = fs_size if fs_size in PAGE_SIZES else 25
+        db_type = db_type if db_type in ("full", "diff", "incr") else ""
         db, files, errors = [], [], []
+        db_total = fs_total = 0
         from odooguard.files import Restic
         from odooguard.pg import PgBackRest
+        db_counts = {}
         try:
             info = PgBackRest(cfg).info()
-            db = list(reversed(info.backups))
+            all_db = list(reversed(info.backups))
+            for b in all_db:
+                db_counts[b.type] = db_counts.get(b.type, 0) + 1
+            if db_type:
+                all_db = [b for b in all_db if b.type == db_type]
+            db_total = len(all_db)
+            db, db_page, db_pages = paginate(all_db, db_page, db_size)
             window = (info.backups[0].stop if info.backups else None, info.wal_max)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"pgBackRest : {exc}")
             window = (None, None)
+            db_pages = 1
         try:
             from odooguard.files import snapshot_figures
-            files = snapshot_figures(history, list(reversed(Restic(cfg).snapshots()))[:100])
+            all_fs = list(reversed(Restic(cfg).snapshots()))
+            fs_total = len(all_fs)
+            page_fs, fs_page, fs_pages = paginate(all_fs, fs_page, fs_size)
+            files = snapshot_figures(history, page_fs)  # tailles : seulement pour la page affichée
         except Exception as exc:  # noqa: BLE001
             errors.append(f"restic : {exc}")
+            fs_pages = 1
+        state = {"db_type": db_type, "db_page": db_page, "db_size": db_size, "fs_page": fs_page, "fs_size": fs_size}
+
+        def url_with(**changes) -> str:
+            q = {**state, **changes}
+            q = {k: v for k, v in q.items() if v not in ("", None) and not (k.endswith("_page") and v == 1)
+                 and not (k.endswith("_size") and v == 25)}
+            return "/backups" + ("?" + urlencode(q) if q else "")
         launched = request.query_params.get("lancee")
         job_id = request.query_params.get("travail", "")
         launched_job = history.job_get(int(job_id)) if job_id.isdigit() else None
+        first = lambda p, n, t: (p - 1) * n + 1 if t else 0  # noqa: E731
         return page(request, "backups.html", user=user, db=db, files=files, errors=errors,
                     window=window, progress=progress_list(), units=jobs.BACKUP_UNITS,
-                    launched=jobs.BACKUP_UNITS.get(launched, (None, None))[1], launched_job=launched_job)
+                    launched=jobs.BACKUP_UNITS.get(launched, (None, None))[1], launched_job=launched_job,
+                    st=state, db_total=db_total, db_pages=db_pages, db_counts=db_counts,
+                    url_db=lambda n: url_with(db_page=n), url_fs=lambda n: url_with(fs_page=n),
+                    fs_total=fs_total, fs_pages=fs_pages, sizes=PAGE_SIZES, url_with=url_with,
+                    db_first=first(db_page, db_size, db_total), db_last=min(db_total, db_page * db_size),
+                    fs_first=first(fs_page, fs_size, fs_total), fs_last=min(fs_total, fs_page * fs_size))
 
     @app.get("/alerts", response_class=HTMLResponse)
     def alerts(request: Request):

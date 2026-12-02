@@ -28,7 +28,23 @@
 <p>Restauration à un instant précis possible
   {% if window[0] %}du <strong>{{ fmt_time(window[0]) }}</strong> jusqu'au dernier WAL reçu ({{ window[1] }}){% else %}: aucune sauvegarde{% endif %}.
   Commande : <code>odooguard restore db --db LNHC_Prod_2025 --as COPIE --time "AAAA-MM-JJ HH:MM" --target testvm</code></p>
+{% from "_pager.html" import pager %}
 <h2 id="base">Base de données (pgBackRest)</h2>
+<form method="get" action="/backups#base" class="table-tools">
+  <input type="hidden" name="fs_page" value="{{ st.fs_page }}"><input type="hidden" name="fs_size" value="{{ st.fs_size }}">
+  <label>Type
+    <select name="db_type">
+      <option value="">Tous ({{ db_counts.values()|sum }})</option>
+      {% for k, lab in (('full', 'Complètes'), ('diff', 'Différentielles'), ('incr', 'Incrémentales')) %}
+      <option value="{{ k }}" {% if st.db_type == k %}selected{% endif %}>{{ lab }} ({{ db_counts.get(k, 0) }})</option>{% endfor %}
+    </select>
+  </label>
+  <label>Par page
+    <select name="db_size">{% for n in sizes %}<option value="{{ n }}" {% if n == st.db_size %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+  </label>
+  <button type="submit">Afficher</button>
+  <span class="small muted">{% if db_total %}{{ db_first }}–{{ db_last }} sur {{ db_total }}{% endif %}</span>
+</form>
 <div class="table-wrap"><table>
   <thead><tr><th>Étiquette</th><th>Type</th><th>Début</th><th>Fin</th><th class="num">Durée</th><th class="num">Taille base</th><th class="num">Taille dépôt</th><th class="num">Ajouté</th></tr></thead>
   <tbody>
@@ -39,7 +55,18 @@
   {% else %}<tr><td colspan="8" class="muted">Aucune sauvegarde.</td></tr>{% endfor %}
   </tbody>
 </table></div>
-<h2 id="fichiers">Fichiers (restic, 100 derniers instantanés)</h2>
+{{ pager(st.db_page, db_pages, url_db, "Pages des sauvegardes de la base", "#base") }}
+
+<h2 id="fichiers">Fichiers (restic)</h2>
+<form method="get" action="/backups#fichiers" class="table-tools">
+  <input type="hidden" name="db_type" value="{{ st.db_type }}"><input type="hidden" name="db_page" value="{{ st.db_page }}">
+  <input type="hidden" name="db_size" value="{{ st.db_size }}">
+  <label>Par page
+    <select name="fs_size">{% for n in sizes %}<option value="{{ n }}" {% if n == st.fs_size %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+  </label>
+  <button type="submit">Afficher</button>
+  <span class="small muted">{% if fs_total %}{{ fs_first }}–{{ fs_last }} sur {{ fs_total }} instantanés{% endif %}</span>
+</form>
 <div class="table-wrap"><table>
   <thead><tr><th>Instantané</th><th>Date</th><th class="num">Taille traitée</th><th class="num">Ajouté</th></tr></thead>
   <tbody>
@@ -50,4 +77,5 @@
   {% else %}<tr><td colspan="4" class="muted">Aucun instantané.</td></tr>{% endfor %}
   </tbody>
 </table></div>
+{{ pager(st.fs_page, fs_pages, url_fs, "Pages des instantanés de fichiers", "#fichiers") }}
 {% endblock %}
