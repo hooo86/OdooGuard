@@ -1,4 +1,5 @@
 import json
+import os
 import time
 
 import pytest
@@ -146,3 +147,25 @@ def test_rsync_files_progress_for_incremental_copy(tmp_path):
         p.update(**st, force=True)
         data = json.load(open(p.path))
     assert data["percent"] == 75.0 and data["files_total"] == 20000
+
+
+def test_orphan_cards_removed(tmp_path):
+    import json as _json
+    import subprocess as _sp
+    import sys as _sys
+    import time as _t
+    from odooguard.progress import read_all
+    d = tmp_path / "progress"
+    d.mkdir()
+    dead = _sp.Popen([_sys.executable, "-c", "pass"])
+    dead.wait()
+    now = _t.time()
+    cards = {"vivante": {"pid": os.getpid(), "updated_at": now - 600},
+             "morte": {"pid": dead.pid, "updated_at": now - 5},
+             "ancienne-figee": {"updated_at": now - 2000},
+             "ancienne-recente": {"updated_at": now - 30}}
+    for name, c in cards.items():
+        (d / f"{name}.json").write_text(_json.dumps({"component": name, "label": name, "started_at": now - 3000, **c}))
+    names = sorted(p["component"] for p in read_all(str(tmp_path)))
+    assert names == ["ancienne-recente", "vivante"]
+    assert not (d / "morte.json").exists() and not (d / "ancienne-figee.json").exists()

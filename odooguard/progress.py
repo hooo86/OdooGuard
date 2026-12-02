@@ -122,8 +122,17 @@ def read_all(state_dir: str) -> list[dict]:
         except (OSError, ValueError):
             continue
         age = now - p.get("updated_at", 0)
-        if age > 6 * 3600:
-            continue  # reste d'une opération tuée sans nettoyage
+        from odooguard.util import pid_alive
+        orphan = (age > 6 * 3600  # reste d'une opération tuée sans nettoyage
+                  or (p.get("pid") and not pid_alive(p["pid"]))  # processus terminé (arrêt, redémarrage)
+                  # ancienne carte sans numéro de processus, figée depuis 15 min
+                  or (not p.get("pid") and age > 900))
+        if orphan:
+            try:
+                os.remove(os.path.join(d, n))
+            except OSError:
+                pass
+            continue
         p["stale"] = age > STALE_AFTER
         p["elapsed_s"] = now - p.get("started_at", now)
         out.append(p)
