@@ -451,3 +451,10 @@ button.stop.small-btn { padding: 2px 8px; font-size: 12px; min-height: 0; }
 .table-tools { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; margin: 0 0 10px; }
 .table-tools label { display: grid; gap: 4px; font: 600 12px/16px var(--font-body); color: var(--on-surface-variant); }
 .wizard label.indent { margin: 0 0 8px 28px; display: grid; gap: 4px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+th.actions-col, td.row-actions { width: 1%; white-space: nowrap; text-align: right; }
+td.row-actions .icon-btn { width: 30px; height: 30px; vertical-align: middle; }
+td.row-actions form.inline { display: inline; margin: 0; }
+td.row-actions .icon-btn.stop { color: var(--error); border: 1px solid var(--error); background: var(--surface-lowest); }
+td.row-actions .icon-btn.stop:hover { background: var(--error); color: #fff; }
+pre.detail-json { margin: 0; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word; }

@@ -30,6 +30,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 
@@ -176,7 +177,7 @@ class Restorer:
     def restore_db(self, *, db: str, as_name: str | None, when: dt.datetime | None,
                    target_name: str, neutralize: bool | None, with_filestore: bool,
                    force: bool, confirm: str | None, keep_staging: bool = False,
-                   promote: bool = False) -> dict:
+                   promote: bool = False, label: str | None = None) -> dict:
         """Restaure une base. ``promote`` : restaurée à côté sous un nom temporaire, fermée
         à Odoo, contrôlée, puis mise en production sous ``as_name`` (bascule rapide)."""
         validate_db_name(db)
@@ -216,31 +217,70 @@ class Restorer:
                             f"{uuid.uuid4().hex[:6]}")
         staging = StagingCluster(self.cfg, root)
         report: dict = {**details}
+        # Avancement : estimé d'après la dernière restauration réussie de cette base
+        from odooguard.progress import PhasedEstimate, Progress
+        history = getattr(self.auditor, "history", None)
+        ref_key = f"restore_timings:{db}"
+        reference = history.kv_get(ref_key) if history is not None else None
+        phases = [("instance", "1/4 restauration de l'instance et rejeu des journaux (WAL)"),
+                  ("transfer", f"2/4 transfert de la base vers {target.name}"),
+                  ("filestore", "3/4 pièces jointes (filestore)"),
+                  ("finish", "4/4 " + ("contrôles et mise en production" if promote
+                                       else "neutralisation et contrôles" if neutralize else "contrôles"))]
+        if not with_filestore:
+            phases = [ph for ph in phases if ph[0] != "filestore"]
+        prog = Progress(self.cfg.state_dir, f"restore:{as_name}",
+                        label or f"Restauration de {db} → {final or as_name} ({target.name})")
+        prog.__enter__()
+        est = PhasedEstimate(prog, phases, reference)
         try:
             t0 = time.monotonic()
+            est.phase("instance")
             staging.restore(db, when)
             staging.start()
             report["recovery_point"] = staging.recovery_point()
             report["pg_restore_s"] = round(time.monotonic() - t0)
 
-            # pg_dump (OdooGuard) -> pg_restore (cible), en flux, sans fichier intermédiaire
+            # pg_dump (OdooGuard) -> pg_restore (cible), en flux, sans fichier intermédiaire ;
+            # un relais compte les octets (débit et avancement affichés).
+            est.phase("transfer")
             t1 = time.monotonic()
             args = ["db-import", as_name] + (["--replace"] if replace else []) + (["--private"] if promote else [])
             dump = subprocess.Popen(staging.dump_cmd(db), stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE)
+            r_fd, w_fd = os.pipe()
+
+            def relay():
+                try:
+                    with os.fdopen(w_fd, "wb") as out:
+                        while True:
+                            chunk = dump.stdout.read(1 << 20)
+                            if not chunk:
+                                break
+                            out.write(chunk)
+                            est.add_bytes(len(chunk))
+                except (BrokenPipeError, ValueError, OSError):
+                    pass
+            th = threading.Thread(target=relay, daemon=True)
+            th.start()
             try:
-                agent.stream_in(*args, source=dump.stdout)
+                with os.fdopen(r_fd, "rb") as src:
+                    agent.stream_in(*args, source=src)
             finally:
+                th.join(timeout=30)
                 dump.stdout.close()
                 dump_rc = dump.wait()
+            report["transfer_bytes"] = est.bytes
             if dump_rc != 0:
                 raise OdooGuardError(f"pg_dump a échoué : {dump.stderr.read().decode()[-2000:]}",
                                      "command")
             report["transfer_s"] = round(time.monotonic() - t1)
 
             if with_filestore:
+                est.phase("filestore")
                 report["filestore"] = self._restore_filestore(
                     agent, db, as_name, when, root, replace)
+            est.phase("finish")
             if neutralize:
                 neut = agent.call_json("neutralize", as_name, timeout=1800)
                 report["neutralized"] = True
@@ -253,14 +293,20 @@ class Restorer:
                 report["promoted"] = final
                 report["previous"] = res.get("previous") or ""
                 log.info("%s est en production ; ancienne base : %s", final, report["previous"] or "aucune")
-        except Exception as exc:
+        except BaseException as exc:
             self.auditor.record("restore-db", f"{target.name}:{as_name}", "failed",
-                                error=str(exc)[:1000], **details)
+                                error=str(exc)[:1000] or type(exc).__name__, **details)
             raise
         finally:
+            est.stop()
+            prog.close()
             staging.stop()
             if not keep_staging:
                 shutil.rmtree(root, ignore_errors=True)
+        report["timings"] = est.timings()
+        if history is not None:
+            # Référence de la prochaine restauration (avec ou sans pièces jointes : étapes absentes ignorées)
+            history.kv_put(ref_key, {**(reference or {}), **report["timings"], "at": time.time()})
         self.auditor.record("restore-db", f"{target.name}:{as_name}", "success", **report)
         return report
 

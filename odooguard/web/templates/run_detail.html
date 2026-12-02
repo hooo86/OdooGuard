@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% from "_badge.html" import badge %}
+{% block title %}Exécution n°{{ r.id }}{% endblock %}
+{% block page_title %}{{ run_label(r.component) }} <span class="muted">— {{ r.kind }}</span>{% endblock %}
+{% block page_subtitle %}Exécution n°{{ r.id }} du {{ fmt_time(r.started_at) }}.{% endblock %}
+{% block page_actions %}<a class="button" href="/history">← Historique</a>{% endblock %}
+{% block content %}
+<section class="card summary">
+  <dl>
+    <dt>Résultat</dt>
+    <dd>{% if r.status == 'success' %}{{ badge('ok') }} réussie{% elif r.status == 'running' %}<span class="badge badge-unknown">… en cours</span>{% elif r.category == 'interrupted' %}<span class="badge badge-unknown">interrompue</span>{% else %}{{ badge('critical') }} en échec{% if r.category %} <span class="small">({{ r.category }})</span>{% endif %}{% endif %}</dd>
+    <dt>Composant</dt><dd>{{ run_label(r.component) }} <code>{{ r.component }}</code></dd>
+    <dt>Type</dt><dd>{{ r.kind }}</dd>
+    <dt>Début</dt><dd>{{ fmt_time(r.started_at) }}</dd>
+    <dt>Fin</dt><dd>{{ fmt_time(r.ended_at) if r.ended_at else '—' }}</dd>
+    <dt>Durée</dt><dd>{{ fmt_age((r.ended_at or now_ts) - r.started_at) }}</dd>
+    {% if r.size_bytes is not none %}<dt>Taille</dt><dd>{{ fmt_size(r.size_bytes) }}</dd>{% endif %}
+    {% if r.added_bytes is not none %}<dt>Ajouté</dt><dd>{{ fmt_size(r.added_bytes) }}</dd>{% endif %}
+    {% if r.label %}<dt>Étiquette</dt><dd><code>{{ r.label }}</code></dd>{% endif %}
+    {% if r.pid %}<dt>Processus</dt><dd><code>{{ r.pid }}</code></dd>{% endif %}
+    {% if job %}<dt>Demandé par</dt><dd>{{ job.user }} — <a href="/jobs/{{ job.id }}">travail n°{{ job.id }}</a></dd>{% endif %}
+  </dl>
+  {% if r.status == 'running' and r.pid and role in ('operateur', 'admin') and not progress %}
+  <form method="post" action="/tasks/stop" class="stop-form" hx-post="/tasks/stop" hx-confirm="Arrêter cette exécution ({{ r.component }}, {{ r.kind }}) ?">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="pid" value="{{ r.pid }}">
+    <input type="hidden" name="label" value="{{ r.component }} ({{ r.kind }})">
+    <button type="submit" class="stop">{{ icon('stop') }}Arrêter</button>
+  </form>
+  {% endif %}
+</section>
+
+{% include "_run_live.html" %}
+
+{% if r.message %}
+<h2>Message</h2>
+<pre class="log">{{ r.message }}</pre>
+{% endif %}
+
+{% if details %}
+<h2>Détails</h2>
+<div class="table-wrap"><table><tbody>
+  {% for k, v in details.items() %}
+  <tr><th scope="row">{{ k }}</th>
+    <td>{% if v is mapping or (v is iterable and v is not string) %}<pre class="small detail-json">{{ v|tojson(indent=2) }}</pre>{% else %}{{ v }}{% endif %}</td></tr>
+  {% endfor %}
+</tbody></table></div>
+{% endif %}
+
+{% if log_tail %}
+<h2>Journal du travail <a class="small" href="/jobs/{{ job.id }}">travail n°{{ job.id }}</a></h2>
+<pre class="log">{{ log_tail }}</pre>
+{% endif %}
+{% endblock %}

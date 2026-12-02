@@ -502,6 +502,21 @@ class History:
                             (pid,)).fetchone()
             return dict(row) if row else None
 
+    def run_get(self, run_id: int) -> dict | None:
+        with self._conn() as c:
+            row = c.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+            return dict(row) if row else None
+
+    def job_for_run(self, run: dict) -> dict | None:
+        """Travail du tableau de bord qui a lancé cette exécution (même processus, même période)."""
+        if not run.get("pid"):
+            return None
+        with self._conn() as c:
+            row = c.execute("SELECT * FROM jobs WHERE pid=? AND started_at<=? AND (ended_at IS NULL OR ended_at>=?)"
+                            " ORDER BY id DESC LIMIT 1",
+                            (run["pid"], run["started_at"] + 5, run["started_at"] - 5)).fetchone()
+            return dict(row) if row else None
+
     def running_runs(self) -> list[dict]:
         with self._conn() as c:
             return [dict(r) for r in c.execute("SELECT * FROM runs WHERE status='running' ORDER BY started_at")]

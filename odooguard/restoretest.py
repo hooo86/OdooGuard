@@ -226,7 +226,7 @@ class RestoreTester:
             agent.call("db-drop-test", name, timeout=900)
             rep = Restorer(self.cfg, self.auditor).restore_db(
                 db=db, as_name=name, when=when, target_name=s.target, neutralize=True,
-                with_filestore=True, force=False, confirm=None)
+                with_filestore=True, force=False, confirm=None, label=f"Test de restauration : {db}")
         except Exception as exc:  # noqa: BLE001 - le rapport doit tout de même partir
             checks.append(Check("Restauration", "critical", str(exc).splitlines()[0][:400]))
             out.update(level="critical", checks=[c.as_dict() for c in checks])

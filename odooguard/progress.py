@@ -182,3 +182,101 @@ def parse_restic_status(line: str) -> dict | None:
             "bytes_total": msg.get("total_bytes"),
             "speed_bps": done / elapsed if elapsed else None,
             "eta_s": msg.get("seconds_remaining")}
+
+
+class PhasedEstimate:
+    """Avancement d'une opération en étapes (restauration), estimé d'après la durée de
+    chaque étape lors de la dernière exécution réussie et, pendant un transfert, d'après
+    le volume transféré la dernière fois et le débit mesuré.
+
+    ``reference`` : {"<étape>_s": durée, "transfer_bytes": volume} de la dernière fois.
+    Sans référence : barre indéterminée, débit et volume seuls ; la durée de chaque étape
+    est enregistrée (``timings()``) pour estimer la suivante."""
+
+    def __init__(self, progress: "Progress", phases: list[tuple[str, str]], reference: dict | None):
+        self.p = progress
+        self.phases = phases
+        self.ref = reference or {}
+        known = all(self.ref.get(f"{k}_s") is not None for k, _ in phases)
+        # une étape très courte la dernière fois (0 s) reste une étape connue : 1 s minimum
+        self.expected = {k: max(float(self.ref.get(f"{k}_s") or 0), 1.0) for k, _ in phases}
+        self.total = sum(self.expected.values()) if known else 0.0
+        self.current = None
+        self.t_phase = time.monotonic()
+        self.t0 = time.monotonic()
+        self.durations: dict[str, float] = {}
+        self.bytes = 0
+        self._stop = threading.Event()
+        if self.total:
+            self.p.data["expected_s"] = round(self.total)
+        self._thread = threading.Thread(target=self._tick, daemon=True)
+        self._thread.start()
+
+    def phase(self, key: str) -> None:
+        now = time.monotonic()
+        if self.current:
+            self.durations[self.current] = round(now - self.t_phase, 1)
+        self.current, self.t_phase = key, now
+        label = dict(self.phases)[key]
+        exp = self.expected.get(key) if self.total else None
+        self.p.update(phase=label + (f" (habituellement ≈ {_fmt_min(exp)})" if exp else ""),
+                      bytes_total=self.ref.get("transfer_bytes") if key == "transfer" else None, force=True)
+        self.refresh()
+
+    def add_bytes(self, n: int) -> None:
+        self.bytes += n
+
+    def refresh(self) -> None:
+        if not self.current:
+            return
+        now = time.monotonic()
+        keys = [k for k, _ in self.phases]
+        idx = keys.index(self.current)
+        in_phase = now - self.t_phase
+        kw: dict = {}
+        if self.current == "transfer":
+            kw["bytes_done"] = self.bytes
+        if not self.total:
+            self.p.update(**kw)
+            return
+        exp = self.expected[self.current]
+        done_before = sum(self.expected[k] for k in keys[:idx])
+        later = sum(self.expected[k] for k in keys[idx + 1:])
+        ref_bytes = self.ref.get("transfer_bytes")
+        speed = self.p.data.get("speed_bps")
+        if self.current == "transfer" and ref_bytes and speed:
+            frac = min(self.bytes / ref_bytes, 0.99)
+            remain_phase = max(0.0, (ref_bytes - self.bytes) / speed)
+        else:
+            frac = min(in_phase / exp, 0.95) if exp else 0.95
+            # étape plus longue que d'habitude : on ne promet pas une fin imminente
+            remain_phase = max(exp - in_phase, exp * 0.05)
+        percent = 100.0 * (done_before + frac * exp) / self.total
+        self.p.update(percent=min(percent, 99.0), eta_s=remain_phase + later, **kw)
+
+    def _tick(self) -> None:
+        while not self._stop.wait(3):
+            try:
+                self.refresh()
+            except Exception:  # noqa: BLE001 - l'affichage ne doit jamais interrompre l'opération
+                pass
+
+    def timings(self) -> dict:
+        """Durées mesurées (à enregistrer comme référence de la prochaine fois)."""
+        if self.current and self.current not in self.durations:
+            self.durations[self.current] = round(time.monotonic() - self.t_phase, 1)
+        out = {f"{k}_s": v for k, v in self.durations.items()}
+        out["total_s"] = round(time.monotonic() - self.t0, 1)
+        if self.bytes:
+            out["transfer_bytes"] = self.bytes
+        return out
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+def _fmt_min(seconds: float) -> str:
+    m = round(seconds / 60)
+    if m < 1:
+        return f"{round(seconds)} s"
+    return f"{m} min" if m < 90 else f"{m // 60} h {m % 60:02d}"

@@ -285,6 +285,36 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                     run_label=run_label, first=(page_no - 1) * size + 1 if total else 0,
                     last=min(total, page_no * size))
 
+    @app.get("/history/{run_id}", response_class=HTMLResponse)
+    def run_detail(request: Request, run_id: int):
+        user, redirect = login_required(request)
+        if redirect:
+            return redirect
+        r = history.run_get(run_id)
+        if not r:
+            return page(request, "error.html", user=user, status_code=404, message="exécution introuvable")
+        try:
+            details = json.loads(r.get("details") or "{}")
+        except ValueError:
+            details = {"brut": r.get("details")}
+        job = history.job_for_run(r)
+        log_tail = ""
+        if job and job.get("log_path") and os.path.exists(job["log_path"]):
+            with open(job["log_path"], encoding="utf-8", errors="replace") as fh:
+                log_tail = "".join(fh.readlines()[-120:])
+        prog = [p for p in progress_list() if r["status"] == "running" and p.get("pid") == r.get("pid")]
+        return page(request, "run_detail.html", user=user, r=r, details=details, job=job, log_tail=log_tail,
+                    progress=prog, run_label=run_label)
+
+    @app.get("/partials/run/{run_id}", response_class=HTMLResponse)
+    def run_partial(request: Request, run_id: int):
+        user, redirect = login_required(request)
+        if redirect:
+            return redirect
+        r = history.run_get(run_id) or {}
+        prog = [p for p in progress_list() if r.get("status") == "running" and p.get("pid") == r.get("pid")]
+        return page(request, "_run_live.html", user=user, r=r, progress=prog, run_label=run_label)
+
     def progress_list() -> list[dict]:
         from odooguard.progress import read_all
         return read_all(cfg.state_dir)

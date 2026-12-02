@@ -363,3 +363,40 @@ def test_validate_overwrite_and_promote_rules(cfg):
         jobs.validate_restore_params(cfg, "admin", base(target="odoo", mode="promote", confirm="non"))
     v = jobs.validate_restore_params(cfg, "admin", base(target="odoo", mode="promote", confirm="LNHC_Prod_2025"))
     assert v["promote"] and v["as_name"] == "LNHC_Prod_2025" and v["neutralize"] is False and v["overwrite"]
+
+
+def test_restore_progress_and_reference(cfg, monkeypatch):
+    """Transfert compté en octets ; durées enregistrées ; la restauration suivante est estimée."""
+    import json as _json
+    import glob as _glob
+    from odooguard import restore
+    r, calls = _promote_restorer(cfg, monkeypatch, {"users": 3, "companies": 1})
+    seen = []
+
+    class Staging:
+        def __init__(self, *a):
+            pass
+        restore = start = stop = lambda self, *a: None
+        recovery_point = lambda self: "ok"  # noqa: E731
+        dump_cmd = lambda self, db: ["head", "-c", "3000000", "/dev/zero"]  # noqa: E731
+    monkeypatch.setattr(restore, "StagingCluster", Staging)
+    orig_agent = restore.Agent
+
+    class Agent(orig_agent):
+        def stream_in(self, *a, source=None):
+            n = len(source.read())
+            cards = [_json.load(open(f)) for f in _glob.glob(f"{cfg.state_dir}/progress/restore*.json")]
+            seen.append((n, cards))
+    monkeypatch.setattr(restore, "Agent", Agent)
+    kw = dict(db="LNHC_Prod_2025", as_name="COPIE", when=None, target_name="testvm", neutralize=True,
+              with_filestore=True, force=False, confirm=None)
+    rep = r.restore_db(**kw)
+    assert seen[0][0] == 3000000 and rep["transfer_bytes"] == 3000000
+    assert seen[0][1][0]["label"].startswith("Restauration de LNHC_Prod_2025") and "expected_s" not in seen[0][1][0]
+    ref = History(cfg.history_db).kv_get("restore_timings:LNHC_Prod_2025")
+    assert ref["transfer_bytes"] == 3000000 and {"instance_s", "transfer_s", "filestore_s", "finish_s"} <= set(ref)
+    assert not _glob.glob(f"{cfg.state_dir}/progress/restore*.json")  # carte retirée à la fin
+    rep2 = r.restore_db(**{**kw, "as_name": "COPIE2"})
+    card = seen[1][1][0]
+    assert "expected_s" in card and card["phase"].startswith("2/4 transfert")
+    assert rep2["timings"]["transfer_bytes"] == 3000000

@@ -130,11 +130,11 @@ def test_backups_page_shows_progress(cfg, tmp_path, monkeypatch):
     c = TestClient(app_mod.create_app(cfg, History(cfg.history_db)), base_url="https://testserver")
     c.post("/login", data={"username": "lea", "password": "motdepasse-solide"})
     html = c.get("/backups").text
-    assert "Sauvegardes en cours" in html and "40.0 %" in html and "80.0 Mio/s" in html
+    assert "Opérations en cours" in html and "40.0 %" in html and "80.0 Mio/s" in html
     assert "20.0 Gio / 50.0 Gio" in html
     assert 'hx-get="/partials/progress"' in html
     p.close()
-    assert "Sauvegardes en cours" not in c.get("/partials/progress").text
+    assert "Opérations en cours" not in c.get("/partials/progress").text
 
 
 def test_rsync_files_progress_for_incremental_copy(tmp_path):
@@ -205,3 +205,45 @@ def test_backups_page_pagination(cfg, tmp_path, monkeypatch):
     full = c.get("/backups?db_type=full&db_size=50").text
     assert "1–6 sur 6" in full and "incrémentale" not in full.split('id="base"')[1].split('id="fichiers"')[0]
     assert "51–60 sur 60" in c.get("/backups?db_page=99").text  # page au-delà de la fin : dernière
+
+
+def test_phased_estimate_with_reference(tmp_path):
+    from odooguard.progress import PhasedEstimate, Progress
+    ref = {"instance_s": 600, "transfer_s": 1200, "finish_s": 200, "transfer_bytes": 10 * 1024 ** 3}
+    with Progress(str(tmp_path), "restore:x", "Restauration") as p:
+        est = PhasedEstimate(p, [("instance", "1/3 a"), ("transfer", "2/3 b"), ("finish", "3/3 c")], ref)
+        try:
+            assert p.data["expected_s"] == 2000
+            est.phase("instance")
+            est.t_phase -= 300  # mi-parcours de l'étape 1
+            est.refresh()
+            assert 14 < p.data["percent"] < 16 and 1650 < p.data["eta_s"] < 1750
+            assert "habituellement ≈ 10 min" in p.data["phase"]
+            est.phase("transfer")
+            est.add_bytes(5 * 1024 ** 3)
+            p.data["speed_bps"] = 10 * 1024 ** 2  # 10 Mio/s mesurés
+            est.refresh()
+            # 600 s (étape 1) + moitié de 1200 s = 1200/2000 ; reste 5 Gio à 10 Mio/s = 512 s + 200 s
+            assert 59 < p.data["percent"] < 61 and 700 < p.data["eta_s"] < 725
+            assert p.data["bytes_done"] == 5 * 1024 ** 3 and p.data["bytes_total"] == 10 * 1024 ** 3
+            est.phase("finish")
+            est.t_phase -= 1000  # beaucoup plus long que d'habitude : jamais 100 %, reste > 0
+            est.refresh()
+            assert p.data["percent"] <= 99 and p.data["eta_s"] > 0
+            t = est.timings()
+            assert set(t) >= {"instance_s", "transfer_s", "finish_s", "total_s", "transfer_bytes"}
+        finally:
+            est.stop()
+
+
+def test_phased_estimate_without_reference(tmp_path):
+    from odooguard.progress import PhasedEstimate, Progress
+    with Progress(str(tmp_path), "restore:y", "Restauration") as p:
+        est = PhasedEstimate(p, [("instance", "1/2 a"), ("transfer", "2/2 b")], None)
+        try:
+            est.phase("transfer")
+            est.add_bytes(1000)
+            est.refresh()
+            assert p.data["percent"] is None and "expected_s" not in p.data and p.data["bytes_done"] == 1000
+        finally:
+            est.stop()

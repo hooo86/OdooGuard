@@ -1025,3 +1025,26 @@ def test_alerts_page_filters_and_pagination(web):
     assert "1–12 sur 12" in lea.get("/alerts?q=copie%20vers").text
     assert "date invalide" in lea.get("/alerts?date_from=hier").text
     assert "Problèmes en cours" in html
+
+
+def test_run_detail_and_row_icons(web, cfg):
+    from odooguard.progress import Progress
+    client, hist = web
+    done = hist.start("copy:nas1", "copy")
+    hist.finish(done, "success", message="copie terminée\nligne 2", details={"transfer": {"bytes": 1024, "files": 3}},
+                size=10**9)
+    run = hist.start("restore", "db")  # en cours, même processus que la carte
+    ada, lea = client("ada"), client("lea")
+    html = ada.get("/history").text
+    assert f'href="/history/{done}"' in html and 'aria-label="Arrêter cette exécution"' in html
+    assert ">Arrêter</button>" not in html  # icône seule dans la liste
+    assert 'aria-label="Arrêter cette exécution"' not in lea.get("/history").text  # lecteur : pas d'arrêt
+    d = lea.get(f"/history/{done}").text
+    assert "Copie vers nas1" in d and "copie terminée" in d and "&#34;files&#34;: 3" in d.replace('"', "&#34;")
+    with Progress(cfg.state_dir, "restore:COPIE", "Restauration de LNHC_Prod_2025 → COPIE (testvm)") as p:
+        p.data["expected_s"] = 1800
+        p.update(phase="2/4 transfert de la base vers testvm", percent=42.0, eta_s=900, force=True)
+        live = ada.get(f"/history/{run}").text
+        assert "42.0 %" in live and "durée estimée ≈ 30 min" in live and 'hx-get="/partials/run/' in live
+        assert live.count("Arrêter</button>") == 1  # un seul bouton (sur la carte)
+    assert ada.get("/history/999999").status_code == 404
