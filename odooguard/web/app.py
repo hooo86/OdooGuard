@@ -374,16 +374,51 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                     db_first=first(db_page, db_size, db_total), db_last=min(db_total, db_page * db_size),
                     fs_first=first(fs_page, fs_size, fs_total), fs_last=min(fs_total, fs_page * fs_size))
 
+    DELIVERY = {"ok": "Envoyée sur tous les canaux", "error": "Au moins un canal en échec",
+                "none": "Journal seulement (aucun canal)"}
+
     @app.get("/alerts", response_class=HTMLResponse)
-    def alerts(request: Request):
+    def alerts(request: Request, level: str = "", delivery: str = "", period: str = "", date_from: str = "",
+               date_to: str = "", q: str = "", page_no: int = 1, size: int = 50):
         user, redirect = login_required(request)
         if redirect:
             return redirect
-        notes = history.notifications(100)
+        from urllib.parse import urlencode
+        size = size if size in PAGE_SIZES else 50
+        level = level if level in LEVEL_FR else ""
+        delivery = delivery if delivery in DELIVERY else ""
+        since = until = None
+        error = None
+        if period in PERIODS:
+            since = time.time() - PERIODS[period][1]
+        try:
+            if date_from:
+                since = dt.datetime.strptime(date_from, "%Y-%m-%d").timestamp()
+            if date_to:
+                until = (dt.datetime.strptime(date_to, "%Y-%m-%d") + dt.timedelta(days=1)).timestamp()
+        except ValueError:
+            error = "date invalide (format attendu : AAAA-MM-JJ)"
+        q = q.strip()[:100]
+        filt = dict(level=level, delivery=delivery, since=since, until=until, text=q)
+        _, total = history.notifications_search(**filt, limit=1)
+        pages = max(1, -(-total // size))
+        page_no = min(max(1, page_no), pages)
+        notes, total = history.notifications_search(**filt, limit=size, offset=(page_no - 1) * size)
         for n in notes:
-            n["channels_d"] = json.loads(n["channels"] or "{}")
-        return page(request, "alerts.html", user=user, active=history.alerts_active(),
-                    notes=notes, channels=cfg.alerts.channels)
+            try:
+                n["channels_d"] = json.loads(n["channels"] or "{}")
+            except ValueError:
+                n["channels_d"] = {}
+        f = {"level": level, "delivery": delivery, "period": period, "date_from": date_from, "date_to": date_to,
+             "q": q, "size": size}
+
+        def page_url(n: int) -> str:
+            return "/alerts?" + urlencode({**{k: v for k, v in f.items() if v not in ("", None, 50)},
+                                           "page_no": n}) + "#notifications"
+        return page(request, "alerts.html", user=user, active=history.alerts_active(), notes=notes,
+                    channels=cfg.alerts.channels, total=total, page_no=page_no, pages=pages, page_url=page_url,
+                    f=f, periods=PERIODS, sizes=PAGE_SIZES, deliveries=DELIVERY, error=error,
+                    first=(page_no - 1) * size + 1 if total else 0, last=min(total, page_no * size))
 
     @app.get("/audit", response_class=HTMLResponse)
     def audit(request: Request, actor: str = "", action: str = "", outcome: str = "", period: str = "",

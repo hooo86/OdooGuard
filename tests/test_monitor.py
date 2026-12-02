@@ -1003,3 +1003,25 @@ def test_audit_page_filters_and_pagination(web):
     p = lea.get("/audit?action=essai-b&size=25").text
     assert 'href="/audit?action=essai-b&amp;size=25&amp;page_no=2"' in p
     assert '<option value="essai-a"' in p  # listes de filtres tirées du journal
+
+
+def test_alerts_page_filters_and_pagination(web):
+    client, hist = web
+    for i in range(60):
+        chans = {} if i % 6 == 0 else ({"email": "ok", "telegram": "erreur : délai dépassé"} if i % 4 == 0
+                                       else {"email": "ok", "telegram": "ok"})
+        hist.notification_log(f"files:{i}", "critical" if i % 3 == 0 else "warning",
+                              f"échec : copie vers NAS{1 + i % 2}" if i % 5 == 0 else f"alerte {i}", chans, f"détail {i}")
+    lea = client("lea")
+    html = lea.get("/alerts?size=25").text
+    assert "1–25 sur 60 notifications" in html and 'aria-current="page">1<' in html
+    assert 'href="/alerts?size=25&amp;page_no=2#notifications"' in html
+    assert "51–60 sur 60" in lea.get("/alerts?size=25&page_no=3").text
+    assert "1–20 sur 20" in lea.get("/alerts?level=critical").text
+    assert "1–10 sur 10" in lea.get("/alerts?delivery=none").text and "journal seulement" in lea.get("/alerts?delivery=none").text
+    errors = lea.get("/alerts?delivery=error").text  # i % 4 == 0 et pas i % 6 == 0
+    assert "1–10 sur 10" in errors
+    assert "1–40 sur 40" in lea.get("/alerts?delivery=ok").text
+    assert "1–12 sur 12" in lea.get("/alerts?q=copie%20vers").text
+    assert "date invalide" in lea.get("/alerts?date_from=hier").text
+    assert "Problèmes en cours" in html

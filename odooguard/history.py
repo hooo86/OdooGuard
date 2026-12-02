@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS notifications (
     channels TEXT,                      -- JSON {canal: "ok" | "erreur ..."}
     body     TEXT
 );
+CREATE INDEX IF NOT EXISTS notifications_ts ON notifications(ts);
 
 -- Rapports envoyés par les composants extérieurs (Veeam, copie hors ligne vers G:)
 CREATE TABLE IF NOT EXISTS external_reports (
@@ -384,6 +385,40 @@ class History:
         with self._conn() as c:
             c.execute("INSERT INTO notifications(ts, key, level, title, channels, body) VALUES (?,?,?,?,?,?)",
                       (time.time(), key, level, title, json.dumps(channels, ensure_ascii=False), body[:4000]))
+
+    def notifications_search(self, *, level: str = "", delivery: str = "", since: float | None = None,
+                             until: float | None = None, text: str = "", limit: int = 50,
+                             offset: int = 0) -> tuple[list[dict], int]:
+        """Notifications envoyées, filtrées, les plus récentes d'abord : (lignes, total).
+
+        ``delivery`` : ok (tous les canaux ont réussi) | error (au moins un canal en échec)
+        | none (aucun canal : journal système seulement)."""
+        where, args = [], []
+        if level:
+            where.append("level = ?")
+            args.append(level)
+        if delivery == "error":
+            where.append("EXISTS (SELECT 1 FROM json_each(channels) WHERE value <> 'ok')")
+        elif delivery == "ok":
+            where.append("channels NOT IN ('{}', '') AND NOT EXISTS (SELECT 1 FROM json_each(channels) WHERE value <> 'ok')")
+        elif delivery == "none":
+            where.append("COALESCE(channels, '{}') IN ('{}', '')")
+        if since is not None:
+            where.append("ts >= ?")
+            args.append(since)
+        if until is not None:
+            where.append("ts < ?")
+            args.append(until)
+        if text:
+            like = "%" + text.replace("%", "") + "%"
+            where.append("(title LIKE ? OR body LIKE ? OR key LIKE ?)")
+            args += [like] * 3
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        with self._conn() as c:
+            total = c.execute(f"SELECT COUNT(*) FROM notifications{clause}", args).fetchone()[0]
+            rows = c.execute(f"SELECT * FROM notifications{clause} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
+                             [*args, max(1, min(limit, 500)), max(0, offset)]).fetchall()
+        return [dict(r) for r in rows], total
 
     def notifications(self, limit: int = 50) -> list[dict]:
         with self._conn() as c:
