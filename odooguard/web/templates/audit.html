@@ -1,15 +1,51 @@
 {% extends "base.html" %}
+{% from "_pager.html" import pager %}
 {% block title %}Audit{% endblock %}
 {% block page_title %}Journal d'audit{% endblock %}
 {% block page_subtitle %}Opérations sensibles (restaurations, remplacements, connexions). Copie infalsifiable en ajout seul : <code>/var/log/odooguard/audit.log</code>.{% endblock %}
 {% block content %}
+{% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+<form method="get" action="/audit" class="card filters history-filters" aria-label="Filtres">
+  <label>Auteur
+    <select name="actor"><option value="">Tous</option>
+      {% for v in facets.actor %}<option value="{{ v }}" {% if v == f.actor %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+  </label>
+  <label>Action
+    <select name="action"><option value="">Toutes</option>
+      {% for v in facets.action %}<option value="{{ v }}" {% if v == f.action %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+  </label>
+  <label>Résultat
+    <select name="outcome"><option value="">Tous</option>
+      {% for v in facets.outcome %}<option value="{{ v }}" {% if v == f.outcome %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+  </label>
+  <label>Période
+    <select name="period"><option value="">Tout le journal</option>
+      {% for k, v in periods.items() %}<option value="{{ k }}" {% if k == f.period %}selected{% endif %}>{{ v[0] }}</option>{% endfor %}</select>
+  </label>
+  <label>Du <input type="date" name="date_from" value="{{ f.date_from }}"></label>
+  <label>Au <input type="date" name="date_to" value="{{ f.date_to }}"></label>
+  <label class="grow">Recherche (cible, détails)
+    <input type="search" name="q" value="{{ f.q }}" placeholder="ex. LNHC_Prod_2025, testvm, 192.168." maxlength="100">
+  </label>
+  <label>Par page
+    <select name="size">{% for n in sizes %}<option value="{{ n }}" {% if n == f.size %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+  </label>
+  <div class="filter-actions">
+    <button type="submit" class="primary">Filtrer</button>
+    <a href="/audit" class="button">Effacer</a>
+  </div>
+</form>
+<p class="small muted history-count" aria-live="polite">
+  {% if total %}{{ first }}–{{ last }} sur {{ total }} entrée{{ 's' if total > 1 }}{% else %}Aucune entrée ne correspond à ces filtres.{% endif %}
+</p>
 <div class="table-wrap"><table>
   <thead><tr><th>Date</th><th>Auteur</th><th>Action</th><th>Cible</th><th>Résultat</th><th>Détails</th></tr></thead>
   <tbody>
   {% for r in rows %}
-    <tr><td>{{ fmt_time(r.ts) }}</td><td>{{ r.actor }}</td><td>{{ r.action }}</td><td>{{ r.target }}</td>
+    <tr><td class="nowrap">{{ fmt_time(r.ts) }}</td><td>{{ r.actor }}</td><td>{{ r.action }}</td><td>{{ r.target }}</td>
       <td>{{ r.outcome }}</td><td class="msg small">{% for k, v in r.details_d.items() %}{{ k }}={{ v }} {% endfor %}</td></tr>
   {% else %}<tr><td colspan="6" class="muted">Journal vide.</td></tr>{% endfor %}
   </tbody>
 </table></div>
+{{ pager(page_no, pages, page_url, "Pages du journal d'audit") }}
 {% endblock %}

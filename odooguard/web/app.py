@@ -35,6 +35,8 @@ log = logging.getLogger("odooguard.web")
 HERE = Path(__file__).parent
 STALE_AFTER = 15 * 60
 PAGE_SIZES = (25, 50, 100, 200)
+PERIODS = {"24h": ("Dernières 24 h", 86400), "7j": ("7 derniers jours", 7 * 86400),
+           "30j": ("30 derniers jours", 30 * 86400), "90j": ("90 derniers jours", 90 * 86400)}
 LEVEL_FR = {"ok": "OK", "warning": "Avertissement", "critical": "Critique", "unknown": "Inconnu"}
 LEVEL_ICON = {"ok": "✓", "warning": "!", "critical": "✕", "unknown": "?"}
 COMPONENT_FR = {
@@ -223,8 +225,6 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                     active=history.alerts_active(), speeds=nas_speeds())
 
     RUN_STATUS = {"success": "Réussie", "failed": "En échec", "running": "En cours", "interrupted": "Interrompue"}
-    PERIODS = {"24h": ("Dernières 24 h", 86400), "7j": ("7 derniers jours", 7 * 86400),
-               "30j": ("30 derniers jours", 30 * 86400), "90j": ("90 derniers jours", 90 * 86400)}
 
     def run_label(name: str) -> str:
         fixed = {"db": "Base (pgBackRest)", "files": "Fichiers (restic)", "verify": "Vérification",
@@ -386,17 +386,43 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                     notes=notes, channels=cfg.alerts.channels)
 
     @app.get("/audit", response_class=HTMLResponse)
-    def audit(request: Request):
+    def audit(request: Request, actor: str = "", action: str = "", outcome: str = "", period: str = "",
+              date_from: str = "", date_to: str = "", q: str = "", page_no: int = 1, size: int = 50):
         user, redirect = login_required(request)
         if redirect:
             return redirect
-        rows = history.audit_recent(300)
+        from urllib.parse import urlencode
+        size = size if size in PAGE_SIZES else 50
+        since = until = None
+        error = None
+        if period in PERIODS:
+            since = time.time() - PERIODS[period][1]
+        try:
+            if date_from:
+                since = dt.datetime.strptime(date_from, "%Y-%m-%d").timestamp()
+            if date_to:
+                until = (dt.datetime.strptime(date_to, "%Y-%m-%d") + dt.timedelta(days=1)).timestamp()
+        except ValueError:
+            error = "date invalide (format attendu : AAAA-MM-JJ)"
+        q = q.strip()[:100]
+        filt = dict(actor=actor[:80], action=action[:80], outcome=outcome[:40], since=since, until=until, text=q)
+        _, total = history.audit_search(**filt, limit=1)
+        pages = max(1, -(-total // size))
+        page_no = min(max(1, page_no), pages)
+        rows, total = history.audit_search(**filt, limit=size, offset=(page_no - 1) * size)
         for r in rows:
             try:
                 r["details_d"] = json.loads(r["details"] or "{}")
             except ValueError:
                 r["details_d"] = {}
-        return page(request, "audit.html", user=user, rows=rows)
+        f = {"actor": actor, "action": action, "outcome": outcome, "period": period, "date_from": date_from,
+             "date_to": date_to, "q": q, "size": size}
+
+        def page_url(n: int) -> str:
+            return "/audit?" + urlencode({**{k: v for k, v in f.items() if v not in ("", None, 50)}, "page_no": n})
+        return page(request, "audit.html", user=user, rows=rows, total=total, page_no=page_no, pages=pages,
+                    page_url=page_url, f=f, facets=history.audit_facets(), periods=PERIODS, sizes=PAGE_SIZES,
+                    error=error, first=(page_no - 1) * size + 1 if total else 0, last=min(total, page_no * size))
 
     # ------------------------------------------------------------ API
     @app.get("/healthz")

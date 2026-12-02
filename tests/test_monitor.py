@@ -982,3 +982,24 @@ def test_stop_buttons(web, cfg):
     r = ada.post(f"/jobs/{jid}/cancel", data={"csrf": tok}, follow_redirects=False)
     assert r.status_code == 303 and hist.job_get(jid)["status"] == "cancelled"
     assert "■ arrêté" in ada.get(f"/jobs/{jid}").text
+
+
+def test_audit_page_filters_and_pagination(web):
+    client, hist = web
+    for i in range(70):
+        hist.audit("essai-b" if i % 2 else "essai-a", f"LNHC_Prod_2025 #{i}" if i % 7 == 0 else f"cible {i}",
+                   "succes-essai" if i % 5 else "refus-essai", {"ip": "192.168.3.15"})
+    lea = client("lea")
+    base = "/audit?q=essai&size=25"
+    html = lea.get(base).text
+    assert "1–25 sur 70 entrées" in html and 'aria-current="page">1<' in html and "Suivante →</a>" in html
+    assert "51–70 sur 70" in lea.get(base + "&page_no=3").text
+    assert "51–70 sur 70" in lea.get(base + "&page_no=99").text  # au-delà de la fin : dernière page
+    assert "1–14 sur 14" in lea.get("/audit?outcome=refus-essai").text
+    assert "1–35 sur 35" in lea.get("/audit?action=essai-a").text
+    assert "1–10 sur 10" in lea.get("/audit?q=LNHC_Prod").text
+    assert "Aucune entrée" in lea.get("/audit?period=24h&q=introuvable").text
+    assert "date invalide" in lea.get("/audit?date_to=2026/12/01").text
+    p = lea.get("/audit?action=essai-b&size=25").text
+    assert 'href="/audit?action=essai-b&amp;size=25&amp;page_no=2"' in p
+    assert '<option value="essai-a"' in p  # listes de filtres tirées du journal

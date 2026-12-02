@@ -123,6 +123,7 @@ CREATE TABLE IF NOT EXISTS audit (
     outcome  TEXT,
     details  TEXT
 );
+CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
 """
 
 
@@ -480,6 +481,38 @@ class History:
             return c.execute("UPDATE jobs SET status='failed', ended_at=?, error="
                              "'interrompu (redémarrage du service de travaux)' WHERE status='running'",
                              (time.time(),)).rowcount
+
+    def audit_search(self, *, actor: str = "", action: str = "", outcome: str = "", since: float | None = None,
+                     until: float | None = None, text: str = "", limit: int = 50,
+                     offset: int = 0) -> tuple[list[dict], int]:
+        """Entrées du journal d'audit filtrées, les plus récentes d'abord, page par page : (lignes, total)."""
+        where, args = [], []
+        for col, val in (("actor", actor), ("action", action), ("outcome", outcome)):
+            if val:
+                where.append(f"{col} = ?")
+                args.append(val)
+        if since is not None:
+            where.append("ts >= ?")
+            args.append(since)
+        if until is not None:
+            where.append("ts < ?")
+            args.append(until)
+        if text:
+            like = "%" + text.replace("%", "") + "%"
+            where.append("(target LIKE ? OR details LIKE ? OR action LIKE ? OR actor LIKE ?)")
+            args += [like] * 4
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        with self._conn() as c:
+            total = c.execute(f"SELECT COUNT(*) FROM audit{clause}", args).fetchone()[0]
+            rows = c.execute(f"SELECT * FROM audit{clause} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
+                             [*args, max(1, min(limit, 500)), max(0, offset)]).fetchall()
+        return [dict(r) for r in rows], total
+
+    def audit_facets(self) -> dict:
+        with self._conn() as c:
+            return {col: [r[0] for r in c.execute(
+                f"SELECT DISTINCT {col} FROM audit WHERE {col} IS NOT NULL AND {col} <> '' ORDER BY {col}")]
+                for col in ("actor", "action", "outcome")}
 
     def audit_recent(self, limit: int = 100) -> list[dict]:
         with self._conn() as c:
