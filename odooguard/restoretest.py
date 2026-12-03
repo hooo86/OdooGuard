@@ -161,9 +161,13 @@ class RestoreTester:
         self.settings = cfg.restore_test
 
     def run(self, databases: list[str] | None = None, point: str | None = None,
-            send: bool = True) -> dict:
+            send: bool = True, target: str | None = None) -> dict:
+        """``target`` : VM de test visée (défaut : la VM de test par défaut)."""
         s = self.settings
-        target = self.cfg.target(s.target)
+        self.target_name = target or s.target
+        if self.target_name not in self.cfg.targets and self.target_name != self.cfg.source.name:
+            raise OdooGuardError(f"VM de test inconnue : {self.target_name!r}", "usage")
+        target = self.cfg.target(self.target_name)
         if target.is_production:
             raise OdooGuardError("le test de restauration ne peut pas viser la production", "config")
         when = parse_time(point or s.point)
@@ -187,6 +191,10 @@ class RestoreTester:
                             history=self.history, force_all=True, category="test")
         return report
 
+    @property
+    def target_vm(self) -> str:
+        return getattr(self, "target_name", None) or self.settings.target
+
     def prepare_vm(self) -> dict:
         """VM mise à l'image de server01 avant le test (Odoo, Python, modules) : un
         module mis à jour sur server01 ne fait plus échouer le test."""
@@ -194,7 +202,7 @@ class RestoreTester:
             return {"level": "ok", "message": "préparation désactivée"}
         from odooguard import testvm
         try:
-            res = testvm.prepare(self.cfg, self.auditor)
+            res = testvm.prepare(self.cfg, self.auditor, target_name=self.target_vm)
         except Exception as exc:  # noqa: BLE001 - le test est tenté malgré tout
             log.warning("préparation de la VM de test : %s", exc)
             return {"level": "warning", "message": f"préparation impossible, test tenté sur la VM en l'état : "
@@ -214,7 +222,7 @@ class RestoreTester:
 
     def test_one(self, db: str, when: dt.datetime) -> dict:
         s = self.settings
-        target = self.cfg.target(s.target)
+        target = self.cfg.target(self.target_vm)
         agent = Agent(target)
         name = test_db_name(db, when)
         checks: list[Check] = []
@@ -225,7 +233,7 @@ class RestoreTester:
             # un artefact de test, jamais une donnée (préfixe ogtest_ imposé par l'agent).
             agent.call("db-drop-test", name, timeout=900)
             rep = Restorer(self.cfg, self.auditor).restore_db(
-                db=db, as_name=name, when=when, target_name=s.target, neutralize=True,
+                db=db, as_name=name, when=when, target_name=self.target_vm, neutralize=True,
                 with_filestore=True, force=False, confirm=None, label=f"Test de restauration : {db}")
         except Exception as exc:  # noqa: BLE001 - le rapport doit tout de même partir
             checks.append(Check("Restauration", "critical", str(exc).splitlines()[0][:400]))

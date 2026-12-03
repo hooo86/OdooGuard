@@ -23,7 +23,7 @@
   <fieldset>
     <legend>Destination</legend>
     <select name="target" required>
-      {% for t in targets %}<option value="{{ t.name }}" {% if (form.target or 'testvm') == t.name %}selected{% endif %}>{{ t.label }}</option>{% endfor %}
+      {% for t in targets %}<option value="{{ t.name }}" {% if (form.target or targets[0].name) == t.name %}selected{% endif %}>{{ t.label }}</option>{% endfor %}
     </select>
     <label class="choice"><input type="radio" name="mode" value="copy" {% if form.mode not in ('replace', 'promote') %}checked{% endif %}>
       <span><strong>Copie sous un nouveau nom, neutralisée</strong> (recommandé : courriels et tâches planifiées désactivés)</span></label>

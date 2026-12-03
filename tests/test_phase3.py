@@ -273,7 +273,7 @@ def test_restore_test_orphan_assets_warning(cfg, monkeypatch):
 def test_worker_testvm_prepare_uses_and_erases_secrets(cfg, monkeypatch):
     from odooguard import settings, testvm
     seen = {}
-    monkeypatch.setattr(testvm, "bootstrap", lambda c, u, pw, rpw="": seen.update(user=u, pw=pw, rpw=rpw))
+    monkeypatch.setattr(testvm, "bootstrap", lambda c, u, pw, rpw="", **k: seen.update(user=u, pw=pw, rpw=rpw))
     monkeypatch.setattr(testvm, "prepare", lambda c, a, **k: {"message": "VM de test prête", **k})
     tok = settings.stash_secret(cfg, "S3cret!")
     h = History(cfg.history_db)
@@ -400,3 +400,26 @@ def test_restore_progress_and_reference(cfg, monkeypatch):
     card = seen[1][1][0]
     assert "expected_s" in card and card["phase"].startswith("2/4 transfert")
     assert rep2["timings"]["transfer_bytes"] == 3000000
+
+
+def test_restore_test_on_chosen_vm(cfg, monkeypatch):
+    from odooguard import settings, testvm
+    settings.write_section(cfg.path, "target:vm2", {"label": "VM 2", "host": "192.168.8.91", "is_production": "no",
+                                                    "odoo_url": "http://192.168.8.91:8069"})
+    from odooguard import config as config_mod
+    c = config_mod.load(cfg.path)
+    t = _tester(c, monkeypatch, GOOD)
+    seen = {}
+    monkeypatch.setattr(testvm, "prepare", lambda cc, a, **k: seen.update(prep=k.get("target_name")) or
+                        {"message": "ok", "warnings": 0})
+    orig = restoretest.Restorer.restore_db
+
+    def spy(self, **kw):
+        seen["restore"] = kw["target_name"]
+        return orig(self, **{**kw, "target_name": "testvm"})  # le faux restaurateur attend testvm
+    monkeypatch.setattr(restoretest.Restorer, "restore_db", spy)
+    monkeypatch.setattr(restoretest.notify, "dispatch", lambda *a, **k: None)
+    rep = t.run(databases=["A"], point="2026-11-22 16:00", target="vm2")
+    assert seen == {"prep": "vm2", "restore": "vm2"} and "192.168.8.91" in rep["target"]
+    with pytest.raises(OdooGuardError, match="inconnue"):
+        t.run(target="fantome")

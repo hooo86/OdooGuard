@@ -697,7 +697,8 @@ def cmd_restore_test(ctx: Ctx) -> int:
 
     def job():
         report = RestoreTester(cfg, ctx.auditor, ctx.history).run(
-            databases=ctx.args.db or None, point=ctx.args.time, send=not ctx.args.no_send)
+            databases=ctx.args.db or None, point=ctx.args.time, send=not ctx.args.no_send,
+            target=getattr(ctx.args, "target", None))
         holder["report"] = report
         if report["level"] == "critical":
             raise OdooGuardError("test de restauration en échec (rapport envoyé)", "restore-test")
@@ -861,6 +862,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--db", action="append", help="base à tester (défaut : [restore_test] databases)")
     rt.add_argument("--time", help="instant restauré (défaut : [restore_test] point, « hier 16:00 »)")
     rt.add_argument("--no-send", action="store_true", help="ne pas envoyer le rapport")
+    rt.add_argument("--target", help="VM de test visée (défaut : [restore_test] target)")
     rt.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)
     rt.add_argument("--wait", type=float, default=0)
     rt.add_argument("--json", action="store_true")

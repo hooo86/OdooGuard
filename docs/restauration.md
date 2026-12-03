@@ -231,7 +231,8 @@ sudo odooguard restore db --db LNHC_Prod_2025 --time "2026-11-22 14:30" --promot
 
 ### G3. Tester la restauration (preuve que les sauvegardes sont bonnes)
 
-**Tests de restauration** → **Lancer un test maintenant**. OdooGuard prépare la VM de
+**Tests de restauration** → choisir la **VM de test** (la VM par défaut est présélectionnée)
+→ **Lancer un test maintenant**. OdooGuard prépare la VM de
 test (même version d'Odoo, modules, bibliothèques), restaure la base à « hier 16:00 »
 avec ses pièces jointes, la neutralise, contrôle les comptages, les pièces jointes et la
 page de connexion, puis envoie le rapport. Le test planifié fait la même chose chaque
@@ -239,7 +240,14 @@ semaine (page *Planification*).
 
 ### G4. Préparer une VM (de test, ou serveur neuf) à l'image de server01
 
-**Réglages → VM de test** : adresse et URL d'Odoo, **Enregistrer**, puis **Préparer la
+**Plusieurs VM de test** peuvent être déclarées : **Réglages → VM de test** affiche une
+carte par VM (la VM **par défaut** est marquée), et **+ Ajouter une VM de test**. La VM
+par défaut reçoit le test planifié et est proposée en premier pour la préparation, les
+tests à la main et les restaurations ; **Définir comme VM par défaut** en change ;
+**Retirer cette VM** l'enlève d'OdooGuard (rien n'est touché sur la VM). Chaque VM se
+prépare, se teste et se nettoie (bases de test) séparément : choisir sa carte d'abord.
+
+Sur la carte de la VM : adresse et URL d'Odoo, **Enregistrer**, puis **Préparer la
 VM automatiquement** : utilisateur SSH, son mot de passe et, si le compte n'a pas
 `sudo`, le mot de passe root (utilisés une fois, jamais enregistrés). OdooGuard installe
 PostgreSQL, **Odoo à la version exacte de server01** (paquet sauvegardé), les

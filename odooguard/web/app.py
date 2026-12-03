@@ -549,10 +549,15 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         return val
 
     def targets() -> list[dict]:
+        """Destinations de restauration : la VM de test par défaut d'abord (présélectionnée)."""
         c = fresh_cfg()
-        out = [{"name": "odoo", "label": f"server01 - PRODUCTION ({c.source.host})", "prod": True}]
-        out += [{"name": n, "label": f"{t.label or n} ({t.host})", "prod": t.is_production}
-                for n, t in c.targets.items()]
+        from odooguard.settings import test_vms
+        out = [{"name": n, "label": f"{c.targets[n].label or n} ({c.targets[n].host})"
+                + (" — VM de test par défaut" if n == c.restore_test.target else " — VM de test"),
+                "prod": False} for n in test_vms(c)]
+        out += [{"name": n, "label": f"{t.label or n} ({t.host})", "prod": True}
+                for n, t in c.targets.items() if t.is_production]
+        out.append({"name": "odoo", "label": f"server01 - PRODUCTION ({c.source.host})", "prod": True})
         return out
 
     def form_params(form: dict) -> dict:
@@ -637,10 +642,14 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         user, role, err = require(request, "operateur", form.get("csrf", ""))
         if err:
             return err
-        job_id = history.job_create(user, role, "restore-test", {})
-        history.audit("web-restore-test-request", cfg.restore_test.target, "queued",
-                      {"job": job_id, "ip": client_ip(request)})
-        return RedirectResponse(f"/jobs/{job_id}", status_code=303)
+        from odooguard.settings import test_vms
+        c = fresh_cfg()
+        vm = (form.get("target") or c.restore_test.target)[:31]
+        if vm not in test_vms(c):
+            return page(request, "error.html", user=user, message=f"VM de test inconnue : {vm!r}")
+        job_id = history.job_create(user, role, "restore-test", {"target": vm})
+        history.audit("web-restore-test-request", vm, "queued", {"job": job_id, "ip": client_ip(request)})
+        return go(request, f"/jobs/{job_id}")
 
     def job_view(job_id: int) -> dict | None:
         job = history.job_get(job_id)
@@ -720,7 +729,9 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         def page_url(n: int) -> str:
             return "/restore-tests?" + urlencode({**{k: v for k, v in f.items() if v not in ("", None, 25)},
                                                   "page_no": n})
-        return page(request, "restore_tests.html", user=user, reports=page_rows, settings=cfg.restore_test,
+        cnow = fresh_cfg()
+        return page(request, "restore_tests.html", user=user, reports=page_rows, settings=cnow.restore_test,
+                    vms=vm_list(cnow),
                     total=total, page_no=page_no, pages=pages, page_url=page_url, f=f, dbs=dbs, counts=counts,
                     periods=PERIODS, sizes=PAGE_SIZES, error=error,
                     first=(page_no - 1) * size + 1 if total else 0, last=min(total, page_no * size))
@@ -1140,23 +1151,38 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
     TESTVM_FIELDS = ("label", "host", "odoo_url", "pg_version", "pg_cluster", "odoo_service", "odoo_conf",
                      "filestore_path")
 
-    def testvm_values(c: Config) -> dict:
-        t = c.targets.get(c.restore_test.target)
+    def testvm_values(c: Config, name: str | None = None) -> dict:
+        t = c.targets.get(name or c.restore_test.target) if name != "new" else None
         if t is None:
             return {"label": "VM de test", "host": "", "odoo_url": "", "pg_version": c.source.pg_version,
                     "pg_cluster": "main", "odoo_service": "odoo", "odoo_conf": "/etc/odoo/odoo.conf",
-                    "filestore_path": c.source.filestore_path}
-        return {"label": t.label or "VM de test", **{k: getattr(t, k) for k in TESTVM_FIELDS[1:]}}
+                    "filestore_path": c.source.filestore_path, "name": "", "new": True}
+        return {"label": t.label or t.name, "name": t.name, "new": False,
+                **{k: getattr(t, k) for k in TESTVM_FIELDS[1:]}}
+
+    def vm_list(c: Config) -> list[dict]:
+        from odooguard.settings import test_vms
+        return [{"name": n, "label": c.targets[n].label or n, "host": c.targets[n].host,
+                 "default": n == c.restore_test.target} for n in test_vms(c)]
+
+    def vm_page(request, user, c: Config, vm: str | None, error=None, v=None):
+        from odooguard.testvm import kv_copies
+        names = [x["name"] for x in vm_list(c)]
+        if vm != "new" and vm not in names:
+            vm = c.restore_test.target if c.restore_test.target in names else (names[0] if names else "new")
+        return page(request, "vm_test.html", user=user, v=v or testvm_values(c, vm), vm=vm, vms=vm_list(c),
+                    default_vm=c.restore_test.target, prod_host=c.source.host, error=error,
+                    copies=history.kv_get(kv_copies(vm)) or {} if vm != "new" else {})
+
+    def vm_of(form) -> str:
+        return str(form.get("vm") or "")[:31]
 
     @app.get("/vm-test", response_class=HTMLResponse)
-    def vm_test(request: Request):
+    def vm_test(request: Request, vm: str = ""):
         user, role, err = require(request, "lecteur")
         if err:
             return err
-        c = fresh_cfg()
-        from odooguard.testvm import KV_COPIES
-        return page(request, "vm_test.html", user=user, v=testvm_values(c), target_name=c.restore_test.target,
-                    prod_host=c.source.host, error=None, copies=history.kv_get(KV_COPIES) or {})
+        return vm_page(request, user, fresh_cfg(), vm[:31] or None)
 
     @app.post("/vm-test/copies")
     async def vm_test_copies(request: Request):
@@ -1164,7 +1190,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         user, role, err = require(request, "operateur", form.get("csrf", ""))
         if err:
             return err
-        return queue(request, user, role, "testvm-copies", {}, target="vm-test")
+        return queue(request, user, role, "testvm-copies", {"vm": vm_of(form)}, target=f"vm-test:{vm_of(form)}")
 
     @app.post("/vm-test/drop")
     async def vm_test_drop(request: Request):
@@ -1173,13 +1199,10 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         if err:
             return err
         names = [str(n)[:63] for n in raw.getlist("names")][:200]
+        vm = vm_of(raw)
         if not names:
-            c = fresh_cfg()
-            from odooguard.testvm import KV_COPIES
-            return page(request, "vm_test.html", user=user, v=testvm_values(c), target_name=c.restore_test.target,
-                        prod_host=c.source.host, error="cocher au moins une base à supprimer",
-                        copies=history.kv_get(KV_COPIES) or {})
-        return queue(request, user, role, "testvm-drop", {"names": names}, target="vm-test")
+            return vm_page(request, user, fresh_cfg(), vm, error="cocher au moins une base à supprimer")
+        return queue(request, user, role, "testvm-drop", {"names": names, "vm": vm}, target=f"vm-test:{vm}")
 
     @app.post("/vm-test/save")
     async def vm_test_save(request: Request):
@@ -1190,31 +1213,32 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         from odooguard import settings
         c = fresh_cfg()
         params = {k: form.get(k, "") for k in TESTVM_FIELDS}
+        params["new"] = form.get("new") == "1"
+        params["name"] = (form.get("name") or "").strip()[:31] if params["new"] else vm_of(form)
         try:
             settings.validate_testvm(c, params)
         except OdooGuardError as exc:
-            return page(request, "vm_test.html", user=user, v=params, target_name=c.restore_test.target,
-                        prod_host=c.source.host, error=str(exc), copies={})
-        return queue(request, user, role, "testvm-save", params, target="vm-test")
+            return vm_page(request, user, c, "new" if params["new"] else params["name"], error=str(exc),
+                           v={**params, "new": params["new"]})
+        return queue(request, user, role, "testvm-save", params, target=f"vm-test:{params['name']}")
 
-    @app.post("/vm-test/test")
-    async def vm_test_test(request: Request):
+    @app.post("/vm-test/{action}")
+    async def vm_test_action(request: Request, action: str):
         form = dict(await request.form())
+        if action not in ("test", "default", "delete", "prepare"):
+            return page(request, "error.html", user=None, status_code=404, message="action inconnue")
         user, role, err = require(request, "admin", form.get("csrf", ""))
         if err:
             return err
-        return queue(request, user, role, "testvm-test", {}, target="vm-test")
-
-    @app.post("/vm-test/prepare")
-    async def vm_test_prepare(request: Request):
-        form = dict(await request.form())
-        user, role, err = require(request, "admin", form.get("csrf", ""))
-        if err:
-            return err
-        from odooguard import settings
+        vm = vm_of(form)
         c = fresh_cfg()
+        if vm not in [x["name"] for x in vm_list(c)]:
+            return vm_page(request, user, c, None, error=f"VM de test inconnue : {vm!r}")
+        if action in ("test", "default", "delete"):
+            return queue(request, user, role, f"testvm-{action}", {"vm": vm}, target=f"vm-test:{vm}")
+        from odooguard import settings
         ssh_user = (form.get("ssh_user") or "").strip()
-        params = {"ssh_user": ssh_user, "fallback": form.get("fallback") == "1"}
+        params = {"ssh_user": ssh_user, "fallback": form.get("fallback") == "1", "vm": vm}
         try:
             if ssh_user:
                 if not form.get("ssh_password"):
@@ -1223,9 +1247,8 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                 if form.get("root_password"):
                     params["root_password_token"] = settings.stash_secret(c, form["root_password"])
         except OdooGuardError as exc:
-            return page(request, "vm_test.html", user=user, v=testvm_values(c), target_name=c.restore_test.target,
-                        prod_host=c.source.host, error=str(exc), copies={})
-        return queue(request, user, role, "testvm-prepare", params, target="vm-test")
+            return vm_page(request, user, c, vm, error=str(exc))
+        return queue(request, user, role, "testvm-prepare", params, target=f"vm-test:{vm}")
 
     # ---- reprise d'une installation (disque externe, NAS) et sauvegarde d'OdooGuard
     def reprise_context(c: Config) -> dict:

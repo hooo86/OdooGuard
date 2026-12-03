@@ -47,8 +47,12 @@ SSH_OPTS = ["-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=15",
             "-o", "NumberOfPasswordPrompts=1"]
 
 
-def test_target(cfg: Config) -> Target:
-    t = cfg.target(cfg.restore_test.target)
+def test_target(cfg: Config, name: str | None = None) -> Target:
+    """VM de test visée (défaut : la VM de test par défaut, [restore_test] target)."""
+    name = name or cfg.restore_test.target
+    if name not in cfg.targets:
+        raise OdooGuardError(f"VM de test inconnue : {name!r}", "usage")
+    t = cfg.target(name)
     if t.is_production or t.host == cfg.source.host:
         raise OdooGuardError("la VM de test pointe sur la production : refusé", "usage")
     return t
@@ -117,9 +121,9 @@ def _run_pty(cmd: list[str], answers: list[str], timeout: float = 600) -> tuple[
     return os.waitstatus_to_exitcode(status), "".join(out)
 
 
-def bootstrap(cfg: Config, user: str, password: str, root_password: str = "") -> dict:
+def bootstrap(cfg: Config, user: str, password: str, root_password: str = "", target_name: str | None = None) -> dict:
     """Installe l'agent sur la VM de test avec un compte à mot de passe (une fois)."""
-    t = test_target(cfg)
+    t = test_target(cfg, target_name)
     if not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", user or ""):
         raise OdooGuardError("nom d'utilisateur SSH invalide", "usage")
     if not password:
@@ -382,10 +386,11 @@ def web_check(target: Target, timeout: int = 180) -> str:
     raise OdooGuardError(f"Odoo ne répond pas sur {url} : {last}", "command")
 
 
-def prepare(cfg: Config, auditor, *, fallback: bool = False, modules: bool = True) -> dict:
+def prepare(cfg: Config, auditor, *, fallback: bool = False, modules: bool = True,
+            target_name: str | None = None) -> dict:
     """Met la VM de test à l'image de server01 (idempotent, sans mot de passe)."""
     from odooguard.restore import Restorer
-    t = test_target(cfg)
+    t = test_target(cfg, target_name)
     log.info("inventaire de server01 (lecture seule)")
     inv = inventory(cfg)
     log.info("server01 (%s) : %s %s, Odoo %s, PostgreSQL %s, %d paquets python3-*, %d bibliothèques pip",
@@ -440,7 +445,7 @@ def prepare(cfg: Config, auditor, *, fallback: bool = False, modules: bool = Tru
     res = json.loads(summary)
     res.update(modules=pushed, odoo_production=inv.get("odoo"), web=web_check(t))
     log.info("%s", res["web"])
-    res["message"] = (f"VM de test prête : Odoo {res.get('odoo')} (server01 : {inv.get('odoo')}), "
+    res["message"] = (f"{t.label or t.name} prête : Odoo {res.get('odoo')} (server01 : {inv.get('odoo')}), "
                       f"{res.get('changes', 0)} changement(s), {res.get('warnings', 0)} avertissement(s), "
                       f"{len(pushed)} dossier(s) de modules")
     return res
@@ -448,6 +453,10 @@ def prepare(cfg: Config, auditor, *, fallback: bool = False, modules: bool = Tru
 
 # ------------------------------------------------------------------ bases de la VM de test
 KV_COPIES = "testvm:copies"
+
+
+def kv_copies(name: str) -> str:
+    return f"{KV_COPIES}:{name}"
 
 
 def copy_kind(name: str) -> str:
@@ -474,27 +483,27 @@ def _agent_ready(t: Target) -> Agent:
     return Agent(t)
 
 
-def list_copies(cfg: Config, history) -> dict:
-    t = test_target(cfg)
+def list_copies(cfg: Config, history, target_name: str | None = None) -> dict:
+    t = test_target(cfg, target_name)
     data = _agent_ready(t).call_json("db-list-copies", timeout=900)
     for d in data.get("databases", []):
         d["kind"] = copy_kind(d["name"])
     data["ts"] = time.time()
-    history.kv_put(KV_COPIES, data)
+    history.kv_put(kv_copies(t.name), data)
     total = sum((d.get("size") or 0) + (d.get("filestore") or 0) for d in data.get("databases", [])) + \
         sum(o.get("filestore") or 0 for o in data.get("orphans", []))
     from odooguard.util import fmt_size
     msg = (f"{len(data.get('databases', []))} base(s) et {len(data.get('orphans', []))} dossier(s) de pièces "
-           f"jointes orphelin(s) sur la VM de test, {fmt_size(total)} au total")
+           f"jointes orphelin(s) sur {t.label or t.name}, {fmt_size(total)} au total")
     log.info("%s", msg)
     return {"message": msg}
 
 
-def drop_copies(cfg: Config, history, names: list[str]) -> dict:
-    t = test_target(cfg)
+def drop_copies(cfg: Config, history, names: list[str], target_name: str | None = None) -> dict:
+    t = test_target(cfg, target_name)
     if not names:
         raise OdooGuardError("aucune base sélectionnée", "usage")
-    known = history.kv_get(KV_COPIES) or {}
+    known = history.kv_get(kv_copies(t.name)) or {}
     allowed = {d["name"] for d in known.get("databases", [])} | {o["name"] for o in known.get("orphans", [])}
     agent = _agent_ready(t)
     dropped, errors = [], []
@@ -508,8 +517,8 @@ def drop_copies(cfg: Config, history, names: list[str]) -> dict:
             log.info("supprimée sur la VM de test : %s", n)
         except OdooGuardError as exc:
             errors.append(f"{n} : {str(exc).splitlines()[-1][:200]}")
-    list_copies(cfg, history)
-    msg = f"{len(dropped)} supprimée(s) sur la VM de test" + (f" ; échecs : {' ; '.join(errors)}" if errors else "")
+    list_copies(cfg, history, t.name)
+    msg = f"{len(dropped)} supprimée(s) sur {t.label or t.name}" + (f" ; échecs : {' ; '.join(errors)}" if errors else "")
     if errors and not dropped:
         raise OdooGuardError(msg, "command")
     return {"message": msg, "dropped": dropped}

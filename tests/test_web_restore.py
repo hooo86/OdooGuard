@@ -227,3 +227,19 @@ def test_restore_tests_page_pagination(mk, cfg):
     assert "sur 9 tests" in recent or "sur 10 tests" in recent
     assert "Aucun test ne correspond" in c.get("/restore-tests?period=7j").text
     assert "date invalide" in c.get("/restore-tests?date_from=x").text
+
+
+def test_restore_test_choose_vm_and_wizard_default(mk, cfg):
+    from odooguard import settings
+    settings.write_section(cfg.path, "target:vm2", {"label": "VM 2", "host": "192.168.8.91", "is_production": "no"})
+    client, hist, _ = mk
+    c = client("oscar")
+    html = c.get("/restore-tests").text
+    assert '<option value="testvm" selected>' in html and '<option value="vm2"' in html
+    tok = csrf_of(html)
+    r = c.post("/restore-tests/run", data={"csrf": tok, "target": "vm2"}, follow_redirects=False)
+    assert r.status_code == 303 and json.loads(hist.jobs_recent(1)[0]["params"])["target"] == "vm2"
+    assert "inconnue" in c.post("/restore-tests/run", data={"csrf": tok, "target": "odoo"}).text
+    wiz = c.get("/restore").text
+    first = re.search(r'<select name="target" required>\s*<option value="([^"]+)" selected', wiz)
+    assert first and first.group(1) == "testvm" and "VM de test par défaut" in wiz

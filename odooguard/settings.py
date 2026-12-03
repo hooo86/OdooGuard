@@ -485,6 +485,24 @@ PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]{1,200}$")
 LABEL_RE = re.compile(r"^[^\n\r<>\"]{1,60}$")
 
 
+VM_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
+
+
+def test_vms(cfg: Config) -> list[str]:
+    """VM de test déclarées (cibles qui ne sont pas la production), la VM par défaut d'abord."""
+    names = sorted(n for n, t in cfg.targets.items() if not t.is_production)
+    d = cfg.restore_test.target
+    return ([d] if d in names else []) + [n for n in names if n != d]
+
+
+def check_vm(cfg: Config, name: str | None) -> str:
+    """Nom d'une VM de test existante (défaut : la VM par défaut)."""
+    name = name or cfg.restore_test.target
+    if name not in test_vms(cfg):
+        raise OdooGuardError(f"VM de test inconnue : {name!r}", "usage")
+    return name
+
+
 def validate_testvm(cfg: Config, p: dict) -> dict:
     v = {k: str(p.get(k, "")).strip() for k in ("label", "host", "odoo_url", "pg_version", "pg_cluster",
                                                  "odoo_service", "odoo_conf", "filestore_path")}
@@ -501,12 +519,23 @@ def validate_testvm(cfg: Config, p: dict) -> dict:
     if v["host"].lower() in prod or v["host"] in ("127.0.0.1", "localhost"):
         raise OdooGuardError("cette adresse est celle de la production (ou d'OdooGuard) : la VM de test "
                              "reçoit des copies neutralisées et des suppressions de bases de test", "usage")
+    name = str(p.get("name") or cfg.restore_test.target).strip()
+    if not VM_NAME_RE.match(name) or name in ("odoo", cfg.source.name):
+        raise OdooGuardError(f"identifiant de VM invalide : {name!r} (minuscules, chiffres, - et _)", "usage")
+    if p.get("new") and name in cfg.targets:
+        raise OdooGuardError(f"une machine « {name} » existe déjà", "usage")
+    if name in cfg.targets and cfg.targets[name].is_production:
+        raise OdooGuardError(f"« {name} » est une cible de production", "usage")
+    for other, t in cfg.targets.items():
+        if other != name and t.host.lower() == v["host"].lower():
+            raise OdooGuardError(f"l'adresse {v['host']} est déjà celle de « {other} »", "usage")
+    v["name"] = name
     return v
 
 
 def job_testvm_save(cfg: Config, params: dict) -> dict:
-    name = cfg.restore_test.target
     v = validate_testvm(cfg, params)
+    name = v["name"]
     old = cfg.targets.get(name)
     write_section(cfg.path, f"target:{name}", {
         "label": v["label"], "host": v["host"],
@@ -517,16 +546,39 @@ def job_testvm_save(cfg: Config, params: dict) -> dict:
         "is_production": "no"}, comment="VM de test - modifiée depuis le tableau de bord (jamais la production)")
     changed_host = old is not None and old.host != v["host"]
     msg = f"VM de test « {v['label']} » ({v['host']}) enregistrée"
+    if cfg.restore_test.target not in test_vms(cfg):  # pas encore de VM par défaut valide
+        set_option(cfg.path, "restore_test", "target", name)
+        msg += " ; c'est la VM de test par défaut"
+    if old is None:
+        msg += (f" ; NOUVELLE VM : enregistrer son empreinte SSH sur OdooGuard "
+                f"(sudo -u odooguard sh -c 'ssh-keyscan {v['host']} >> ~/.ssh/known_hosts'), puis « Préparer la VM »")
     if changed_host:
         msg += (f" ; NOUVELLE ADRESSE : enregistrer son empreinte SSH sur OdooGuard "
                 f"(sudo -u odooguard sh -c 'ssh-keyscan {v['host']} >> ~/.ssh/known_hosts') puis « Tester »")
     return {**v, "message": msg}
 
 
-def job_testvm_test(cfg: Config) -> dict:
+def job_testvm_default(cfg: Config, params: dict) -> dict:
+    name = check_vm(cfg, str(params.get("vm") or ""))
+    set_option(cfg.path, "restore_test", "target", name)
+    t = cfg.targets[name]
+    return {"message": f"« {t.label or name} » ({t.host}) est la VM de test par défaut : test de restauration "
+                       "planifié, préparation et restaurations la proposent d'abord"}
+
+
+def job_testvm_delete(cfg: Config, params: dict) -> dict:
+    name = check_vm(cfg, str(params.get("vm") or ""))
+    if name == cfg.restore_test.target:
+        raise OdooGuardError("impossible de retirer la VM de test par défaut : en choisir une autre d'abord", "usage")
+    t = cfg.targets[name]
+    write_section(cfg.path, f"target:{name}", None)
+    return {"message": f"VM de test « {t.label or name} » ({t.host}) retirée d'OdooGuard (rien n'est modifié sur la VM)"}
+
+
+def job_testvm_test(cfg: Config, name: str | None = None) -> dict:
     """Connexion à l'agent de la VM de test : SSH, agent, Odoo, sécurité (ALLOW_TEST_DROP)."""
     from odooguard.remote import Agent
-    t = cfg.target(cfg.restore_test.target)
+    t = cfg.target(check_vm(cfg, name))
     if t.is_production:
         raise OdooGuardError("la cible du test de restauration est marquée production : refusé", "usage")
     try:

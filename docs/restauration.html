@@ -189,7 +189,7 @@ d'incident</a></li>
 <main>
 <header class="doc">
 <h1>Procédure de restauration — Odoo du LNHC</h1>
-<p>Version du 02/12/2026 · document à imprimer et à ranger avec le pli scellé des secrets.</p>
+<p>Version du 03/12/2026 · document à imprimer et à ranger avec le pli scellé des secrets.</p>
 <div class="toolbar">
 <button type="button" onclick="window.print()">Imprimer / PDF</button>
 <button type="button" id="reset-checks">Décocher toutes les cases</button>
@@ -621,8 +621,9 @@ class="sourceCode bash"><code class="sourceCode bash"><span id="cb9-1"><a href="
 <h3
 id="g3-tester-la-restauration-preuve-que-les-sauvegardes-sont-bonnes">G3.
 Tester la restauration (preuve que les sauvegardes sont bonnes)</h3>
-<p><strong>Tests de restauration</strong> → <strong>Lancer un test
-maintenant</strong>. OdooGuard prépare la VM de test (même version
+<p><strong>Tests de restauration</strong> → choisir la <strong>VM de
+test</strong> (la VM par défaut est présélectionnée) → <strong>Lancer un
+test maintenant</strong>. OdooGuard prépare la VM de test (même version
 d'Odoo, modules, bibliothèques), restaure la base à « hier 16:00 » avec
 ses pièces jointes, la neutralise, contrôle les comptages, les pièces
 jointes et la page de connexion, puis envoie le rapport. Le test
@@ -631,7 +632,16 @@ planifié fait la même chose chaque semaine (page
 <h3
 id="g4-préparer-une-vm-de-test-ou-serveur-neuf-à-limage-de-server01">G4.
 Préparer une VM (de test, ou serveur neuf) à l'image de server01</h3>
-<p><strong>Réglages → VM de test</strong> : adresse et URL d'Odoo,
+<p><strong>Plusieurs VM de test</strong> peuvent être déclarées :
+<strong>Réglages → VM de test</strong> affiche une carte par VM (la VM
+<strong>par défaut</strong> est marquée), et <strong>+ Ajouter une VM de
+test</strong>. La VM par défaut reçoit le test planifié et est proposée
+en premier pour la préparation, les tests à la main et les restaurations
+; <strong>Définir comme VM par défaut</strong> en change ;
+<strong>Retirer cette VM</strong> l'enlève d'OdooGuard (rien n'est
+touché sur la VM). Chaque VM se prépare, se teste et se nettoie (bases
+de test) séparément : choisir sa carte d'abord.</p>
+<p>Sur la carte de la VM : adresse et URL d'Odoo,
 <strong>Enregistrer</strong>, puis <strong>Préparer la VM
 automatiquement</strong> : utilisateur SSH, son mot de passe et, si le
 compte n'a pas <code>sudo</code>, le mot de passe root (utilisés une

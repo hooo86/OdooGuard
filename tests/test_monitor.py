@@ -888,7 +888,7 @@ def test_testvm_prepare_job_secrets_not_stored(web):
     html = ada.get("/vm-test").text
     assert "Préparer la VM" in html and 'name="root_password"' in html
     tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
-    r = ada.post("/vm-test/prepare", data={"csrf": tok, "ssh_user": "hbadi", "ssh_password": "S3cret!",
+    r = ada.post("/vm-test/prepare", data={"csrf": tok, "vm": "testvm", "ssh_user": "hbadi", "ssh_password": "S3cret!",
                                            "root_password": "R00t!"}, follow_redirects=False)
     assert r.status_code == 303
     job = hist.jobs_recent(1)[0]
@@ -897,10 +897,10 @@ def test_testvm_prepare_job_secrets_not_stored(web):
     assert "S3cret!" not in _json.dumps(params) and "R00t!" not in _json.dumps(params)
     assert len(params["password_token"]) == 32 and len(params["root_password_token"]) == 32
     # un compte sans mot de passe est refusé ; sans compte, préparation par l'agent
-    r = ada.post("/vm-test/prepare", data={"csrf": tok, "ssh_user": "hbadi"}, follow_redirects=False)
+    r = ada.post("/vm-test/prepare", data={"csrf": tok, "vm": "testvm", "ssh_user": "hbadi"}, follow_redirects=False)
     assert r.status_code == 200 and "mot de passe" in r.text
-    r = ada.post("/vm-test/prepare", data={"csrf": tok}, follow_redirects=False)
-    assert r.status_code == 303
+    r = ada.post("/vm-test/prepare", data={"csrf": tok, "vm": "testvm"}, follow_redirects=False)
+    assert r.status_code == 303 and json.loads(hist.jobs_recent(1)[0]["params"])["vm"] == "testvm"
     assert client("lea").post("/vm-test/prepare", data={"csrf": tok}, follow_redirects=False).status_code in (303, 403) \
         and hist.jobs_recent(1)[0]["user"] == "ada"
 
@@ -1051,9 +1051,9 @@ def test_run_detail_and_row_icons(web, cfg):
 
 
 def test_vm_test_copies_section(web):
-    from odooguard.testvm import KV_COPIES
+    from odooguard.testvm import kv_copies
     client, hist = web
-    hist.kv_put(KV_COPIES, {"ts": 1, "databases": [
+    hist.kv_put(kv_copies("testvm"), {"ts": 1, "databases": [
         {"name": "LNHC_Prod_2025_copie_X", "kind": "copie (assistant)", "size": 2 * 10**9, "filestore": 3 * 10**9,
          "neutralized": True, "closed": False}], "orphans": [{"name": "VIEUX", "filestore": 10**9}]})
     ada = client("ada")
@@ -1062,7 +1062,7 @@ def test_vm_test_copies_section(web):
     assert "Supprimer la sélection" in html and "hx-confirm" in html
     tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
     assert "cocher au moins" in ada.post("/vm-test/drop", data={"csrf": tok}).text
-    r = ada.post("/vm-test/drop", data={"csrf": tok, "names": ["LNHC_Prod_2025_copie_X", "VIEUX"]},
+    r = ada.post("/vm-test/drop", data={"csrf": tok, "vm": "testvm", "names": ["LNHC_Prod_2025_copie_X", "VIEUX"]},
                  follow_redirects=False)
     job = hist.jobs_recent(1)[0]
     assert r.status_code == 303 and job["kind"] == "testvm-drop"
@@ -1090,3 +1090,37 @@ def test_security_page_pagination(web):
     assert 'href="/securite?fp=2&amp;ap=2#echecs"' in p3  # une pagination garde la page de l'autre
     assert "1–15 sur 15" in lea.get("/securite?kind=user_created").text
     assert "Aucune tentative échouée pour ces filtres" in lea.get("/securite?ip=1.2.3.4").text
+
+
+def test_multiple_test_vms(web, cfg):
+    from odooguard import settings
+    client, hist = web
+    ada = client("ada")
+    html = ada.get("/vm-test").text
+    assert "par défaut" in html and "+ Ajouter une VM de test" in html
+    tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    new = ada.get("/vm-test?vm=new").text
+    assert 'name="new" value="1"' in new and 'name="name"' in new
+    bad = ada.post("/vm-test/save", data={"csrf": tok, "new": "1", "name": "testvm", **TESTVM})
+    assert "existe déjà" in bad.text
+    same_host = ada.post("/vm-test/save", data={"csrf": tok, "new": "1", "name": "vm2",
+                                                **{**TESTVM, "host": cfg.targets["testvm"].host}})
+    assert "déjà celle de" in same_host.text
+    r = ada.post("/vm-test/save", data={"csrf": tok, "new": "1", "name": "vm2", **TESTVM}, follow_redirects=False)
+    assert r.status_code == 303 and hist.jobs_recent(1)[0]["kind"] == "testvm-save"
+    res = settings.job_testvm_save(cfg, json.loads(hist.jobs_recent(1)[0]["params"]))
+    assert "NOUVELLE VM" in res["message"]
+    html = ada.get("/vm-test?vm=vm2").text
+    assert "VM de recette" in html and "Définir comme VM par défaut" in html and "Retirer cette VM" in html
+    from odooguard import config as config_mod
+    c = config_mod.load(cfg.path)
+    assert settings.test_vms(c) == ["testvm", "vm2"]
+    with pytest.raises(OdooGuardError, match="par défaut"):
+        settings.job_testvm_delete(c, {"vm": "testvm"})
+    settings.job_testvm_default(c, {"vm": "vm2"})
+    c = config_mod.load(cfg.path)
+    assert c.restore_test.target == "vm2" and settings.test_vms(c)[0] == "vm2"
+    settings.job_testvm_delete(c, {"vm": "testvm"})
+    assert settings.test_vms(config_mod.load(cfg.path)) == ["vm2"]
+    # actions sur une VM inconnue refusées
+    assert "inconnue" in ada.post("/vm-test/test", data={"csrf": tok, "vm": "fantome"}).text

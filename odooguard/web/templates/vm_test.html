@@ -1,11 +1,25 @@
 {% extends "base.html" %}
 {% block title %}VM de test{% endblock %}
 {% block page_title %}VM de test{% endblock %}
-{% block page_subtitle %}Machine isolée sur laquelle OdooGuard restaure des copies neutralisées : test de restauration hebdomadaire et restaurations « vers la VM de test ». Jamais la production ({{ prod_host }}).{% endblock %}
+{% block page_subtitle %}Machines isolées sur lesquelles OdooGuard restaure des copies neutralisées : tests de restauration et restaurations « vers une VM de test ». Jamais la production ({{ prod_host }}).{% endblock %}
 {% block content %}
 {% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+<nav class="vm-tabs" aria-label="VM de test">
+  {% for x in vms %}
+  <a href="/vm-test?vm={{ x.name }}" class="vm-tab {% if x.name == vm %}active{% endif %}" {% if x.name == vm %}aria-current="page"{% endif %}>
+    <strong>{{ x.label }}</strong><span class="small">{{ x.host }}</span>
+    {% if x.default %}<span class="badge badge-ok">par défaut</span>{% endif %}
+  </a>
+  {% endfor %}
+  {% if role == 'admin' %}<a href="/vm-test?vm=new" class="vm-tab add {% if vm == 'new' %}active{% endif %}">+ Ajouter une VM de test</a>{% endif %}
+</nav>
+{% if vm != 'new' %}
+<p class="small muted">La VM <strong>par défaut</strong> reçoit le test de restauration planifié et est proposée en premier pour
+  la préparation, les tests lancés à la main et les restaurations ; les autres se choisissent au moment de l'opération.</p>
+{% endif %}
 <form method="post" action="/vm-test/save" class="card wizard" autocomplete="off">
   <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if v.new %}<input type="hidden" name="new" value="1">{% else %}<input type="hidden" name="vm" value="{{ v.name }}">{% endif %}
   <fieldset {% if role != 'admin' %}disabled{% endif %}>
     <legend>Identification</legend>
     <div class="inline-fields">
@@ -13,7 +27,11 @@
       <label>Adresse IP ou nom DNS <input name="host" value="{{ v.host }}" placeholder="192.168.8.82" required></label>
     </div>
     <label>URL d'Odoo sur la VM (contrôle de la page de connexion) <input name="odoo_url" value="{{ v.odoo_url }}" placeholder="http://192.168.8.82:8069"></label>
-    <p class="small muted">Identifiant interne : <code>{{ target_name }}</code> (section <code>[target:{{ target_name }}]</code>).</p>
+    {% if v.new %}
+    <label>Identifiant (minuscules, chiffres, - et _) <input name="name" value="{{ v.name }}" placeholder="testvm2" pattern="[a-z][a-z0-9_\-]{0,30}" required maxlength="31"></label>
+    {% else %}
+    <p class="small muted">Identifiant interne : <code>{{ v.name }}</code> (section <code>[target:{{ v.name }}]</code>).</p>
+    {% endif %}
   </fieldset>
   <fieldset {% if role != 'admin' %}disabled{% endif %}>
     <legend>Odoo et PostgreSQL sur la VM (comme sur server01)</legend>
@@ -25,8 +43,21 @@
     <label>Configuration d'Odoo <input name="odoo_conf" value="{{ v.odoo_conf }}"></label>
     <label>Dossier filestore <input name="filestore_path" value="{{ v.filestore_path }}"></label>
   </fieldset>
-  {% if role == 'admin' %}<div class="actions"><a href="/reglages">← Réglages</a><button type="submit" class="primary">Enregistrer</button></div>{% endif %}
+  {% if role == 'admin' %}<div class="actions"><a href="/reglages">← Réglages</a><button type="submit" class="primary">{{ 'Ajouter cette VM' if v.new else 'Enregistrer' }}</button></div>{% endif %}
 </form>
+{% if role == 'admin' and not v.new %}
+<div class="vm-actions">
+  {% if v.name != default_vm %}
+  <form method="post" action="/vm-test/default" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vm" value="{{ v.name }}">
+    <button type="submit">Définir comme VM par défaut</button></form>
+  <form method="post" action="/vm-test/delete" class="inline" hx-post="/vm-test/delete"
+        hx-confirm="Retirer « {{ v.label }} » d'OdooGuard ? Rien n'est modifié ni supprimé sur la VM elle-même.">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vm" value="{{ v.name }}">
+    <button type="submit" class="stop">Retirer cette VM</button></form>
+  {% else %}<span class="small muted">VM de test par défaut (pour la retirer, en désigner une autre par défaut).</span>{% endif %}
+</div>
+{% endif %}
+{% if not v.new %}
 {% if role in ('operateur', 'admin') %}
 <section class="card wizard wizard-wide">
   <h2>{{ icon('database') }}Bases sur la VM de test</h2>
@@ -34,14 +65,14 @@
     seulement la plus récente), copies faites avec l'assistant <a href="/restore">Restaurer</a>, anciennes bases
     renommées lors d'un remplacement. Supprimer celles qui ne servent plus libère la place (base et pièces jointes).</p>
   <form method="post" action="/vm-test/copies" class="inline">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vm" value="{{ v.name }}">
     <button type="submit">{{ icon('sync') }}Actualiser la liste</button>
     {% if copies.ts %}<span class="small muted">liste du {{ fmt_time(copies.ts) }}</span>{% endif %}
   </form>
   {% if copies.ts %}
   <form method="post" action="/vm-test/drop" hx-post="/vm-test/drop"
         hx-confirm="Supprimer définitivement les bases cochées de la VM de test (base et pièces jointes) ? La production n'est pas concernée.">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vm" value="{{ v.name }}">
     <div class="table-wrap"><table>
       <thead><tr><th><span class="visually-hidden">Choisir</span></th><th>Base</th><th>Type</th><th class="num">Base</th><th class="num">Pièces jointes</th><th>Neutralisée</th></tr></thead>
       <tbody>
@@ -71,7 +102,7 @@
 <section class="card wizard">
   <h2>Vérifier la VM</h2>
   <form method="post" action="/vm-test/test" class="inline">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vm" value="{{ v.name }}">
     <button type="submit">{{ icon('play_arrow') }}Tester la connexion</button>
     <span class="small muted">SSH, agent OdooGuard, état d'Odoo, autorisation de supprimer les bases de test</span>
   </form>
@@ -84,7 +115,7 @@
     puis vérifie qu'Odoo répond. Seul prérequis : une VM <strong>Debian de même version que server01</strong>,
     joignable en SSH, avec accès à Internet le temps de la préparation (le pare-feu de la VM est ouvert puis rétabli).</p>
   <form method="post" action="/vm-test/prepare" autocomplete="off">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vm" value="{{ v.name }}">
     <fieldset>
       <legend>Première fois : compte SSH de la VM</legend>
       <div class="inline-fields">
@@ -104,4 +135,5 @@
   </form>
 </section>
 {% endif %}
+{% endif %}{# fin : VM existante #}
 {% endblock %}

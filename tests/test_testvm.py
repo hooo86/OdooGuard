@@ -253,11 +253,11 @@ def test_list_and_drop_copies(cfg, monkeypatch):
     monkeypatch.setattr(testvm, "agent_update", lambda t: None)
     msg = testvm.list_copies(cfg, h)["message"]
     assert "2 base(s) et 1 dossier" in msg
-    assert h.kv_get(testvm.KV_COPIES)["databases"][1]["kind"] == "copie (assistant)"
+    assert h.kv_get(testvm.kv_copies("testvm"))["databases"][1]["kind"] == "copie (assistant)"
     res = testvm.drop_copies(cfg, h, ["LNHC_Prod_2025_copie_X", "VIEUX", "INCONNUE"])
     assert calls == [("db-drop-copy", "LNHC_Prod_2025_copie_X"), ("db-drop-copy", "VIEUX")]
     assert res["dropped"] == ["LNHC_Prod_2025_copie_X", "VIEUX"] and "INCONNUE" in res["message"]
-    assert [d["name"] for d in h.kv_get(testvm.KV_COPIES)["databases"]] == ["ogtest_A"]  # liste actualisée
+    assert [d["name"] for d in h.kv_get(testvm.kv_copies("testvm"))["databases"]] == ["ogtest_A"]  # liste actualisée
     with pytest.raises(OdooGuardError, match="aucune"):
         testvm.drop_copies(cfg, h, [])
 

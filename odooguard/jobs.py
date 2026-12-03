@@ -36,7 +36,7 @@ ROLES = ("lecteur", "operateur", "admin")
 
 ADMIN_JOBS = ("schedule", "notify-save", "notify-test", "telegram-discover", "user-save", "user-delete",
               "monitoring-save", "databases-save", "nas-enable",
-              "testvm-save", "testvm-test", "thresholds-save",
+              "testvm-save", "testvm-test", "testvm-default", "testvm-delete", "thresholds-save",
               "retention-save", "externals-save")
 RECOVERY_JOBS = ("recovery-scan", "recovery-mount", "recovery-umount", "recovery-analyse", "recovery-start")
 
@@ -246,7 +246,11 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
             elif kind == "testvm-save":
                 result = settings.job_testvm_save(fresh, params)
             elif kind == "testvm-test":
-                result = settings.job_testvm_test(fresh)
+                result = settings.job_testvm_test(fresh, str(params.get("vm") or "") or None)
+            elif kind == "testvm-default":
+                result = settings.job_testvm_default(fresh, params)
+            elif kind == "testvm-delete":
+                result = settings.job_testvm_delete(fresh, params)
             elif kind == "nas-enable":
                 result = settings.job_nas_enable(fresh, params)
             elif kind == "databases-save":
@@ -258,7 +262,7 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
             else:
                 result = settings.job_user_delete(fresh, params, job["user"])
             log.info("%s", result.get("message", ""))
-            if kind not in ("notify-test", "telegram-discover", "testvm-test"):
+            if kind not in ("notify-test", "telegram-discover", "testvm-test"):  # tests : sans trace d'audit
                 safe = {k: v for k, v in params.items() if not k.endswith("_token") and k != "confirm"}
                 auditor.record(kind, str(params.get("timer") or params.get("name") or "notifications"),
                                "success", **safe)
@@ -320,12 +324,15 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
             if not can(job["role"], "operateur"):
                 raise OdooGuardError("droits insuffisants (rôle opérateur requis)", "usage")
             from odooguard import testvm
+            from odooguard import config as config_mod
+            fresh = config_mod.load(cfg.path)
+            vm = str(params.get("vm") or "") or None
             if job["kind"] == "testvm-copies":
-                result = testvm.list_copies(cfg, history)
+                result = testvm.list_copies(fresh, history, vm)
             else:
                 names = [str(n) for n in (params.get("names") or [])][:200]
-                result = testvm.drop_copies(cfg, history, names)
-                auditor.record("testvm-drop", cfg.restore_test.target, "success", bases=result["dropped"])
+                result = testvm.drop_copies(fresh, history, names, vm)
+                auditor.record("testvm-drop", vm or fresh.restore_test.target, "success", bases=result["dropped"])
             log.info("%s", result["message"])
         elif job["kind"] == "testvm-prepare":
             if not can(job["role"], "admin"):
@@ -339,17 +346,18 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
             with file_lock(fresh.lock_dir, "restore", wait=0, holder="préparation de la VM de test"):
                 run_id = history.start("testvm-prepare", "manuel")
                 try:
+                    vm = str(params.get("vm") or "") or None
                     if params.get("ssh_user"):
-                        testvm.bootstrap(fresh, str(params["ssh_user"]), password, root_password)
+                        testvm.bootstrap(fresh, str(params["ssh_user"]), password, root_password, target_name=vm)
                     password = root_password = ""
-                    result = testvm.prepare(fresh, auditor, fallback=bool(params.get("fallback")))
+                    result = testvm.prepare(fresh, auditor, fallback=bool(params.get("fallback")), target_name=vm)
                 except Exception as exc:
                     history.finish(run_id, "failed", message=str(exc)[:500],
                                    category=getattr(exc, "category", "error"))
                     raise
                 history.finish(run_id, "success", message=result["message"], details=result)
             log.info("%s", result["message"])
-            auditor.record("testvm-prepare", fresh.restore_test.target, "success",
+            auditor.record("testvm-prepare", str(params.get("vm") or fresh.restore_test.target), "success",
                            ssh_user=params.get("ssh_user") or "", fallback=bool(params.get("fallback")))
         elif job["kind"] == "restore-test":
             if not can(job["role"], "operateur"):
@@ -357,7 +365,9 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
             from odooguard.restoretest import RestoreTester
             with file_lock(cfg.lock_dir, "restore", wait=0):
                 run_id = history.start("restore-test", "manuel")
-                report = RestoreTester(cfg, auditor, history).run(databases=params.get("databases"))
+                from odooguard import config as config_mod
+                report = RestoreTester(config_mod.load(cfg.path), auditor, history).run(
+                    databases=params.get("databases"), target=str(params.get("target") or "") or None)
                 history.finish(run_id, "failed" if report["level"] == "critical" else "success",
                                category="restore-test" if report["level"] == "critical" else None,
                                message=f"test {report['level']}", details=report)
