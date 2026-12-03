@@ -316,6 +316,17 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
             log.info("%s", result["message"])
             auditor.record("task-stop", result.get("unit") or str(params.get("label") or params.get("pid")),
                            "success", pid=params.get("pid"))
+        elif job["kind"] in ("testvm-copies", "testvm-drop"):
+            if not can(job["role"], "operateur"):
+                raise OdooGuardError("droits insuffisants (rôle opérateur requis)", "usage")
+            from odooguard import testvm
+            if job["kind"] == "testvm-copies":
+                result = testvm.list_copies(cfg, history)
+            else:
+                names = [str(n) for n in (params.get("names") or [])][:200]
+                result = testvm.drop_copies(cfg, history, names)
+                auditor.record("testvm-drop", cfg.restore_test.target, "success", bases=result["dropped"])
+            log.info("%s", result["message"])
         elif job["kind"] == "testvm-prepare":
             if not can(job["role"], "admin"):
                 raise OdooGuardError("droits insuffisants (rôle admin requis)", "usage")

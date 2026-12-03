@@ -1048,3 +1048,23 @@ def test_run_detail_and_row_icons(web, cfg):
         assert "42.0 %" in live and "durée estimée ≈ 30 min" in live and 'hx-get="/partials/run/' in live
         assert live.count("Arrêter</button>") == 1  # un seul bouton (sur la carte)
     assert ada.get("/history/999999").status_code == 404
+
+
+def test_vm_test_copies_section(web):
+    from odooguard.testvm import KV_COPIES
+    client, hist = web
+    hist.kv_put(KV_COPIES, {"ts": 1, "databases": [
+        {"name": "LNHC_Prod_2025_copie_X", "kind": "copie (assistant)", "size": 2 * 10**9, "filestore": 3 * 10**9,
+         "neutralized": True, "closed": False}], "orphans": [{"name": "VIEUX", "filestore": 10**9}]})
+    ada = client("ada")
+    html = ada.get("/vm-test").text
+    assert "Bases sur la VM de test" in html and "LNHC_Prod_2025_copie_X" in html and "orphelines" in html
+    assert "Supprimer la sélection" in html and "hx-confirm" in html
+    tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    assert "cocher au moins" in ada.post("/vm-test/drop", data={"csrf": tok}).text
+    r = ada.post("/vm-test/drop", data={"csrf": tok, "names": ["LNHC_Prod_2025_copie_X", "VIEUX"]},
+                 follow_redirects=False)
+    job = hist.jobs_recent(1)[0]
+    assert r.status_code == 303 and job["kind"] == "testvm-drop"
+    assert json.loads(job["params"])["names"] == ["LNHC_Prod_2025_copie_X", "VIEUX"]
+    assert "Supprimer la sélection" not in client("lea").get("/vm-test").text  # lecteur

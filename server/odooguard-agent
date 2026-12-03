@@ -34,6 +34,8 @@
 #   pg-restore-cluster VER CLUSTER STANZA HORODATAGE|latest
 #   create-slot VER CLUSTER        (re)crée le slot de réplication « odooguard »
 #   db-list-test                   bases de test « ogtest_* » (JSON)          [VM de test]
+#   db-list-copies                 toutes les bases + pièces jointes orphelines [VM de test]
+#   db-drop-copy NOM               supprime une base et ses pièces jointes    [VM de test]
 #   db-drop-test NOM               supprime une base de test « ogtest_* »     [VM de test]
 #                                  et son filestore ; refusé sauf ALLOW_TEST_DROP=yes
 #   sysinfo                        inventaire en lecture seule (JSON) : système, Odoo,
@@ -190,6 +192,56 @@ db-list-test)
     [[ "$ALLOW_TEST_DROP" == "yes" ]] || die "db-list-test réservé à la VM de test (ALLOW_TEST_DROP=yes)"
     psql_q <<< "select coalesce(json_agg(datname order by datname), '[]') from pg_database where datname like 'ogtest\_%'" \
         | python3 -c 'import json,sys; print(json.dumps({"databases": json.loads(sys.stdin.read() or "[]")}))'
+    ;;
+db-list-copies)
+    # Toutes les bases de la VM de test (copies de la production) : taille, pièces jointes,
+    # neutralisation ; et les dossiers de pièces jointes orphelins (sans base).
+    testvm_only db-list-copies
+    python3 - "$FILESTORE" <<'PY'
+import json, os, subprocess, sys
+fs = sys.argv[1]
+def q(sql, db="postgres"):
+    r = subprocess.run(["runuser", "-u", "postgres", "--", "psql", "-XAtq", "-d", db, "-c", sql],
+                       capture_output=True, text=True, cwd="/")
+    return r.stdout.strip() if r.returncode == 0 else ""
+def du(path):
+    try:
+        r = subprocess.run(["du", "-sb", path], capture_output=True, text=True, timeout=300)
+        return int(r.stdout.split()[0])
+    except Exception:
+        return None
+rows = q("select datname || '|' || pg_database_size(datname) || '|' || datconnlimit from pg_database "
+         "where datallowconn and datname not in ('postgres') and not datistemplate order by datname")
+dbs, names = [], set()
+for line in rows.splitlines():
+    name, size, limit = line.split("|")
+    names.add(name)
+    neut = q("select value from ir_config_parameter where key = 'database.is_neutralized'", name)
+    path = os.path.join(fs, name)
+    dbs.append({"name": name, "size": int(size), "neutralized": neut.lower() == "true",
+                "closed": limit == "0", "filestore": du(path) if os.path.isdir(path) else 0,
+                "mtime": os.path.getmtime(path) if os.path.isdir(path) else None})
+orphans = []
+if os.path.isdir(fs):
+    for d in sorted(os.listdir(fs)):
+        p = os.path.join(fs, d)
+        if os.path.isdir(p) and d not in names:
+            orphans.append({"name": d, "filestore": du(p), "mtime": os.path.getmtime(p)})
+print(json.dumps({"databases": dbs, "orphans": orphans}))
+PY
+    ;;
+db-drop-copy)
+    # Supprime une base de la VM de test et ses pièces jointes (ou un dossier orphelin).
+    testvm_only db-drop-copy
+    valid_db "$1"
+    case "$1" in postgres|template0|template1) die "base système : refusé" ;; esac
+    log "suppression de la copie $1 (VM de test)"
+    if db_exists "$1"; then
+        terminate_db "$1"
+        as_pg dropdb "$1"
+    fi
+    if [[ -d "$FILESTORE/$1" ]]; then rm -rf -- "${FILESTORE:?}/$1"; fi
+    echo "{\"dropped\": $(json_str "$1")}"
     ;;
 db-drop-test)
     [[ "$ALLOW_TEST_DROP" == "yes" ]] || die "db-drop-test réservé à la VM de test (ALLOW_TEST_DROP=yes)"

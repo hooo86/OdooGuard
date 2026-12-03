@@ -1122,8 +1122,32 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         if err:
             return err
         c = fresh_cfg()
+        from odooguard.testvm import KV_COPIES
         return page(request, "vm_test.html", user=user, v=testvm_values(c), target_name=c.restore_test.target,
-                    prod_host=c.source.host, error=None)
+                    prod_host=c.source.host, error=None, copies=history.kv_get(KV_COPIES) or {})
+
+    @app.post("/vm-test/copies")
+    async def vm_test_copies(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "operateur", form.get("csrf", ""))
+        if err:
+            return err
+        return queue(request, user, role, "testvm-copies", {}, target="vm-test")
+
+    @app.post("/vm-test/drop")
+    async def vm_test_drop(request: Request):
+        raw = await request.form()
+        user, role, err = require(request, "operateur", raw.get("csrf", ""))
+        if err:
+            return err
+        names = [str(n)[:63] for n in raw.getlist("names")][:200]
+        if not names:
+            c = fresh_cfg()
+            from odooguard.testvm import KV_COPIES
+            return page(request, "vm_test.html", user=user, v=testvm_values(c), target_name=c.restore_test.target,
+                        prod_host=c.source.host, error="cocher au moins une base à supprimer",
+                        copies=history.kv_get(KV_COPIES) or {})
+        return queue(request, user, role, "testvm-drop", {"names": names}, target="vm-test")
 
     @app.post("/vm-test/save")
     async def vm_test_save(request: Request):
@@ -1138,7 +1162,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             settings.validate_testvm(c, params)
         except OdooGuardError as exc:
             return page(request, "vm_test.html", user=user, v=params, target_name=c.restore_test.target,
-                        prod_host=c.source.host, error=str(exc))
+                        prod_host=c.source.host, error=str(exc), copies={})
         return queue(request, user, role, "testvm-save", params, target="vm-test")
 
     @app.post("/vm-test/test")
@@ -1168,7 +1192,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                     params["root_password_token"] = settings.stash_secret(c, form["root_password"])
         except OdooGuardError as exc:
             return page(request, "vm_test.html", user=user, v=testvm_values(c), target_name=c.restore_test.target,
-                        prod_host=c.source.host, error=str(exc))
+                        prod_host=c.source.host, error=str(exc), copies={})
         return queue(request, user, role, "testvm-prepare", params, target="vm-test")
 
     # ---- reprise d'une installation (disque externe, NAS) et sauvegarde d'OdooGuard

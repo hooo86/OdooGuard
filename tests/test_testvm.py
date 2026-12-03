@@ -220,3 +220,55 @@ def test_prepare_pushes_modules_without_prompt(cfg, monkeypatch):
     res = testvm.prepare(cfg, None)
     assert pushed["paths"] == ["/usr/lib/python3/dist-packages/odoo/lnhc"] and pushed["confirm"] == "testvm"
     assert res["modules"] == ["/usr/lib/python3/dist-packages/odoo/lnhc"] and "prête" in res["message"]
+
+
+def test_copy_kind():
+    assert testvm.copy_kind("ogtest_LNHC_Prod_2025_20261201_1600") == "test automatique"
+    assert testvm.copy_kind("LNHC_Prod_2025_copie_20261122_1600") == "copie (assistant)"
+    assert testvm.copy_kind("LNHC_Prod_2025_avant_restauration_20261201-101010").startswith("ancienne")
+    assert testvm.copy_kind("LNHC_Prod_2025_restauree_20261201_101010").startswith("restaurée")
+
+
+def test_list_and_drop_copies(cfg, monkeypatch):
+    from odooguard.history import History
+    h = History(cfg.history_db)
+    state = {"dbs": [{"name": "ogtest_A", "size": 10, "filestore": 5, "neutralized": True, "closed": False},
+                     {"name": "LNHC_Prod_2025_copie_X", "size": 20, "filestore": 7, "neutralized": True, "closed": False}],
+             "orphans": [{"name": "VIEUX", "filestore": 100}]}
+    calls = []
+
+    class FakeAgent:
+        def __init__(self, t):
+            pass
+
+        def call_json(self, verb, *a, **k):
+            assert verb == "db-list-copies"
+            return {"databases": list(state["dbs"]), "orphans": list(state["orphans"])}
+
+        def call(self, verb, name, **k):
+            calls.append((verb, name))
+            state["dbs"] = [d for d in state["dbs"] if d["name"] != name]
+            state["orphans"] = [o for o in state["orphans"] if o["name"] != name]
+    monkeypatch.setattr(testvm, "Agent", FakeAgent)
+    monkeypatch.setattr(testvm, "agent_update", lambda t: None)
+    msg = testvm.list_copies(cfg, h)["message"]
+    assert "2 base(s) et 1 dossier" in msg
+    assert h.kv_get(testvm.KV_COPIES)["databases"][1]["kind"] == "copie (assistant)"
+    res = testvm.drop_copies(cfg, h, ["LNHC_Prod_2025_copie_X", "VIEUX", "INCONNUE"])
+    assert calls == [("db-drop-copy", "LNHC_Prod_2025_copie_X"), ("db-drop-copy", "VIEUX")]
+    assert res["dropped"] == ["LNHC_Prod_2025_copie_X", "VIEUX"] and "INCONNUE" in res["message"]
+    assert [d["name"] for d in h.kv_get(testvm.KV_COPIES)["databases"]] == ["ogtest_A"]  # liste actualisée
+    with pytest.raises(OdooGuardError, match="aucune"):
+        testvm.drop_copies(cfg, h, [])
+
+
+def test_agent_drop_copy_refused_without_test_flag(tmp_path):
+    conf = tmp_path / "agent.conf"
+    conf.write_text("ALLOW_TEST_DROP=no\n")
+    script = tmp_path / "agent"
+    script.write_text(open(os.path.join(ROOT, "server", "odooguard-agent")).read()
+                      .replace("CONF=/etc/odooguard-agent.conf", f"CONF={conf}"))
+    for cmd in ("db-drop-copy LNHC_Prod_2025", "db-list-copies"):
+        r = subprocess.run(["bash", str(script)], env={**os.environ, "SSH_ORIGINAL_COMMAND": cmd},
+                           capture_output=True, text=True, timeout=30)
+        assert r.returncode == 1 and "réservé à la VM de test" in r.stderr

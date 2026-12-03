@@ -27,6 +27,46 @@
   </fieldset>
   {% if role == 'admin' %}<div class="actions"><a href="/reglages">← Réglages</a><button type="submit" class="primary">Enregistrer</button></div>{% endif %}
 </form>
+{% if role in ('operateur', 'admin') %}
+<section class="card wizard wizard-wide">
+  <h2>{{ icon('database') }}Bases sur la VM de test</h2>
+  <p class="small">Copies de la production présentes sur la VM : bases des tests de restauration (le test garde
+    seulement la plus récente), copies faites avec l'assistant <a href="/restore">Restaurer</a>, anciennes bases
+    renommées lors d'un remplacement. Supprimer celles qui ne servent plus libère la place (base et pièces jointes).</p>
+  <form method="post" action="/vm-test/copies" class="inline">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit">{{ icon('sync') }}Actualiser la liste</button>
+    {% if copies.ts %}<span class="small muted">liste du {{ fmt_time(copies.ts) }}</span>{% endif %}
+  </form>
+  {% if copies.ts %}
+  <form method="post" action="/vm-test/drop" hx-post="/vm-test/drop"
+        hx-confirm="Supprimer définitivement les bases cochées de la VM de test (base et pièces jointes) ? La production n'est pas concernée.">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="table-wrap"><table>
+      <thead><tr><th><span class="visually-hidden">Choisir</span></th><th>Base</th><th>Type</th><th class="num">Base</th><th class="num">Pièces jointes</th><th>Neutralisée</th></tr></thead>
+      <tbody>
+      {% for d in copies.databases %}
+        <tr><td><input type="checkbox" name="names" value="{{ d.name }}" aria-label="Choisir {{ d.name }}"></td>
+          <td><code>{{ d.name }}</code></td><td class="small">{{ d.kind }}{% if d.closed %} — fermée à Odoo{% endif %}</td>
+          <td class="num">{{ fmt_size(d.size) }}</td><td class="num">{{ fmt_size(d.filestore) if d.filestore is not none else '?' }}</td>
+          <td>{% if d.neutralized %}<span class="badge badge-ok">oui</span>{% else %}<span class="badge badge-warning">non</span>{% endif %}</td></tr>
+      {% endfor %}
+      {% for o in copies.orphans %}
+        <tr><td><input type="checkbox" name="names" value="{{ o.name }}" aria-label="Choisir {{ o.name }}"></td>
+          <td><code>{{ o.name }}</code></td><td class="small">pièces jointes orphelines (base absente)</td>
+          <td class="num">—</td><td class="num">{{ fmt_size(o.filestore) if o.filestore is not none else '?' }}</td><td>—</td></tr>
+      {% endfor %}
+      {% if not copies.databases and not copies.orphans %}<tr><td colspan="6" class="muted">Aucune base sur la VM de test.</td></tr>{% endif %}
+      </tbody>
+    </table></div>
+    {% if copies.databases or copies.orphans %}
+    <div class="actions"><button type="submit" class="danger">Supprimer la sélection</button></div>
+    {% endif %}
+  </form>
+  <p class="small muted">Une base « neutralisée : non » sur la VM de test peut envoyer de vrais courriels si Odoo y tourne : à supprimer si elle ne sert plus.</p>
+  {% endif %}
+</section>
+{% endif %}
 {% if role == 'admin' %}
 <section class="card wizard">
   <h2>Vérifier la VM</h2>

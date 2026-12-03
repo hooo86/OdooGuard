@@ -444,3 +444,72 @@ def prepare(cfg: Config, auditor, *, fallback: bool = False, modules: bool = Tru
                       f"{res.get('changes', 0)} changement(s), {res.get('warnings', 0)} avertissement(s), "
                       f"{len(pushed)} dossier(s) de modules")
     return res
+
+
+# ------------------------------------------------------------------ bases de la VM de test
+KV_COPIES = "testvm:copies"
+
+
+def copy_kind(name: str) -> str:
+    if name.startswith("ogtest_"):
+        return "test automatique"
+    if "_avant_restauration_" in name:
+        return "ancienne base (renommée)"
+    if "_restauree_" in name:
+        return "restaurée (mise en production non faite)"
+    if "_copie_" in name:
+        return "copie (assistant)"
+    return "autre"
+
+
+def _agent_ready(t: Target) -> Agent:
+    """Agent de la VM de test à jour (verbes de gestion des copies)."""
+    try:
+        agent_update(t)
+    except OdooGuardError as exc:
+        if "verbe inconnu" in str(exc):
+            raise OdooGuardError("l'agent de la VM de test est trop ancien : lancer une fois « Préparer la VM » "
+                                 "avec un compte et son mot de passe (Réglages → VM de test)", "usage") from None
+        raise
+    return Agent(t)
+
+
+def list_copies(cfg: Config, history) -> dict:
+    t = test_target(cfg)
+    data = _agent_ready(t).call_json("db-list-copies", timeout=900)
+    for d in data.get("databases", []):
+        d["kind"] = copy_kind(d["name"])
+    data["ts"] = time.time()
+    history.kv_put(KV_COPIES, data)
+    total = sum((d.get("size") or 0) + (d.get("filestore") or 0) for d in data.get("databases", [])) + \
+        sum(o.get("filestore") or 0 for o in data.get("orphans", []))
+    from odooguard.util import fmt_size
+    msg = (f"{len(data.get('databases', []))} base(s) et {len(data.get('orphans', []))} dossier(s) de pièces "
+           f"jointes orphelin(s) sur la VM de test, {fmt_size(total)} au total")
+    log.info("%s", msg)
+    return {"message": msg}
+
+
+def drop_copies(cfg: Config, history, names: list[str]) -> dict:
+    t = test_target(cfg)
+    if not names:
+        raise OdooGuardError("aucune base sélectionnée", "usage")
+    known = history.kv_get(KV_COPIES) or {}
+    allowed = {d["name"] for d in known.get("databases", [])} | {o["name"] for o in known.get("orphans", [])}
+    agent = _agent_ready(t)
+    dropped, errors = [], []
+    for n in names:
+        if n not in allowed:
+            errors.append(f"{n} : absente de la dernière liste (actualiser)")
+            continue
+        try:
+            agent.call("db-drop-copy", n, timeout=1800)
+            dropped.append(n)
+            log.info("supprimée sur la VM de test : %s", n)
+        except OdooGuardError as exc:
+            errors.append(f"{n} : {str(exc).splitlines()[-1][:200]}")
+    list_copies(cfg, history)
+    msg = f"{len(dropped)} supprimée(s) sur la VM de test" + (f" ; échecs : {' ; '.join(errors)}" if errors else "")
+    if errors and not dropped:
+        raise OdooGuardError(msg, "command")
+    return {"message": msg, "dropped": dropped}
