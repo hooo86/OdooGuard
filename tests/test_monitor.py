@@ -1068,3 +1068,25 @@ def test_vm_test_copies_section(web):
     assert r.status_code == 303 and job["kind"] == "testvm-drop"
     assert json.loads(job["params"])["names"] == ["LNHC_Prod_2025_copie_X", "VIEUX"]
     assert "Supprimer la sélection" not in client("lea").get("/vm-test").text  # lecteur
+
+
+def test_security_page_pagination(web):
+    client, hist = web
+    now = time.time()
+    events = [{"ts": now - i * 60, "kind": "login_failed", "db": "LNHC_Prod_2025",
+               "login": "admin" if i % 3 == 0 else f"user{i}", "ip": "6.6.6.6" if i % 2 else "10.0.0.9"}
+              for i in range(70)]
+    events += [{"ts": now - i * 120, "kind": "user_created" if i % 2 else "user_archived", "db": "LNHC_Prod_2025",
+                "login": f"compte{i}", "actor": "admin"} for i in range(30)]
+    hist.security_add(events)
+    lea = client("lea")
+    html = lea.get("/securite").text
+    assert "1–25 sur 70" in html and "1–25 sur 30" in html and html.count('aria-current="page">1<') == 2
+    assert 'href="/securite?ip=6.6.6.6#echecs"' in html  # adresse cliquable
+    assert "1–25 sur 35" in lea.get("/securite?ip=6.6.6.6").text
+    assert "1–24 sur 24" in lea.get("/securite?q=admin").text
+    p3 = lea.get("/securite?fp=3&ap=2").text
+    assert "51–70 sur 70" in p3 and "26–30 sur 30" in p3
+    assert 'href="/securite?fp=2&amp;ap=2#echecs"' in p3  # une pagination garde la page de l'autre
+    assert "1–15 sur 15" in lea.get("/securite?kind=user_created").text
+    assert "Aucune tentative échouée pour ces filtres" in lea.get("/securite?ip=1.2.3.4").text

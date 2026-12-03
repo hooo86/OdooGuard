@@ -1373,11 +1373,17 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
 
     # ---- sécurité Odoo (lecture)
     @app.get("/securite", response_class=HTMLResponse)
-    def securite(request: Request, days: int = 7):
+    def securite(request: Request, days: int = 7, ip: str = "", q: str = "", fdb: str = "", fp: int = 1,
+                 fs: int = 25, kind: str = "", ap: int = 1, asz: int = 25):
         user, role, err = require(request, "lecteur")
         if err:
             return err
+        from urllib.parse import urlencode
         days = days if days in (1, 7, 30, 90) else 7
+        fs = fs if fs in PAGE_SIZES else 25
+        asz = asz if asz in PAGE_SIZES else 25
+        kind = kind if kind in ACCOUNT_KINDS else ""
+        ip, q, fdb = ip.strip()[:64], q.strip()[:100], fdb.strip()[:63]
         now = time.time()
         since = now - days * 86400
         c = fresh_cfg()
@@ -1390,10 +1396,32 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                          "portal": sum(1 for u in rows if u.get("active") and u.get("share")),
                          "recent": rows[:15]}
         window = c.monitoring.failed_logins_window
-        return page(request, "securite.html", user=user, days=days, m=c.monitoring,
-                    failed=history.security_events(since, ("login_failed",), 500),
+        _, f_total = history.security_search(since, ("login_failed",), ip=ip, text=q, db=fdb, limit=1)
+        f_pages = max(1, -(-f_total // fs))
+        fp = min(max(1, fp), f_pages)
+        failed, f_total = history.security_search(since, ("login_failed",), ip=ip, text=q, db=fdb,
+                                                  limit=fs, offset=(fp - 1) * fs)
+        kinds = (kind,) if kind else tuple(ACCOUNT_KINDS)
+        _, a_total = history.security_search(since, kinds, limit=1)
+        a_pages = max(1, -(-a_total // asz))
+        ap = min(max(1, ap), a_pages)
+        accounts, a_total = history.security_search(since, kinds, limit=asz, offset=(ap - 1) * asz)
+        st = {"days": days, "ip": ip, "q": q, "fdb": fdb, "fp": fp, "fs": fs, "kind": kind, "ap": ap, "asz": asz}
+
+        def url_with(**changes) -> str:
+            qd = {**st, **changes}
+            qd = {k: v for k, v in qd.items() if v not in ("", None) and not (k in ("fp", "ap") and v == 1)
+                  and not (k in ("fs", "asz") and v == 25) and not (k == "days" and v == 7)}
+            return "/securite" + ("?" + urlencode(qd) if qd else "")
+        return page(request, "securite.html", user=user, days=days, m=c.monitoring, st=st, url_with=url_with,
+                    failed=failed, f_total=f_total, f_pages=f_pages, sizes=PAGE_SIZES,
+                    f_first=(fp - 1) * fs + 1 if f_total else 0, f_last=min(f_total, fp * fs),
+                    url_failed=lambda n: url_with(fp=n), url_accounts=lambda n: url_with(ap=n),
+                    accounts=accounts, a_total=a_total, a_pages=a_pages,
+                    a_first=(ap - 1) * asz + 1 if a_total else 0, a_last=min(a_total, ap * asz),
+                    n_accounts=history.security_search(since, tuple(ACCOUNT_KINDS), limit=1)[1],
+                    databases=c.databases,
                     succeeded=history.security_events(since, ("login_ok",), 100),
-                    accounts=history.security_events(since, tuple(ACCOUNT_KINDS), 300),
                     top=history.security_top_ips(since),
                     n_failed=history.security_count(since, "login_failed"),
                     n_ok=history.security_count(since, "login_ok"),

@@ -321,6 +321,27 @@ class History:
         with self._conn() as c:
             return [dict(r) for r in c.execute(q, args)]
 
+    def security_search(self, since: float, kinds: tuple[str, ...], *, ip: str = "", text: str = "", db: str = "",
+                        limit: int = 50, offset: int = 0) -> tuple[list[dict], int]:
+        """Événements de sécurité filtrés, les plus récents d'abord, page par page : (lignes, total)."""
+        where, args = ["ts >= ?", f"kind IN ({','.join('?' * len(kinds))})"], [since, *kinds]
+        if ip:
+            where.append("ip = ?")
+            args.append(ip)
+        if db:
+            where.append("db = ?")
+            args.append(db)
+        if text:
+            like = "%" + text.replace("%", "") + "%"
+            where.append("(login LIKE ? OR actor LIKE ? OR detail LIKE ? OR ip LIKE ?)")
+            args += [like] * 4
+        clause = " WHERE " + " AND ".join(where)
+        with self._conn() as c:
+            total = c.execute(f"SELECT COUNT(*) FROM security_events{clause}", args).fetchone()[0]
+            rows = c.execute(f"SELECT * FROM security_events{clause} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
+                             [*args, max(1, min(limit, 500)), max(0, offset)]).fetchall()
+        return [dict(r) for r in rows], total
+
     def security_count(self, since: float, kind: str) -> int:
         with self._conn() as c:
             return c.execute("SELECT count(*) FROM security_events WHERE ts >= ? AND kind = ?",
