@@ -686,12 +686,44 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         return out
 
     @app.get("/restore-tests", response_class=HTMLResponse)
-    def restore_tests(request: Request):
+    def restore_tests(request: Request, level: str = "", db: str = "", period: str = "", date_from: str = "",
+                      date_to: str = "", page_no: int = 1, size: int = 25):
         user, role, err = require(request, "lecteur")
         if err:
             return err
-        return page(request, "restore_tests.html", user=user, reports=reports(),
-                    settings=cfg.restore_test)
+        from urllib.parse import urlencode
+        size = size if size in PAGE_SIZES else 25
+        level = level if level in ("ok", "warning", "critical") else ""
+        since = until = None
+        error = None
+        if period in PERIODS:
+            since = time.time() - PERIODS[period][1]
+        try:
+            if date_from:
+                since = dt.datetime.strptime(date_from, "%Y-%m-%d").timestamp()
+            if date_to:
+                until = (dt.datetime.strptime(date_to, "%Y-%m-%d") + dt.timedelta(days=1)).timestamp()
+        except ValueError:
+            error = "date invalide (format attendu : AAAA-MM-JJ)"
+        everything = reports(limit=100000)
+        dbs = sorted({d.get("db") for r in everything for d in r.get("databases", []) if d.get("db")})
+        counts = {k: sum(1 for r in everything if r.get("level") == k) for k in ("ok", "warning", "critical")}
+        rows = [r for r in everything
+                if (not level or r.get("level") == level)
+                and (not db or any(d.get("db") == db for d in r.get("databases", [])))
+                and (since is None or (r.get("started_at") or 0) >= since)
+                and (until is None or (r.get("started_at") or 0) < until)]
+        total = len(rows)
+        page_rows, page_no, pages = paginate(rows, page_no, size)
+        f = {"level": level, "db": db, "period": period, "date_from": date_from, "date_to": date_to, "size": size}
+
+        def page_url(n: int) -> str:
+            return "/restore-tests?" + urlencode({**{k: v for k, v in f.items() if v not in ("", None, 25)},
+                                                  "page_no": n})
+        return page(request, "restore_tests.html", user=user, reports=page_rows, settings=cfg.restore_test,
+                    total=total, page_no=page_no, pages=pages, page_url=page_url, f=f, dbs=dbs, counts=counts,
+                    periods=PERIODS, sizes=PAGE_SIZES, error=error,
+                    first=(page_no - 1) * size + 1 if total else 0, last=min(total, page_no * size))
 
     @app.get("/restore-tests/{rid}", response_class=HTMLResponse)
     def restore_test_detail(request: Request, rid: str):

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_badge.html" import badge %}
+{% from "_pager.html" import pager %}
 {% block title %}Tests de restauration{% endblock %}
 {% block page_title %}Tests de restauration{% endblock %}
 {% block content %}
@@ -10,6 +11,36 @@
   <button type="submit">Lancer un test maintenant</button>
 </form>
 {% endif %}
+{% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+<form method="get" action="/restore-tests" class="card filters history-filters" aria-label="Filtres">
+  <label>Résultat
+    <select name="level"><option value="">Tous ({{ counts.values()|sum }})</option>
+      {% for k, lab in (('ok', 'Réussis'), ('warning', 'Réussis avec réserves'), ('critical', 'En échec')) %}
+      <option value="{{ k }}" {% if k == f.level %}selected{% endif %}>{{ lab }} ({{ counts[k] }})</option>{% endfor %}</select>
+  </label>
+  {% if dbs|length > 1 %}
+  <label>Base
+    <select name="db"><option value="">Toutes</option>
+      {% for d in dbs %}<option value="{{ d }}" {% if d == f.db %}selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+  </label>
+  {% endif %}
+  <label>Période
+    <select name="period"><option value="">Tous les tests</option>
+      {% for k, v in periods.items() %}<option value="{{ k }}" {% if k == f.period %}selected{% endif %}>{{ v[0] }}</option>{% endfor %}</select>
+  </label>
+  <label>Du <input type="date" name="date_from" value="{{ f.date_from }}"></label>
+  <label>Au <input type="date" name="date_to" value="{{ f.date_to }}"></label>
+  <label>Par page
+    <select name="size">{% for n in sizes %}<option value="{{ n }}" {% if n == f.size %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+  </label>
+  <div class="filter-actions">
+    <button type="submit" class="primary">Filtrer</button>
+    <a href="/restore-tests" class="button">Effacer</a>
+  </div>
+</form>
+<p class="small muted history-count" aria-live="polite">
+  {% if total %}{{ first }}–{{ last }} sur {{ total }} test{{ 's' if total > 1 }}{% else %}Aucun test ne correspond à ces filtres.{% endif %}
+</p>
 <div class="table-wrap"><table>
   <thead><tr><th>Date</th><th>Résultat</th><th>Instant restauré</th><th>Bases</th><th class="num">Durée</th></tr></thead>
   <tbody>
@@ -21,4 +52,5 @@
   {% else %}<tr><td colspan="5" class="muted">Aucun test pour l'instant.</td></tr>{% endfor %}
   </tbody>
 </table></div>
+{{ pager(page_no, pages, page_url, "Pages des tests de restauration") }}
 {% endblock %}

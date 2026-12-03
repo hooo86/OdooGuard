@@ -201,3 +201,29 @@ def test_promote_flow(mk):
     oscar = client("oscar")
     t2 = csrf_of(oscar.get("/restore").text)
     assert "admin" in oscar.post("/restore/preview", data=form(csrf=t2, target="odoo", mode="promote")).text
+
+
+def test_restore_tests_page_pagination(mk, cfg):
+    client, hist, _ = mk
+    d = os.path.join(cfg.state_dir, "reports")
+    os.makedirs(d, exist_ok=True)
+    t0 = time.time() - 60 * 86400
+    for i in range(40):
+        ts = t0 + i * 86400
+        level = "critical" if i % 10 == 0 else ("warning" if i % 4 == 0 else "ok")
+        rep = {"started_at": ts, "ended_at": ts + 1800, "point": "2026-11-22T16:00:00", "level": level,
+               "databases": [{"db": "LNHC_Prod_2025" if i % 2 else "LNHC_08_07_26", "level": level}]}
+        name = time.strftime("restore-test-%Y%m%d-%H%M%S.json", time.localtime(ts))
+        with open(os.path.join(d, name), "w") as fh:
+            json.dump(rep, fh)
+    c = client("lea")
+    html = c.get("/restore-tests?size=25").text
+    assert "1–25 sur 40 tests" in html and 'aria-current="page">1<' in html and "Tous (40)" in html
+    assert "En échec (4)" in html and '<option value="LNHC_08_07_26"' in html
+    assert "26–40 sur 40" in c.get("/restore-tests?size=25&page_no=2").text
+    assert "1–4 sur 4" in c.get("/restore-tests?level=critical").text
+    assert "1–20 sur 20" in c.get("/restore-tests?db=LNHC_08_07_26").text
+    recent = c.get("/restore-tests?period=30j").text  # rapports simulés : de -60 j à -21 j
+    assert "sur 9 tests" in recent or "sur 10 tests" in recent
+    assert "Aucun test ne correspond" in c.get("/restore-tests?period=7j").text
+    assert "date invalide" in c.get("/restore-tests?date_from=x").text
