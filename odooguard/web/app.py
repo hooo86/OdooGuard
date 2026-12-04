@@ -67,6 +67,8 @@ def component_label(c: dict) -> str:
         return f"Copie vers {n[5:]}"
     if n.startswith("nas:"):
         return f"Accès {n[4:]}"
+    if n.startswith("debit:"):
+        return f"Débit vers {n[6:]}"
     return n
 
 

@@ -191,6 +191,8 @@ def send(level: str, title: str, body: str = "", *, key: str = "event", category
 
 def category_of(component: str) -> str:
     """Catégorie de notification d'un composant de l'état global."""
+    if component.startswith("debit:"):
+        return "debit"
     if component.startswith(("nas:", "copy:")):
         return "nas-" + component.split(":", 1)[1]
     if component.startswith(("stockage:", "disk:")):
@@ -205,7 +207,8 @@ def category_of(component: str) -> str:
 CATEGORY_TITLE = {"etat": ("problème(s) de sauvegarde", "sauvegardes revenues à la normale"),
                   "stockage": ("alerte(s) d'espace disque", "espace disque revenu à la normale"),
                   "services": ("service(s) en panne", "services revenus à la normale"),
-                  "intrusion": ("alerte de sécurité Odoo", "sécurité Odoo : retour à la normale")}
+                  "intrusion": ("alerte de sécurité Odoo", "sécurité Odoo : retour à la normale"),
+                  "debit": ("baisse(s) de débit vers les NAS", "débit des copies vers les NAS revenu à la normale")}
 
 
 # ====================================================================== états

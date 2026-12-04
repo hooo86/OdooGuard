@@ -171,3 +171,15 @@ def test_telegram_error_hides_token(cfg, monkeypatch, tmp_path):
     with pytest.raises(RuntimeError) as exc:
         notify.TelegramChannel(cfg).send("warning", "t", "b")
     assert "SECRET" not in str(exc.value)
+
+
+def test_nas_rate_drop_is_a_separate_notification(cfg, hist, rec):
+    """Baisse de débit : notification à part (catégorie « debit »), distincte des copies."""
+    from odooguard import config as config_mod
+    assert "debit" in config_mod.notify_categories(cfg)
+    res = notify.Alerter(cfg, hist, now=1_000_000).process(status(**{"copy:nas1": "warning", "debit:nas1": "warning"}))
+    assert set(res) == {"nas-nas1", "debit"}
+    titles = [t for _, t, _ in rec.sent]
+    assert any("baisse(s) de débit vers les NAS" in t for t in titles)
+    debit_body = next(b for _, t, b in rec.sent if "débit" in t)
+    assert "debit:nas1" in debit_body and "copy:nas1" not in debit_body

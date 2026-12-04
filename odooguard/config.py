@@ -38,6 +38,7 @@ NOTIFY_CATEGORIES = {
     "stockage": "Espace disque (OdooGuard, serveur Odoo, NAS)",
     "services": "Service arrêté (Odoo, PostgreSQL, nginx, OdooGuard...)",
     "intrusion": "Connexions Odoo échouées au-delà du seuil",
+    "debit": "Débit des NAS : copie nettement plus lente que d'habitude (NAS ou réseau dégradé)",
     "comptes": "Comptes Odoo créés, supprimés, archivés",
     "test": "Rapport du test de restauration hebdomadaire",
 }

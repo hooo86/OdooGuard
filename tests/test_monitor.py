@@ -810,8 +810,12 @@ def test_copy_rate_drop_warns(cfg, monkeypatch):
     monkeypatch.setattr(status_mod, "wal_state", lambda c, query_source=True: {"ok": True, "lag_seconds": 1})
     monkeypatch.setattr("odooguard.monitor.collect", lambda *a, **k: ([], {}))
     st = status_mod.compute(cfg, hist, query_source=False)
+    d = next(c for c in st["components"] if c["name"] == "debit:nas1")
+    assert d["level"] == "warning" and "débit de la dernière copie" in d["message"]
     c = next(c for c in st["components"] if c["name"] == "copy:nas1")
-    assert c["level"] in ("warning", "critical") and "débit de la dernière copie" in c["message"]
+    assert "débit" not in c["message"]  # la copie elle-même n'est plus concernée
+    from odooguard import notify
+    assert notify.category_of("debit:nas1") == "debit" and notify.category_of("copy:nas1") == "nas-nas1"
 
 
 def test_nas_page_shows_perf(web):
