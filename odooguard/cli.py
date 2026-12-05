@@ -390,16 +390,26 @@ def cmd_verify(ctx: Ctx) -> int:
         if a.level == "full":
             pg.verify()
             res["pgbackrest_verify"] = "ok"
-        Restic(cfg).check(read_data_subset="100%" if a.level == "full" else "2%")
-        res["restic_check"] = "ok"
-        for d in cfg.destinations.values():
-            if not d.enabled or (a.dest and d.name != a.dest):
-                continue
-            dest_mod.preflight(d)
-            if a.level == "full":
-                pg.verify(repo_path=os.path.join(d.path, "pgbackrest"))
-                dest_mod.restic_for(cfg, d).check(read_data_subset="10%")
-            res[f"dest:{d.name}"] = "ok"
+        # Relecture complète du dépôt de fichiers : un quart par semaine, en tournant
+        # (tout est relu en 4 semaines) ; chaque passage est ~4 fois plus court.
+        part = f"{dt.date.today().isocalendar()[1] % 4 + 1}/4"
+        subset = part if a.level == "full" else "2%"
+        # restic check verrouille le dépôt en EXCLUSIVITÉ : sous le verrou « fichiers », la
+        # sauvegarde horaire des fichiers se met en file d'attente au lieu d'échouer.
+        with file_lock(cfg.lock_dir, "files", wait=3 * 3600, holder="vérification des dépôts (restic)"):
+            Restic(cfg).check(read_data_subset=subset)
+            res["restic_check"] = f"ok (relecture {subset})"
+            for d in cfg.destinations.values():
+                if not d.enabled or (a.dest and d.name != a.dest):
+                    continue
+                dest_mod.preflight(d)
+                if a.level == "full":
+                    dest_mod.restic_for(cfg, d).check(read_data_subset="10%")
+                res[f"dest:{d.name}"] = "ok"
+        if a.level == "full":  # pgBackRest : hors du verrou des fichiers (n'utilise pas restic)
+            for d in cfg.destinations.values():
+                if d.enabled and not (a.dest and d.name != a.dest):
+                    pg.verify(repo_path=os.path.join(d.path, "pgbackrest"))
         return {"message": json.dumps(res), **res}
     with file_lock(cfg.lock_dir, "verify", wait=0, holder="vérification des dépôts"):
         r = tracked(ctx, "verify", a.level, job)

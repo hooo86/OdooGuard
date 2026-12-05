@@ -44,8 +44,16 @@ class Restic:
             "RESTIC_PROGRESS_FPS": "0.016",
         }
 
+    # Dépôt verrouillé par une autre commande restic (vérification, rétention, copie) :
+    # attendre jusqu'à 30 min au lieu d'échouer aussitôt (restic >= 0.16).
+    RETRY_LOCK = ("--retry-lock", "30m")
+
+    def _bin(self, args) -> list[str]:
+        lock_free = args and args[0] == "--no-lock"  # simple lecture : aucun verrou à attendre
+        return [self.cfg.restic_bin, *(() if lock_free else self.RETRY_LOCK)]
+
     def exec(self, *args: str, timeout: float | None = None, ok_codes=(0,)) -> Result:
-        return run([self.cfg.restic_bin, *args], env=self.env, timeout=timeout, ok_codes=ok_codes)
+        return run([*self._bin(args), *args], env=self.env, timeout=timeout, ok_codes=ok_codes)
 
     def init(self, copy_from: "Restic | None" = None) -> Result:
         args = ["init"]
@@ -74,7 +82,7 @@ class Restic:
                 if st:
                     progress.update(**st)
         # Une ligne d'état toutes les 2 s (progression affichée au tableau de bord)
-        res = run_streaming([self.cfg.restic_bin, *args, path], on_line,
+        res = run_streaming([*self._bin(args), *args, path], on_line,
                             env={**self.env, "RESTIC_PROGRESS_FPS": "0.5"}, ok_codes=(0, 3))
         summary = {}
         for line in res.stdout.splitlines():
@@ -115,7 +123,7 @@ class Restic:
     def copy_to(self, dest: "Restic") -> Result:
         # --tag répété = l'un OU l'autre : sauvegardes ET autosauvegarde d'OdooGuard
         from odooguard.selfbackup import SELF_TAG
-        return run([self.cfg.restic_bin, "copy", "--from-repo", self.repo,
+        return run([*self._bin(("copy",)), "copy", "--from-repo", self.repo,
                     "--from-password-file", self.password_file, "--tag", RESTIC_TAG, "--tag", SELF_TAG],
                    env=dest.env)
 

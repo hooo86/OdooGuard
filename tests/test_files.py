@@ -97,3 +97,49 @@ def test_restic_time():
     from odooguard.files import restic_time
     assert restic_time("2026-11-25T08:48:34.123456789Z") == restic_time("2026-11-25T09:48:34+01:00")
     assert restic_time("n'importe quoi") is None
+
+
+def test_restic_waits_for_lock_except_read_only(cfg, monkeypatch):
+    from odooguard import files
+    from odooguard.util import Result
+    seen = []
+    monkeypatch.setattr(files, "run", lambda cmd, **k: seen.append(cmd) or Result(0, "[]", "", 0))
+    r = files.Restic(cfg)
+    r.check(read_data_subset="1/4")
+    r.snapshots()
+    r.copy_to(files.Restic(cfg, repo="/autre"))
+    assert seen[0][1:3] == ["--retry-lock", "30m"] and "check" in seen[0]
+    assert "--retry-lock" not in seen[1] and "--no-lock" in seen[1]  # lecture seule : sans attente
+    assert seen[2][1:4] == ["--retry-lock", "30m", "copy"]
+
+
+def test_verify_holds_files_lock_and_rotates_subset(cfg, monkeypatch):
+    """La vérification restic prend le verrou « fichiers » : une sauvegarde des fichiers attend."""
+    import argparse
+    from odooguard import cli, files
+    from odooguard.util import LockBusy, file_lock
+    seen = {}
+
+    def fake_check(self, read_data_subset=None):
+        seen["subset"] = read_data_subset
+        with pytest.raises(LockBusy):
+            with file_lock(cfg.lock_dir, "files", wait=0):
+                pass
+        return None
+    monkeypatch.setattr(files.Restic, "check", fake_check)
+    monkeypatch.setattr(cli.PgBackRest, "check", lambda self: True)
+    monkeypatch.setattr(cli.PgBackRest, "verify", lambda self, repo_path=None: None)
+    cfg.destinations.clear()
+
+    class Ctx:
+        pass
+    ctx = Ctx()
+    ctx.cfg = cfg
+    ctx.args = argparse.Namespace(level="full", dest=None, json=False)
+    from odooguard.history import History
+    from odooguard.audit import Auditor
+    ctx.history = History(cfg.history_db)
+    ctx.auditor = Auditor(ctx.history, cfg.audit_log)
+    monkeypatch.setattr(cli.notify, "send", lambda *a, **k: None)
+    cli.cmd_verify(ctx)
+    assert seen["subset"] in ("1/4", "2/4", "3/4", "4/4")
