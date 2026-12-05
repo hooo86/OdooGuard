@@ -135,9 +135,12 @@ def _sum_transfer(*parts) -> dict:
 
 
 @contextmanager
-def queued_lock(cfg, name: str, *, wait: float, holder: str, component: str, label: str):
+def queued_lock(cfg, name: str, *, wait: float, holder: str, component: str, label: str,
+                history=None, run: tuple[str, str] | None = None):
     """Verrou avec file d'attente visible : tant qu'une autre opération le tient, une carte
-    « en attente » apparaît dans « Sauvegardes en cours » au lieu d'une erreur."""
+    « en attente » apparaît dans « Opérations en cours » au lieu d'une erreur, et (avec
+    ``history`` et ``run`` = (composant, type)) une exécution « en file d'attente » dans
+    l'Historique, remplacée par l'exécution réelle dès que le verrou est obtenu."""
     card = {}
 
     def on_wait(h):
@@ -147,14 +150,30 @@ def queued_lock(cfg, name: str, *, wait: float, holder: str, component: str, lab
             card["t"] = 0.0
         if time.time() - card["t"] >= 30:
             since = f" depuis {fmt_age(time.time() - h['since'])}" if h.get("since") else ""
-            card["p"].update(phase=f"en attente : {h.get('what') or 'autre opération'} en cours{since}",
-                             force=True)
+            msg = f"en attente : {h.get('what') or 'autre opération'} en cours{since}"
+            card["p"].update(phase=msg, force=True)
             card["t"] = time.time()
+            if history is not None and run:
+                if "q" not in card:
+                    card["q"] = history.start(run[0], run[1], status="queued", message=msg)
+                else:
+                    history.run_message(card["q"], msg)
     try:
         with file_lock(cfg.lock_dir, name, wait=wait, holder=holder, on_wait=on_wait):
             if "p" in card:
                 card.pop("p").close()
+            if "q" in card:
+                history.delete_run(card.pop("q"))  # l'exécution réelle prend le relais
             yield
+    except LockBusy as exc:
+        if "q" in card:
+            history.finish(card.pop("q"), "failed", category="lock", message=f"attente abandonnée : {exc}")
+        raise
+    except KeyboardInterrupt:
+        if "q" in card:
+            history.finish(card.pop("q"), "failed", category="interrupted",
+                           message="arrêtée pendant l'attente (file d'attente)")
+        raise
     finally:
         if "p" in card:
             card.pop("p").close()
@@ -195,7 +214,8 @@ def cmd_backup(ctx: Ctx) -> int:
                     "duration": last.duration}
         try:
             with queued_lock(cfg, "db", wait=a.wait, holder=f"sauvegarde {a.type} de la base",
-                             component=f"db-{a.type}", label=f"Base : sauvegarde {_KIND_FR.get(a.type, a.type)}"):
+                             component=f"db-{a.type}", label=f"Base : sauvegarde {_KIND_FR.get(a.type, a.type)}",
+                             history=ctx.history, run=("db", a.type)):
                 r = tracked(ctx, "db", a.type, job)
         except LockBusy as exc:
             # Une sauvegarde de la base au moins aussi complète tourne déjà (ex. incrémentale de
@@ -239,7 +259,8 @@ def cmd_backup(ctx: Ctx) -> int:
                     "added": summ.get("data_added"), "rsync": stats}
         try:
             with queued_lock(cfg, "files", wait=a.wait, holder="sauvegarde des fichiers", component="files",
-                             label="Fichiers (filestore, modules, configuration)"):
+                             label="Fichiers (filestore, modules, configuration)",
+                             history=ctx.history, run=("files", "snapshot")):
                 r = tracked(ctx, "files", "snapshot", job)
         except LockBusy as exc:
             if exc.holder.get("what") == "sauvegarde des fichiers":
@@ -384,32 +405,61 @@ def cmd_verify(ctx: Ctx) -> int:
     a = ctx.args
 
     def job():
+        from odooguard.progress import PhasedEstimate, Progress
         res = {}
         pg = PgBackRest(cfg)
-        res["pgbackrest_check"] = "ok" if pg.check() else ""
-        if a.level == "full":
-            pg.verify()
-            res["pgbackrest_verify"] = "ok"
+        full = a.level == "full"
+        dests = [d for d in cfg.destinations.values() if d.enabled and not (a.dest and d.name != a.dest)]
         # Relecture complète du dépôt de fichiers : un quart par semaine, en tournant
         # (tout est relu en 4 semaines) ; chaque passage est ~4 fois plus court.
         part = f"{dt.date.today().isocalendar()[1] % 4 + 1}/4"
-        subset = part if a.level == "full" else "2%"
-        # restic check verrouille le dépôt en EXCLUSIVITÉ : sous le verrou « fichiers », la
-        # sauvegarde horaire des fichiers se met en file d'attente au lieu d'échouer.
-        with file_lock(cfg.lock_dir, "files", wait=3 * 3600, holder="vérification des dépôts (restic)"):
-            Restic(cfg).check(read_data_subset=subset)
-            res["restic_check"] = f"ok (relecture {subset})"
-            for d in cfg.destinations.values():
-                if not d.enabled or (a.dest and d.name != a.dest):
-                    continue
-                dest_mod.preflight(d)
-                if a.level == "full":
-                    dest_mod.restic_for(cfg, d).check(read_data_subset="10%")
-                res[f"dest:{d.name}"] = "ok"
-        if a.level == "full":  # pgBackRest : hors du verrou des fichiers (n'utilise pas restic)
-            for d in cfg.destinations.values():
-                if d.enabled and not (a.dest and d.name != a.dest):
-                    pg.verify(repo_path=os.path.join(d.path, "pgbackrest"))
+        subset = part if full else "2%"
+        steps = [("pg_check", "contrôle de pgBackRest (archivage des journaux)")]
+        if full:
+            steps.append(("pg_verify", "vérification des sauvegardes de la base (pgBackRest)"))
+        steps.append(("restic", f"relecture du dépôt de fichiers (restic, partie {subset})"))
+        if dests:
+            steps.append(("nas", f"vérification des copies sur {len(dests)} NAS"))
+        phases = [(k, f"{i}/{len(steps)} {lab}") for i, (k, lab) in enumerate(steps, 1)]
+        ref_key = f"verify_timings:{a.level}"
+        title = "Vérification complète des dépôts" if full else "Vérification rapide des dépôts"
+        with Progress(cfg.state_dir, f"verify:{a.level}", title) as prog:
+            est = PhasedEstimate(prog, phases, ctx.history.kv_get(ref_key))
+            try:
+                est.phase("pg_check")
+                res["pgbackrest_check"] = "ok" if pg.check() else ""
+                if full:
+                    est.phase("pg_verify")
+                    pg.verify()
+                    res["pgbackrest_verify"] = "ok"
+                est.phase("restic")
+
+                def waiting(h):
+                    prog.data["phase"] = (f"{dict(phases)['restic']} — en attente : "
+                                          f"{h.get('what') or 'autre opération'} en cours")
+                    prog.update(force=True)
+                # restic check verrouille le dépôt en EXCLUSIVITÉ : sous le verrou « fichiers », la
+                # sauvegarde horaire des fichiers se met en file d'attente au lieu d'échouer.
+                with file_lock(cfg.lock_dir, "files", wait=3 * 3600, holder="vérification des dépôts (restic)",
+                               on_wait=waiting):
+                    est.phase("restic")  # durée de l'étape comptée hors attente
+                    Restic(cfg).check(read_data_subset=subset, on_progress=est.set_fraction)
+                    res["restic_check"] = f"ok (relecture {subset})"
+                    if dests:
+                        est.phase("nas")
+                    for i, d in enumerate(dests):
+                        dest_mod.preflight(d)
+                        if full:
+                            dest_mod.restic_for(cfg, d).check(read_data_subset="10%")
+                        res[f"dest:{d.name}"] = "ok"
+                        est.set_fraction((i + 0.5) / len(dests), f"{d.name} : dépôt de fichiers")
+                if full:  # pgBackRest des NAS : hors du verrou des fichiers (n'utilise pas restic)
+                    for i, d in enumerate(dests):
+                        est.set_fraction((i + 0.75) / len(dests), f"{d.name} : sauvegardes de la base")
+                        pg.verify(repo_path=os.path.join(d.path, "pgbackrest"))
+            finally:
+                est.stop()
+            ctx.history.kv_put(ref_key, est.timings())
         return {"message": json.dumps(res), **res}
     with file_lock(cfg.lock_dir, "verify", wait=0, holder="vérification des dépôts"):
         r = tracked(ctx, "verify", a.level, job)

@@ -120,8 +120,13 @@ def test_verify_holds_files_lock_and_rotates_subset(cfg, monkeypatch):
     from odooguard.util import LockBusy, file_lock
     seen = {}
 
-    def fake_check(self, read_data_subset=None):
+    def fake_check(self, read_data_subset=None, on_progress=None):
         seen["subset"] = read_data_subset
+        if on_progress:
+            on_progress(0.5, "3 / 6 paquets relus")
+            import glob as _g
+            import json as _j
+            seen["card"] = [_j.load(open(f)) for f in _g.glob(f"{cfg.state_dir}/progress/verify*.json")]
         with pytest.raises(LockBusy):
             with file_lock(cfg.lock_dir, "files", wait=0):
                 pass
@@ -143,3 +148,65 @@ def test_verify_holds_files_lock_and_rotates_subset(cfg, monkeypatch):
     monkeypatch.setattr(cli.notify, "send", lambda *a, **k: None)
     cli.cmd_verify(ctx)
     assert seen["subset"] in ("1/4", "2/4", "3/4", "4/4")
+    card = seen["card"][0]
+    assert card["label"] == "Vérification complète des dépôts" and "3 / 6 paquets relus" in card["phase"]
+    assert card["phase"].startswith("3/3 relecture du dépôt de fichiers") and card["percent"] == 50.0
+    ref = ctx.history.kv_get("verify_timings:full")
+    assert {"pg_check_s", "pg_verify_s", "restic_s"} <= set(ref)  # référence de la prochaine fois
+
+
+def test_restic_check_progress_parsing(cfg, monkeypatch):
+    from odooguard import files
+    from odooguard.util import Result
+    lines = ["load indexes", "[0:00] 100.00%  1 / 1 snapshots", "read group #1 of 12 data packs",
+             "[0:03] 25.00%  3 / 12 packs", "[0:09] 75.00%  9 / 12 packs"]
+
+    def fake_stream(cmd, on_line, env=None, **k):
+        assert env["RESTIC_PROGRESS_FPS"] == "0.2" and "--read-data-subset=2/4" in cmd
+        for ln in lines:
+            on_line(ln)
+        return Result(0, "", "", 0)
+    monkeypatch.setattr(files, "run_streaming", fake_stream)
+    got = []
+    files.Restic(cfg).check(read_data_subset="2/4", on_progress=lambda f, d: got.append((f, d)))
+    assert got == [(0.25, "3 / 12 paquets relus"), (0.75, "9 / 12 paquets relus")]
+
+
+def test_queued_status_in_history(cfg):
+    """Sauvegarde bloquée par un verrou : exécution « en file d'attente », remplacée au démarrage."""
+    import threading
+    from odooguard import cli
+    from odooguard.history import History
+    from odooguard.util import file_lock
+    h = History(cfg.history_db)
+    release = threading.Event()
+    holding = threading.Event()
+
+    def holder():
+        with file_lock(cfg.lock_dir, "files", holder="vérification des dépôts (restic)"):
+            holding.set()
+            release.wait(10)
+    th = threading.Thread(target=holder)
+    th.start()
+    holding.wait(5)
+    seen = {}
+
+    def waiter():
+        with cli.queued_lock(cfg, "files", wait=30, holder="sauvegarde des fichiers", component="files",
+                             label="Fichiers", history=h, run=("files", "snapshot")):
+            seen["after"] = [r["status"] for r in h.running_runs()]
+    tw = threading.Thread(target=waiter)
+    tw.start()
+    import time as _t
+    for _ in range(50):
+        if h.running_runs():
+            break
+        _t.sleep(0.1)
+    q = h.running_runs()[0]
+    assert q["status"] == "queued" and "vérification des dépôts" in q["message"]
+    assert h.search(status="queued")[1] == 1
+    release.set()
+    tw.join(10)
+    th.join(10)
+    assert seen["after"] == [] and h.search(status="queued")[1] == 0  # remplacée par l'exécution réelle
+

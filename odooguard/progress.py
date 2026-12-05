@@ -217,16 +217,25 @@ class PhasedEstimate:
         if self.current:
             self.durations[self.current] = round(now - self.t_phase, 1)
         self.current, self.t_phase = key, now
+        self._frac = None
         label = dict(self.phases)[key]
         exp = self.expected.get(key) if self.total else None
-        self.p.update(phase=label + (f" (habituellement ≈ {_fmt_min(exp)})" if exp else ""),
+        self._label = label + (f" (habituellement ≈ {_fmt_min(exp)})" if exp else "")
+        self.p.update(phase=self._label,
                       bytes_total=self.ref.get("transfer_bytes") if key == "transfer" else None, force=True)
         self.refresh()
 
     def add_bytes(self, n: int) -> None:
         self.bytes += n
 
-    def refresh(self) -> None:
+    def set_fraction(self, frac: float, detail: str = "") -> None:
+        """Avancement réel de l'étape en cours (0..1), quand l'outil le publie (restic check)."""
+        self._frac = max(0.0, min(frac, 1.0))
+        if detail:
+            self.p.data["phase"] = f"{self._label} — {detail}"
+        self.refresh(force=True)  # mesure réelle : affichée tout de suite
+
+    def refresh(self, force: bool = False) -> None:
         if not self.current:
             return
         now = time.monotonic()
@@ -237,22 +246,30 @@ class PhasedEstimate:
         if self.current == "transfer":
             kw["bytes_done"] = self.bytes
         if not self.total:
-            self.p.update(**kw)
+            real = getattr(self, "_frac", None)
+            if real is not None and real > 0.02:
+                kw.update(percent=100.0 * real, eta_s=in_phase * (1 - real) / real)
+            self.p.update(force=force, **kw)
             return
         exp = self.expected[self.current]
         done_before = sum(self.expected[k] for k in keys[:idx])
         later = sum(self.expected[k] for k in keys[idx + 1:])
         ref_bytes = self.ref.get("transfer_bytes")
         speed = self.p.data.get("speed_bps")
+        real = getattr(self, "_frac", None)
         if self.current == "transfer" and ref_bytes and speed:
             frac = min(self.bytes / ref_bytes, 0.99)
             remain_phase = max(0.0, (ref_bytes - self.bytes) / speed)
+        elif real is not None and real > 0.02:
+            # avancement réel : extrapolation sur le temps déjà passé dans l'étape
+            frac = min(real, 0.99)
+            remain_phase = in_phase * (1 - real) / real
         else:
             frac = min(in_phase / exp, 0.95) if exp else 0.95
             # étape plus longue que d'habitude : on ne promet pas une fin imminente
             remain_phase = max(exp - in_phase, exp * 0.05)
         percent = 100.0 * (done_before + frac * exp) / self.total
-        self.p.update(percent=min(percent, 99.0), eta_s=remain_phase + later, **kw)
+        self.p.update(percent=min(percent, 99.0), eta_s=remain_phase + later, force=force, **kw)
 
     def _tick(self) -> None:
         while not self._stop.wait(3):

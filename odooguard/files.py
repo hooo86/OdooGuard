@@ -114,11 +114,22 @@ class Restic:
             args.append("--prune")
         return self.exec(*args)
 
-    def check(self, read_data_subset: str | None = None) -> Result:
+    CHECK_PROGRESS = re.compile(r"(\d+(?:\.\d+)?)%\s+(\d+) / (\d+) (packs|snapshots)")
+
+    def check(self, read_data_subset: str | None = None, on_progress=None) -> Result:
+        """``on_progress(fraction, détail)`` : avancement de la relecture (paquets relus)."""
         args = ["check"]
         if read_data_subset:
             args.append(f"--read-data-subset={read_data_subset}")
-        return self.exec(*args)
+        if on_progress is None:
+            return self.exec(*args)
+
+        def on_line(line: str) -> None:
+            m = self.CHECK_PROGRESS.search(line)
+            if m and m.group(4) == "packs":
+                on_progress(float(m.group(1)) / 100, f"{m.group(2)} / {m.group(3)} paquets relus")
+        return run_streaming([*self._bin(args), *args], on_line,
+                             env={**self.env, "RESTIC_PROGRESS_FPS": "0.2"})
 
     def copy_to(self, dest: "Restic") -> Result:
         # --tag répété = l'un OU l'autre : sauvegardes ET autosauvegarde d'OdooGuard

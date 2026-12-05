@@ -8,7 +8,7 @@
 <section class="card summary">
   <dl>
     <dt>Résultat</dt>
-    <dd>{% if r.status == 'success' %}{{ badge('ok') }} réussie{% elif r.status == 'running' %}<span class="badge badge-unknown">… en cours</span>{% elif r.category == 'interrupted' %}<span class="badge badge-unknown">interrompue</span>{% else %}{{ badge('critical') }} en échec{% if r.category %} <span class="small">({{ r.category }})</span>{% endif %}{% endif %}</dd>
+    <dd>{% if r.status == 'success' %}{{ badge('ok') }} réussie{% elif r.status == 'running' %}<span class="badge badge-unknown">… en cours</span>{% elif r.status == 'queued' %}<span class="badge badge-queued" title="{{ r.message or '' }}">⏳ en file d'attente</span>{% elif r.category == 'interrupted' %}<span class="badge badge-unknown">interrompue</span>{% else %}{{ badge('critical') }} en échec{% if r.category %} <span class="small">({{ r.category }})</span>{% endif %}{% endif %}</dd>
     <dt>Composant</dt><dd>{{ run_label(r.component) }} <code>{{ r.component }}</code></dd>
     <dt>Type</dt><dd>{{ r.kind }}</dd>
     <dt>Début</dt><dd>{{ fmt_time(r.started_at) }}</dd>
@@ -20,7 +20,7 @@
     {% if r.pid %}<dt>Processus</dt><dd><code>{{ r.pid }}</code></dd>{% endif %}
     {% if job %}<dt>Demandé par</dt><dd>{{ job.user }} — <a href="/jobs/{{ job.id }}">travail n°{{ job.id }}</a></dd>{% endif %}
   </dl>
-  {% if r.status == 'running' and r.pid and role in ('operateur', 'admin') and not progress %}
+  {% if r.status in ('running', 'queued') and r.pid and role in ('operateur', 'admin') and not progress %}
   <form method="post" action="/tasks/stop" class="stop-form" hx-post="/tasks/stop" hx-confirm="Arrêter cette exécution ({{ r.component }}, {{ r.kind }}) ?">
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="pid" value="{{ r.pid }}">
     <input type="hidden" name="label" value="{{ r.component }} ({{ r.kind }})">

@@ -226,7 +226,8 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         return page(request, "_status.html", user=user, st=load_status(),
                     active=history.alerts_active(), speeds=nas_speeds())
 
-    RUN_STATUS = {"success": "Réussie", "failed": "En échec", "running": "En cours", "interrupted": "Interrompue"}
+    RUN_STATUS = {"success": "Réussie", "failed": "En échec", "running": "En cours", "queued": "En file d'attente",
+                  "interrupted": "Interrompue"}
 
     def run_label(name: str) -> str:
         fixed = {"db": "Base (pgBackRest)", "files": "Fichiers (restic)", "verify": "Vérification",
@@ -304,7 +305,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         if job and job.get("log_path") and os.path.exists(job["log_path"]):
             with open(job["log_path"], encoding="utf-8", errors="replace") as fh:
                 log_tail = "".join(fh.readlines()[-120:])
-        prog = [p for p in progress_list() if r["status"] == "running" and p.get("pid") == r.get("pid")]
+        prog = [p for p in progress_list() if r["status"] in ("running", "queued") and p.get("pid") == r.get("pid")]
         return page(request, "run_detail.html", user=user, r=r, details=details, job=job, log_tail=log_tail,
                     progress=prog, run_label=run_label)
 
@@ -314,7 +315,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         if redirect:
             return redirect
         r = history.run_get(run_id) or {}
-        prog = [p for p in progress_list() if r.get("status") == "running" and p.get("pid") == r.get("pid")]
+        prog = [p for p in progress_list() if r.get("status") in ("running", "queued") and p.get("pid") == r.get("pid")]
         return page(request, "_run_live.html", user=user, r=r, progress=prog, run_label=run_label)
 
     def progress_list() -> list[dict]:

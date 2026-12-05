@@ -165,13 +165,22 @@ class History:
             conn.close()
 
     # ------------------------------------------------------------ exécutions
-    def start(self, component: str, kind: str) -> int:
+    def start(self, component: str, kind: str, status: str = "running", message: str = "") -> int:
+        """Nouvelle exécution : « running », ou « queued » (en file d'attente d'un verrou)."""
         with self._conn() as c:
             cur = c.execute(
-                "INSERT INTO runs(component, kind, started_at, status, pid) VALUES (?,?,?,?,?)",
-                (component, kind, time.time(), "running", os.getpid()),
+                "INSERT INTO runs(component, kind, started_at, status, pid, message) VALUES (?,?,?,?,?,?)",
+                (component, kind, time.time(), status, os.getpid(), message),
             )
             return int(cur.lastrowid)
+
+    def run_message(self, run_id: int, message: str) -> None:
+        with self._conn() as c:
+            c.execute("UPDATE runs SET message=? WHERE id=?", (message[:2000], run_id))
+
+    def delete_run(self, run_id: int) -> None:
+        with self._conn() as c:
+            c.execute("DELETE FROM runs WHERE id=?", (run_id,))
 
     def finish(self, run_id: int, status: str, *, message: str = "", category: str | None = None,
                size: int | None = None, added: int | None = None, label: str | None = None,
@@ -195,7 +204,7 @@ class History:
         now = time.time()
         with self._conn() as c:
             rows = c.execute("SELECT id, component, started_at, pid FROM runs"
-                             " WHERE status='running'").fetchall()
+                             " WHERE status IN ('running', 'queued')").fetchall()
             dead = []
             for r in rows:
                 if r["pid"]:
@@ -255,7 +264,7 @@ class History:
             where.append("status = 'failed' AND category = 'interrupted'")
         elif status == "failed":
             where.append("status = 'failed' AND COALESCE(category, '') <> 'interrupted'")
-        elif status in ("success", "running"):
+        elif status in ("success", "running", "queued"):
             where.append("status = ?")
             args.append(status)
         if kind:
@@ -540,7 +549,8 @@ class History:
 
     def running_runs(self) -> list[dict]:
         with self._conn() as c:
-            return [dict(r) for r in c.execute("SELECT * FROM runs WHERE status='running' ORDER BY started_at")]
+            return [dict(r) for r in c.execute("SELECT * FROM runs WHERE status IN ('running', 'queued')"
+                                               " ORDER BY started_at")]
 
     def jobs_recent(self, limit: int = 50) -> list[dict]:
         with self._conn() as c:

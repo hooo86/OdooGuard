@@ -1,6 +1,6 @@
 {% from "_progress_card.html" import progress_card %}
-<div id="run-live" {% if r.status == 'running' %}hx-get="/partials/run/{{ r.id }}" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
-  {% if r.status == 'running' %}
+<div id="run-live" {% if r.status in ('running', 'queued') %}hx-get="/partials/run/{{ r.id }}" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+  {% if r.status in ('running', 'queued') %}
     {% for p in progress %}{{ progress_card(p, role, csrf) }}{% else %}
     <p class="card muted small">En cours depuis {{ fmt_age(now_ts - r.started_at) }} — pas de mesure d'avancement publiée pour cette opération.</p>
     {% endfor %}

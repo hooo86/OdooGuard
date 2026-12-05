@@ -468,3 +468,4 @@ pre.detail-json { margin: 0; max-height: 320px; overflow: auto; white-space: pre
 .vm-tab .badge { justify-self: start; }
 .vm-tab.add { align-content: center; color: var(--primary); border-style: dashed; font-weight: 600; }
 .vm-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0 20px; }
+.badge-queued { background: var(--surface-container); color: var(--on-surface-variant); border: 1px dashed var(--outline); }
