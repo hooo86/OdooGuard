@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% from "_badge.html" import badge %}
+{% from "_pager.html" import pager %}
+{% block title %}Alertes{% endblock %}
+{% block page_title %}Alertes{% endblock %}
+{% block content %}
+<p>Canaux configurés : {% for c in channels %}<code>{{ c }}</code> {% endfor %} — test : <code>odooguard alert-test</code></p>
+<h2>Problèmes en cours</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>Composant</th><th>Niveau</th><th>Depuis</th><th>Dernier envoi</th><th class="num">Envois</th><th>Message</th></tr></thead>
+  <tbody>
+  {% for a in active %}
+    <tr><td>{{ a.key }}</td><td>{{ badge(a.level) }}</td><td>{{ fmt_time(a.first_seen) }}</td>
+      <td>{{ fmt_time(a.last_sent) }}</td><td class="num">{{ a.sent_count }}</td><td class="msg">{{ a.message }}</td></tr>
+  {% else %}<tr><td colspan="6" class="muted">Aucun problème en cours.</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+<h2 id="notifications">Notifications envoyées</h2>
+{% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+<form method="get" action="/alerts#notifications" class="card filters history-filters" aria-label="Filtres des notifications">
+  <label>Niveau
+    <select name="level"><option value="">Tous</option>
+      {% for k in ('critical', 'warning', 'ok') %}<option value="{{ k }}" {% if k == f.level %}selected{% endif %}>{{ LEVEL_FR[k] }}</option>{% endfor %}</select>
+  </label>
+  <label>Envoi
+    <select name="delivery"><option value="">Tous</option>
+      {% for k, v in deliveries.items() %}<option value="{{ k }}" {% if k == f.delivery %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+  </label>
+  <label>Période
+    <select name="period"><option value="">Tout l'historique</option>
+      {% for k, v in periods.items() %}<option value="{{ k }}" {% if k == f.period %}selected{% endif %}>{{ v[0] }}</option>{% endfor %}</select>
+  </label>
+  <label>Du <input type="date" name="date_from" value="{{ f.date_from }}"></label>
+  <label>Au <input type="date" name="date_to" value="{{ f.date_to }}"></label>
+  <label class="grow">Recherche (titre, contenu)
+    <input type="search" name="q" value="{{ f.q }}" placeholder="ex. NAS, copie, LNHC_Prod_2025" maxlength="100">
+  </label>
+  <label>Par page
+    <select name="size">{% for n in sizes %}<option value="{{ n }}" {% if n == f.size %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+  </label>
+  <div class="filter-actions">
+    <button type="submit" class="primary">Filtrer</button>
+    <a href="/alerts#notifications" class="button">Effacer</a>
+  </div>
+</form>
+<p class="small muted history-count" aria-live="polite">
+  {% if total %}{{ first }}–{{ last }} sur {{ total }} notification{{ 's' if total > 1 }}{% else %}Aucune notification ne correspond à ces filtres.{% endif %}
+</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Date</th><th>Niveau</th><th>Titre</th><th>Canaux</th></tr></thead>
+  <tbody>
+  {% for n in notes %}
+    <tr><td class="nowrap">{{ fmt_time(n.ts) }}</td><td>{{ badge(n.level if n.level in LEVEL_FR else 'unknown') }}</td>
+      <td><details><summary>{{ n.title }}</summary><pre>{{ n.body }}</pre></details></td>
+      <td>{% for ch, res in n.channels_d.items() %}<div class="{{ 'ok' if res == 'ok' else 'error' }} small">{{ ch }} : {{ res }}</div>{% else %}<span class="small muted">journal seulement</span>{% endfor %}</td></tr>
+  {% else %}<tr><td colspan="4" class="muted">Aucune notification.</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{{ pager(page_no, pages, page_url, "Pages des notifications") }}
+{% endblock %}

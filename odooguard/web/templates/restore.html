@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Restaurer{% endblock %}
+{% block page_title %}Assistant de restauration{% endblock %}
+{% block page_subtitle %}Étape 1 / 3 — choisir quoi restaurer, à quel instant et où. Rien n'est lancé avant la confirmation de l'étape 2.{% endblock %}
+{% block content %}
+{% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+{% if window_error %}<p class="banner banner-critical">Dépôt pgBackRest illisible : {{ window_error }}</p>{% endif %}
+<form method="post" action="/restore/preview" class="card wizard">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <fieldset>
+    <legend>Base à restaurer</legend>
+    <select name="db" required>
+      {% for d in databases %}<option value="{{ d }}" {% if form.db == d %}selected{% endif %}>{{ d }}</option>{% endfor %}
+    </select>
+  </fieldset>
+  <fieldset>
+    <legend>Instant</legend>
+    <label class="radio"><input type="radio" name="moment" value="latest" {% if form.moment != 'instant' %}checked{% endif %}> État le plus récent (dernières secondes)</label>
+    <label class="radio"><input type="radio" name="moment" value="instant" {% if form.moment == 'instant' %}checked{% endif %}> Instant précis :
+      <input type="datetime-local" name="when" step="1" value="{{ form.when or '' }}"></label>
+    <p class="small muted">Possible depuis le {{ fmt_time(window_start) if window_start else '—' }} jusqu'à maintenant (heure locale du serveur).</p>
+  </fieldset>
+  <fieldset>
+    <legend>Destination</legend>
+    <select name="target" required>
+      {% for t in targets %}<option value="{{ t.name }}" {% if (form.target or targets[0].name) == t.name %}selected{% endif %}>{{ t.label }}</option>{% endfor %}
+    </select>
+    <label class="choice"><input type="radio" name="mode" value="copy" {% if form.mode not in ('replace', 'promote') %}checked{% endif %}>
+      <span><strong>Copie sous un nouveau nom, neutralisée</strong> (recommandé : courriels et tâches planifiées désactivés)</span></label>
+    <label class="indent">Nom de la copie <input name="as_name" value="{{ form.as_name or '' }}" placeholder="automatique : &lt;base&gt;_copie_AAAAMMJJ_HHMM" pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]{0,62}"></label>
+    <label class="choice {% if role != 'admin' %}disabled{% endif %}"><input type="radio" name="mode" value="replace" {% if role != 'admin' %}disabled{% endif %} {% if form.mode == 'replace' %}checked{% endif %}>
+      <span><strong>Remplacer la base existante du même nom, sur place</strong>{% if role != 'admin' %} <span class="small">(rôle admin requis)</span>{% else %} — arrêter Odoo avant ; l'ancienne est renommée, jamais supprimée{% endif %}</span></label>
+    <label class="choice {% if role != 'admin' %}disabled{% endif %}"><input type="radio" name="mode" value="promote" {% if role != 'admin' %}disabled{% endif %} {% if form.mode == 'promote' %}checked{% endif %}>
+      <span><strong>Restaurer puis mettre en production</strong>{% if role != 'admin' %} <span class="small">(rôle admin requis)</span>{% else %} — destination : serveur de production. La base est restaurée <em>à côté</em> (Odoo continue de tourner, la copie lui reste fermée), contrôlée, puis basculée automatiquement : Odoo n'est arrêté que le temps de la bascule, l'actuelle est renommée « …_avant_restauration_&lt;date&gt; »{% endif %}</span></label>
+  </fieldset>
+  <fieldset>
+    <legend>Si la base de destination existe déjà</legend>
+    <label class="choice"><input type="checkbox" name="overwrite" {% if form.overwrite == 'on' %}checked{% endif %}>
+      <span><strong>Écraser la base de destination</strong> (l'existante est renommée « …_avant_restauration_&lt;date&gt; », jamais supprimée).
+      Décoché : la restauration est refusée si une base de ce nom existe. Sur le serveur de production : rôle admin et confirmation.</span></label>
+  </fieldset>
+  <fieldset>
+    <legend>Pièces jointes</legend>
+    <label class="radio"><input type="checkbox" name="with_filestore" {% if form.with_filestore != 'off' %}checked{% endif %}> Restaurer aussi le filestore (instantané le plus proche, antérieur à l'instant choisi)</label>
+  </fieldset>
+  <button type="submit" class="primary">Étape suivante : vérifier</button>
+</form>
+<h2>Dernières demandes</h2>
+{% include "_jobs.html" %}
+{% endblock %}

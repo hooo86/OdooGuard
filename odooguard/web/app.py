@@ -1,0 +1,1519 @@
+"""Application web OdooGuard (phase 2 : consultation ; phase 3 : assistant de restauration).
+
+Lancement (service ``odooguard-web``) :
+    odooguard web          # uvicorn en HTTPS sur [web] listen:port
+
+Le tableau de bord LIT l'état calculé toutes les 5 min par ``odooguard status
+--record`` (status.json) et l'historique SQLite : il ne lance aucune
+opération et peut s'arrêter sans affecter les sauvegardes (systemd timers).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import glob
+import json
+import logging
+import os
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, Form, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from markupsafe import Markup
+
+from odooguard import __version__, external, jobs
+from odooguard.config import Config
+from odooguard.history import History
+from odooguard.util import OdooGuardError, fmt_age, fmt_size, fmt_time
+from odooguard.web import auth
+from odooguard.web.charts import line_chart
+
+log = logging.getLogger("odooguard.web")
+HERE = Path(__file__).parent
+STALE_AFTER = 15 * 60
+PAGE_SIZES = (25, 50, 100, 200)
+PERIODS = {"24h": ("Dernières 24 h", 86400), "7j": ("7 derniers jours", 7 * 86400),
+           "30j": ("30 derniers jours", 30 * 86400), "90j": ("90 derniers jours", 90 * 86400)}
+LEVEL_FR = {"ok": "OK", "warning": "Avertissement", "critical": "Critique", "unknown": "Inconnu"}
+LEVEL_ICON = {"ok": "✓", "warning": "!", "critical": "✕", "unknown": "?"}
+COMPONENT_FR = {
+    "wal": "Flux WAL (base, temps réel)", "db": "Base PostgreSQL (pgBackRest)",
+    "files": "Filestore / modules / config (restic)", "alerting": "Chaîne d'alerte",
+    "disk:repo": "Disque des dépôts", "disk:staging": "Zone de restauration",
+    "restore-test": "Test de restauration hebdomadaire",
+    "self-backup": "Sauvegarde d'OdooGuard (configuration, historique)",
+}
+
+
+def _build() -> str:
+    """« (3f96276 du 2026-11-26 09:10) » : commit installé, écrit par les scripts d'installation."""
+    try:
+        text = (HERE.parent.parent / "BUILD").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    return f" ({text[:60]})" if text else ""
+
+
+def component_label(c: dict) -> str:
+    n = c["name"]
+    if c.get("label"):
+        return c["label"]
+    if n in COMPONENT_FR:
+        return COMPONENT_FR[n]
+    if n.startswith("copy:"):
+        return f"Copie vers {n[5:]}"
+    if n.startswith("nas:"):
+        return f"Accès {n[4:]}"
+    if n.startswith("debit:"):
+        return f"Débit vers {n[6:]}"
+    return n
+
+
+ACCOUNT_KINDS = {"user_created": "Compte créé", "user_deleted": "Compte supprimé",
+                 "user_archived": "Compte archivé", "user_reactivated": "Compte réactivé",
+                 "user_renamed": "Identifiant modifié"}
+
+
+def create_app(cfg: Config, history: History | None = None) -> FastAPI:
+    history = history or History(cfg.history_db)
+    secret = auth.load_secret(cfg.web.secret_file)
+    throttle = auth.Throttle()
+    app = FastAPI(title="OdooGuard", docs_url=None, redoc_url=None, openapi_url=None)
+    templates = Jinja2Templates(directory=str(HERE / "templates"))
+    templates.env.globals.update(fmt_age=fmt_age, fmt_size=fmt_size, fmt_time=fmt_time,
+                                 LEVEL_FR=LEVEL_FR, LEVEL_ICON=LEVEL_ICON, site=cfg.site,
+                                 version=__version__ + _build(), label=component_label)
+    templates.env.filters["fromjson"] = json.loads
+
+    def icon(name: str) -> Markup:
+        """Icône du jeu servi localement (/static/icons.svg) ; nom = littéral des gabarits."""
+        safe = "".join(c for c in name if c.isalnum() or c == "_")
+        return Markup(f'<svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-{safe}"></use></svg>')
+    templates.env.globals["icon"] = icon
+    app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
+
+    # ------------------------------------------------------------ outils
+    def current_user(request: Request) -> str | None:
+        user = auth.read_session(secret, request.cookies.get(auth.COOKIE))
+        if user and user in auth.read_users(cfg.web.users_file):
+            return user
+        return None
+
+    def role_of(user: str | None) -> str:
+        return auth.read_accounts(cfg.web.users_file).get(user or "", {}).get("role", "lecteur")
+
+    def client_ip(request: Request) -> str:
+        return request.client.host if request.client else "?"
+
+    def load_status() -> dict:
+        try:
+            with open(cfg.status_file, encoding="utf-8") as fh:
+                st = json.load(fh)
+        except (OSError, ValueError):
+            return {"overall": "unknown", "components": [], "rpo": {}, "generated_at": None,
+                    "stale": True}
+        st["stale"] = time.time() - (st.get("generated_at") or 0) > STALE_AFTER
+        if st["stale"]:
+            st["overall"] = "unknown"
+        return st
+
+    def page(request: Request, name: str, **ctx) -> HTMLResponse:
+        user = ctx.pop("user", None)
+        status = ctx.pop("status_code", 200)
+        session = request.cookies.get(auth.COOKIE) or ""
+        return templates.TemplateResponse(
+            request, name, status_code=status, context={"user": user, "role": role_of(user), "now_ts": time.time(),
+                                                         "alerts_count": len(history.alerts_active()) if user else 0,
+                            "csrf": auth.csrf_token(secret, session) if session else "", **ctx})
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        resp: Response = await call_next(request)
+        resp.headers["Content-Security-Policy"] = (
+            "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+            "frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Cache-Control"] = "no-store"
+        if request.url.scheme == "https":
+            resp.headers["Strict-Transport-Security"] = "max-age=31536000"
+        return resp
+
+    def login_required(request: Request):
+        user = current_user(request)
+        if user is None:
+            if request.headers.get("HX-Request"):
+                return None, Response(status_code=401, headers={"HX-Redirect": "/login"})
+            return None, RedirectResponse("/login", status_code=303)
+        return user, None
+
+    # ------------------------------------------------------------ connexion
+    @app.get("/login", response_class=HTMLResponse)
+    def login_form(request: Request):
+        return page(request, "login.html", error=None)
+
+    @app.post("/login")
+    def login(request: Request, username: str = Form(...), password: str = Form(...)):
+        ip = client_ip(request)
+        if throttle.blocked(ip):
+            history.audit("web-login", username[:32], "blocked", {"ip": ip})
+            return page(request, "login.html", error="Trop de tentatives : réessayer dans 10 minutes.")
+        users = auth.read_users(cfg.web.users_file)
+        if username in users and auth.verify_password(password, users[username]):
+            throttle.reset(ip)
+            history.audit("web-login", username, "success", {"ip": ip})
+            resp = RedirectResponse("/", status_code=303)
+            resp.set_cookie(auth.COOKIE, auth.make_session(secret, username, cfg.web.session_hours),
+                            max_age=int(cfg.web.session_hours * 3600), httponly=True,
+                            secure=request.url.scheme == "https", samesite="strict")
+            return resp
+        throttle.fail(ip)
+        history.audit("web-login", username[:32], "failed", {"ip": ip})
+        return page(request, "login.html", error="Identifiant ou mot de passe incorrect.")
+
+    @app.post("/logout")
+    def logout():
+        resp = RedirectResponse("/login", status_code=303)
+        resp.delete_cookie(auth.COOKIE)
+        return resp
+
+    # ------------------------------------------------------------ pages
+    def nas_speeds() -> list[dict]:
+        """Dernière vitesse de copie enregistrée et dernière mesure (bouton Tester), par NAS."""
+        out = []
+        recent_jobs = history.jobs_recent(20)
+        for d in fresh_cfg().destinations.values():
+            if not d.enabled:
+                continue
+            series = history.metric_series(f"nas_rate:{d.name}", time.time() - 90 * 86400)
+            testing = any(j["kind"] == "nas-test" and j["status"] in ("queued", "running")
+                          and json.loads(j["params"]).get("name") == d.name for j in recent_jobs)
+            out.append({"name": d.name, "share": d.share, "testing": testing,
+                        "last": series[-1] if series else None,
+                        "prev": series[-2] if len(series) > 1 else None,
+                        "bench": history.kv_get(f"nas_bench:{d.name}")})
+        return out
+
+    @app.get("/", response_class=HTMLResponse)
+    def dashboard(request: Request):
+        user, redirect = login_required(request)
+        if redirect:
+            return redirect
+        since = time.time() - 7 * 86400
+        charts = [
+            line_chart(history.metric_series("rpo_db_seconds", since), chart_id="rpo-db",
+                       title="Perte de données maximale — base (7 jours)",
+                       threshold=3600, threshold_label="objectif 1 h"),
+            line_chart(history.metric_series("rpo_files_seconds", since), chart_id="rpo-files",
+                       title="Perte de données maximale — fichiers (7 jours)",
+                       threshold=3600, threshold_label="objectif 1 h"),
+        ]
+        fresh_install = (history.last("db", status="success") is None
+                         and history.last("files", status="success") is None)
+        return page(request, "dashboard.html", user=user, st=load_status(), charts=charts,
+                    fresh_install=fresh_install,
+                    runs=history.recent(15), active=history.alerts_active(), speeds=nas_speeds())
+
+    @app.get("/partials/status", response_class=HTMLResponse)
+    def partial_status(request: Request):
+        user, redirect = login_required(request)
+        if redirect:
+            return redirect
+        return page(request, "_status.html", user=user, st=load_status(),
+                    active=history.alerts_active(), speeds=nas_speeds())
+
+    RUN_STATUS = {"success": "Réussie", "failed": "En échec", "running": "En cours", "queued": "En file d'attente",
+                  "interrupted": "Interrompue"}
+
+    def run_label(name: str) -> str:
+        fixed = {"db": "Base (pgBackRest)", "files": "Fichiers (restic)", "verify": "Vérification",
+                 "maintenance": "Maintenance", "restore": "Restauration", "restore-test": "Test de restauration",
+                 "self-backup": "OdooGuard lui-même", "testvm-prepare": "Préparation de la VM de test",
+                 "wal": "Flux WAL"}
+        if name in fixed:
+            return fixed[name]
+        for prefix, lab in (("copy:", "Copie vers "), ("nas:", "NAS "), ("external:", "Externe : ")):
+            if name.startswith(prefix):
+                return lab + name[len(prefix):]
+        return name
+
+    @app.get("/history", response_class=HTMLResponse)
+    def runs(request: Request, component: str = "", status: str = "", kind: str = "", period: str = "",
+             date_from: str = "", date_to: str = "", q: str = "", page_no: int = 1, size: int = 50):
+        user, redirect = login_required(request)
+        if redirect:
+            return redirect
+        import datetime as _dt
+        size = size if size in PAGE_SIZES else 50
+        page_no = max(1, page_no)
+        since = until = None
+        error = None
+        if period in PERIODS:
+            since = time.time() - PERIODS[period][1]
+        try:
+            if date_from:
+                since = _dt.datetime.strptime(date_from, "%Y-%m-%d").timestamp()
+            if date_to:
+                until = (_dt.datetime.strptime(date_to, "%Y-%m-%d") + _dt.timedelta(days=1)).timestamp()
+        except ValueError:
+            error = "date invalide (format attendu : AAAA-MM-JJ)"
+        status = status if status in RUN_STATUS else ""
+        q = q.strip()[:100]
+        rows, total = history.search(component=component[:80], status=status, kind=kind[:40], since=since,
+                                     until=until, text=q, limit=size, offset=(page_no - 1) * size)
+        pages = max(1, -(-total // size))
+        if page_no > pages:
+            page_no = pages
+            rows, total = history.search(component=component[:80], status=status, kind=kind[:40], since=since,
+                                         until=until, text=q, limit=size, offset=(page_no - 1) * size)
+        facets = history.run_facets()
+        groups = sorted({c.split(":", 1)[0] + ":" for c in facets["components"] if ":" in c})
+        filters = {"component": component, "status": status, "kind": kind, "period": period,
+                   "date_from": date_from, "date_to": date_to, "q": q, "size": size}
+        from urllib.parse import urlencode
+
+        def page_url(n: int) -> str:
+            return "/history?" + urlencode({**{k: v for k, v in filters.items() if v not in ("", None)},
+                                            "page_no": n})
+        window = sorted({1, pages, *range(max(1, page_no - 2), min(pages, page_no + 2) + 1)})
+        return page(request, "history.html", user=user, runs=rows, total=total, page_no=page_no, pages=pages,
+                    window=window, page_url=page_url, filters=filters, f=filters, error=error,
+                    components=[(c, run_label(c)) for c in facets["components"]],
+                    groups=[(g, "Toutes : " + run_label(g + "x")[:-1].strip()) for g in groups],
+                    kinds=facets["kinds"], statuses=RUN_STATUS, periods=PERIODS, sizes=PAGE_SIZES,
+                    run_label=run_label, first=(page_no - 1) * size + 1 if total else 0,
+                    last=min(total, page_no * size))
+
+    @app.get("/history/{run_id}", response_class=HTMLResponse)
+    def run_detail(request: Request, run_id: int):
+        user, redirect = login_required(request)
+        if redirect:
+            return redirect
+        r = history.run_get(run_id)
+        if not r:
+            return page(request, "error.html", user=user, status_code=404, message="exécution introuvable")
+        try:
+            details = json.loads(r.get("details") or "{}")
+        except ValueError:
+            details = {"brut": r.get("details")}
+        job = history.job_for_run(r)
+        log_tail = ""
+        if job and job.get("log_path") and os.path.exists(job["log_path"]):
+            with open(job["log_path"], encoding="utf-8", errors="replace") as fh:
+                log_tail = "".join(fh.readlines()[-120:])
+        prog = [p for p in progress_list() if r["status"] in ("running", "queued") and p.get("pid") == r.get("pid")]
+        return page(request, "run_detail.html", user=user, r=r, details=details, job=job, log_tail=log_tail,
+                    progress=prog, run_label=run_label)
+
+    @app.get("/partials/run/{run_id}", response_class=HTMLResponse)
+    def run_partial(request: Request, run_id: int):
+        user, redirect = login_required(request)
+        if redirect:
+            return redirect
+        r = history.run_get(run_id) or {}
+        prog = [p for p in progress_list() if r.get("status") in ("running", "queued") and p.get("pid") == r.get("pid")]
+        return page(request, "_run_live.html", user=user, r=r, progress=prog, run_label=run_label)
+
+    def progress_list() -> list[dict]:
+        from odooguard.progress import read_all
+        return read_all(cfg.state_dir)
+
+    @app.get("/partials/progress", response_class=HTMLResponse)
+    def partial_progress(request: Request):
+        user, redirect = login_required(request)
+        if redirect:
+            return redirect
+        return page(request, "_progress.html", user=user, progress=progress_list())
+
+    @app.post("/backups/start")
+    async def backups_start(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "operateur", form.get("csrf", ""))
+        if err:
+            return err
+        what = form.get("what", "")
+        if what not in jobs.BACKUP_UNITS:
+            return page(request, "error.html", user=user, message="Sauvegarde inconnue.")
+        job_id = history.job_create(user, role, "backup-start", {"what": what})
+        history.audit("web-backup-request", jobs.BACKUP_UNITS[what][0], "queued",
+                      {"job": job_id, "ip": client_ip(request)})
+        return RedirectResponse(f"/backups?lancee={what}&travail={job_id}", status_code=303)
+
+    def paginate(items: list, page_no: int, size: int) -> tuple[list, int, int]:
+        """(tranche, page ramenée dans les bornes, nombre de pages)."""
+        pages = max(1, -(-len(items) // size))
+        page_no = min(max(1, page_no), pages)
+        return items[(page_no - 1) * size: page_no * size], page_no, pages
+
+    @app.get("/backups", response_class=HTMLResponse)
+    def backups(request: Request, db_type: str = "", db_page: int = 1, db_size: int = 25,
+                fs_page: int = 1, fs_size: int = 25):
+        user, redirect = login_required(request)
+        if redirect:
+            return redirect
+        from urllib.parse import urlencode
+        db_size = db_size if db_size in PAGE_SIZES else 25
+        fs_size = fs_size if fs_size in PAGE_SIZES else 25
+        db_type = db_type if db_type in ("full", "diff", "incr") else ""
+        db, files, errors = [], [], []
+        db_total = fs_total = 0
+        from odooguard.files import Restic
+        from odooguard.pg import PgBackRest
+        db_counts = {}
+        try:
+            info = PgBackRest(cfg).info()
+            all_db = list(reversed(info.backups))
+            for b in all_db:
+                db_counts[b.type] = db_counts.get(b.type, 0) + 1
+            if db_type:
+                all_db = [b for b in all_db if b.type == db_type]
+            db_total = len(all_db)
+            db, db_page, db_pages = paginate(all_db, db_page, db_size)
+            window = (info.backups[0].stop if info.backups else None, info.wal_max)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"pgBackRest : {exc}")
+            window = (None, None)
+            db_pages = 1
+        try:
+            from odooguard.files import snapshot_figures
+            all_fs = list(reversed(Restic(cfg).snapshots()))
+            fs_total = len(all_fs)
+            page_fs, fs_page, fs_pages = paginate(all_fs, fs_page, fs_size)
+            files = snapshot_figures(history, page_fs)  # tailles : seulement pour la page affichée
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"restic : {exc}")
+            fs_pages = 1
+        state = {"db_type": db_type, "db_page": db_page, "db_size": db_size, "fs_page": fs_page, "fs_size": fs_size}
+
+        def url_with(**changes) -> str:
+            q = {**state, **changes}
+            q = {k: v for k, v in q.items() if v not in ("", None) and not (k.endswith("_page") and v == 1)
+                 and not (k.endswith("_size") and v == 25)}
+            return "/backups" + ("?" + urlencode(q) if q else "")
+        launched = request.query_params.get("lancee")
+        job_id = request.query_params.get("travail", "")
+        launched_job = history.job_get(int(job_id)) if job_id.isdigit() else None
+        first = lambda p, n, t: (p - 1) * n + 1 if t else 0  # noqa: E731
+        return page(request, "backups.html", user=user, db=db, files=files, errors=errors,
+                    window=window, progress=progress_list(), units=jobs.BACKUP_UNITS,
+                    launched=jobs.BACKUP_UNITS.get(launched, (None, None))[1], launched_job=launched_job,
+                    st=state, db_total=db_total, db_pages=db_pages, db_counts=db_counts,
+                    url_db=lambda n: url_with(db_page=n), url_fs=lambda n: url_with(fs_page=n),
+                    fs_total=fs_total, fs_pages=fs_pages, sizes=PAGE_SIZES, url_with=url_with,
+                    db_first=first(db_page, db_size, db_total), db_last=min(db_total, db_page * db_size),
+                    fs_first=first(fs_page, fs_size, fs_total), fs_last=min(fs_total, fs_page * fs_size))
+
+    DELIVERY = {"ok": "Envoyée sur tous les canaux", "error": "Au moins un canal en échec",
+                "none": "Journal seulement (aucun canal)"}
+
+    @app.get("/alerts", response_class=HTMLResponse)
+    def alerts(request: Request, level: str = "", delivery: str = "", period: str = "", date_from: str = "",
+               date_to: str = "", q: str = "", page_no: int = 1, size: int = 50):
+        user, redirect = login_required(request)
+        if redirect:
+            return redirect
+        from urllib.parse import urlencode
+        size = size if size in PAGE_SIZES else 50
+        level = level if level in LEVEL_FR else ""
+        delivery = delivery if delivery in DELIVERY else ""
+        since = until = None
+        error = None
+        if period in PERIODS:
+            since = time.time() - PERIODS[period][1]
+        try:
+            if date_from:
+                since = dt.datetime.strptime(date_from, "%Y-%m-%d").timestamp()
+            if date_to:
+                until = (dt.datetime.strptime(date_to, "%Y-%m-%d") + dt.timedelta(days=1)).timestamp()
+        except ValueError:
+            error = "date invalide (format attendu : AAAA-MM-JJ)"
+        q = q.strip()[:100]
+        filt = dict(level=level, delivery=delivery, since=since, until=until, text=q)
+        _, total = history.notifications_search(**filt, limit=1)
+        pages = max(1, -(-total // size))
+        page_no = min(max(1, page_no), pages)
+        notes, total = history.notifications_search(**filt, limit=size, offset=(page_no - 1) * size)
+        for n in notes:
+            try:
+                n["channels_d"] = json.loads(n["channels"] or "{}")
+            except ValueError:
+                n["channels_d"] = {}
+        f = {"level": level, "delivery": delivery, "period": period, "date_from": date_from, "date_to": date_to,
+             "q": q, "size": size}
+
+        def page_url(n: int) -> str:
+            return "/alerts?" + urlencode({**{k: v for k, v in f.items() if v not in ("", None, 50)},
+                                           "page_no": n}) + "#notifications"
+        return page(request, "alerts.html", user=user, active=history.alerts_active(), notes=notes,
+                    channels=cfg.alerts.channels, total=total, page_no=page_no, pages=pages, page_url=page_url,
+                    f=f, periods=PERIODS, sizes=PAGE_SIZES, deliveries=DELIVERY, error=error,
+                    first=(page_no - 1) * size + 1 if total else 0, last=min(total, page_no * size))
+
+    @app.get("/audit", response_class=HTMLResponse)
+    def audit(request: Request, actor: str = "", action: str = "", outcome: str = "", period: str = "",
+              date_from: str = "", date_to: str = "", q: str = "", page_no: int = 1, size: int = 50):
+        user, redirect = login_required(request)
+        if redirect:
+            return redirect
+        from urllib.parse import urlencode
+        size = size if size in PAGE_SIZES else 50
+        since = until = None
+        error = None
+        if period in PERIODS:
+            since = time.time() - PERIODS[period][1]
+        try:
+            if date_from:
+                since = dt.datetime.strptime(date_from, "%Y-%m-%d").timestamp()
+            if date_to:
+                until = (dt.datetime.strptime(date_to, "%Y-%m-%d") + dt.timedelta(days=1)).timestamp()
+        except ValueError:
+            error = "date invalide (format attendu : AAAA-MM-JJ)"
+        q = q.strip()[:100]
+        filt = dict(actor=actor[:80], action=action[:80], outcome=outcome[:40], since=since, until=until, text=q)
+        _, total = history.audit_search(**filt, limit=1)
+        pages = max(1, -(-total // size))
+        page_no = min(max(1, page_no), pages)
+        rows, total = history.audit_search(**filt, limit=size, offset=(page_no - 1) * size)
+        for r in rows:
+            try:
+                r["details_d"] = json.loads(r["details"] or "{}")
+            except ValueError:
+                r["details_d"] = {}
+        f = {"actor": actor, "action": action, "outcome": outcome, "period": period, "date_from": date_from,
+             "date_to": date_to, "q": q, "size": size}
+
+        def page_url(n: int) -> str:
+            return "/audit?" + urlencode({**{k: v for k, v in f.items() if v not in ("", None, 50)}, "page_no": n})
+        return page(request, "audit.html", user=user, rows=rows, total=total, page_no=page_no, pages=pages,
+                    page_url=page_url, f=f, facets=history.audit_facets(), periods=PERIODS, sizes=PAGE_SIZES,
+                    error=error, first=(page_no - 1) * size + 1 if total else 0, last=min(total, page_no * size))
+
+    # ------------------------------------------------------------ API
+    @app.get("/healthz")
+    def healthz():
+        st = load_status()
+        return {"web": "ok", "status_fresh": not st["stale"]}
+
+    @app.get("/api/v1/status")
+    def api_status(request: Request):
+        if current_user(request) is None:
+            return JSONResponse({"error": "authentification requise"}, status_code=401)
+        return load_status()
+
+    @app.post("/api/v1/report/{name}")
+    async def api_report(name: str, request: Request):
+        ext = cfg.externals.get(name)
+        token = request.headers.get("authorization", "")
+        token = token[7:] if token.lower().startswith("bearer ") else ""
+        ip = client_ip(request)
+        if ext is None or not ext.enabled or not external.check_token(ext, token):
+            history.audit("external-report", name[:40], "refused", {"ip": ip})
+            return JSONResponse({"error": "refusé"}, status_code=403)
+        try:
+            body = await request.json()
+            stored = external.store(history, name, body, ip)
+        except (ValueError, external.ReportError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return {"stored": True, "status": stored["status"]}
+
+    # ------------------------------------------------------------ phase 3 : assistant
+    def require(request: Request, needed: str, form_csrf: str | None = None):
+        """(utilisateur, rôle, réponse d'erreur éventuelle)."""
+        user, redirect = login_required(request)
+        if redirect:
+            return None, None, redirect
+        role = role_of(user)
+        if not jobs.can(role, needed):
+            return user, role, page(request, "error.html", user=user, status_code=403,
+                                    message=f"Cette page exige le rôle « {needed} » (vous : {role}).")
+        if form_csrf is not None and not auth.check_csrf(secret, request.cookies.get(auth.COOKIE), form_csrf):
+            return user, role, page(request, "error.html", user=user,
+                                    message="Jeton de formulaire invalide : recharger la page.")
+        return user, role, None
+
+    _window_cache: dict = {}
+
+    def pitr_window() -> tuple[float | None, str | None]:
+        """Fenêtre de restauration (plus ancienne sauvegarde -> maintenant), cache 60 s."""
+        if time.time() - _window_cache.get("ts", 0) < 60:
+            return _window_cache["val"]
+        val: tuple[float | None, str | None] = (None, None)
+        try:
+            from odooguard.pg import PgBackRest
+            info = PgBackRest(cfg).info()
+            val = (info.backups[0].stop if info.backups else None, None)
+        except Exception as exc:  # noqa: BLE001
+            val = (None, str(exc).splitlines()[0][:300])
+        _window_cache.update(ts=time.time(), val=val)
+        return val
+
+    def targets() -> list[dict]:
+        """Destinations de restauration : la VM de test par défaut d'abord (présélectionnée)."""
+        c = fresh_cfg()
+        from odooguard.settings import test_vms
+        out = [{"name": n, "label": f"{c.targets[n].label or n} ({c.targets[n].host})"
+                + (" — VM de test par défaut" if n == c.restore_test.target else " — VM de test"),
+                "prod": False} for n in test_vms(c)]
+        out += [{"name": n, "label": f"{t.label or n} ({t.host})", "prod": True}
+                for n, t in c.targets.items() if t.is_production]
+        out.append({"name": "odoo", "label": f"server01 - PRODUCTION ({c.source.host})", "prod": True})
+        return out
+
+    def form_params(form: dict) -> dict:
+        when = None
+        if form.get("moment") == "instant":
+            raw = (form.get("when") or "").strip()
+            if not raw:
+                raise OdooGuardError("indiquer la date et l'heure à restaurer", "usage")
+            when = dt.datetime.fromisoformat(raw).astimezone().isoformat()
+        mode = form.get("mode") if form.get("mode") in ("copy", "replace", "promote") else "copy"
+        same_name = mode in ("replace", "promote")
+        as_name = (form.get("db") or "") if same_name else (form.get("as_name") or "").strip()
+        if not as_name:
+            stamp = dt.datetime.fromisoformat(when).strftime("%Y%m%d_%H%M") if when else \
+                time.strftime("%Y%m%d_%H%M")
+            as_name = f"{form.get('db')}_copie_{stamp}"
+        return {"db": form.get("db", ""), "as_name": as_name, "target": form.get("target", ""),
+                "when": when, "mode": mode, "replace": mode == "replace",
+                "overwrite": form.get("overwrite") == "on", "neutralize": "auto",
+                "with_filestore": form.get("with_filestore") == "on",
+                "confirm": (form.get("confirm") or "").strip() or None}
+
+    @app.get("/restore", response_class=HTMLResponse)
+    def restore_form(request: Request):
+        user, role, err = require(request, "operateur")
+        if err:
+            return err
+        start, werr = pitr_window()
+        return page(request, "restore.html", user=user, databases=cfg.databases, targets=targets(),
+                    window_start=start, window_error=werr, form={}, error=None,
+                    recent=history.jobs_recent(10))
+
+    @app.post("/restore/preview", response_class=HTMLResponse)
+    async def restore_preview(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "operateur", form.get("csrf", ""))
+        if err:
+            return err
+        start, werr = pitr_window()
+        try:
+            params = form_params(form)
+            params["confirm"] = params["db"] if params["mode"] != "copy" else params["as_name"]  # validé à l'étape suivante
+            v = jobs.validate_restore_params(cfg, role, params)
+            if v["when"] and start and v["when"].timestamp() < start:
+                raise OdooGuardError(f"instant antérieur à la plus ancienne sauvegarde ({fmt_time(start)})", "usage")
+            from odooguard.remote import Agent
+            exists = Agent(cfg.target(v["target"])).call_json("db-exists", v["as_name"]).get("exists", False)
+            if exists and not v["overwrite"]:
+                raise OdooGuardError(f"la base « {v['as_name']} » existe déjà sur la cible : choisir un autre nom, "
+                                     "ou cocher « Écraser la base de destination si elle existe déjà »", "usage")
+        except (OdooGuardError, ValueError) as exc:
+            return page(request, "restore.html", user=user, databases=cfg.databases, targets=targets(),
+                        window_start=start, window_error=werr, form=form, error=str(exc),
+                        recent=history.jobs_recent(10))
+        target = cfg.target(v["target"])
+        neutral = v["neutralize"] if v["neutralize"] is not None else not (target.is_production and v["as_name"] == v["db"])
+        return page(request, "restore_preview.html", user=user, v=v, target=target, exists=exists,
+                    neutral=neutral, params=json.dumps({**params, "confirm": None}))
+
+    @app.post("/restore/submit")
+    async def restore_submit(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "operateur", form.get("csrf", ""))
+        if err:
+            return err
+        try:
+            params = json.loads(form.get("params", "{}"))
+            params["confirm"] = (form.get("confirm") or "").strip() or None
+            jobs.validate_restore_params(cfg, role, params)
+        except (OdooGuardError, ValueError) as exc:
+            return page(request, "error.html", user=user, message=str(exc))
+        job_id = history.job_create(user, role, "restore-db", params)
+        history.audit("web-restore-request", f"{params['target']}:{params['as_name']}", "queued",
+                      {"job": job_id, "user": user, "db": params["db"], "when": params["when"],
+                       "mode": params.get("mode", "copy"), "overwrite": params.get("overwrite", False),
+                       "ip": client_ip(request)})
+        return RedirectResponse(f"/jobs/{job_id}", status_code=303)
+
+    @app.post("/restore-tests/run")
+    async def restore_test_run(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "operateur", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard.settings import test_vms
+        c = fresh_cfg()
+        vm = (form.get("target") or c.restore_test.target)[:31]
+        if vm not in test_vms(c):
+            return page(request, "error.html", user=user, message=f"VM de test inconnue : {vm!r}")
+        job_id = history.job_create(user, role, "restore-test", {"target": vm})
+        history.audit("web-restore-test-request", vm, "queued", {"job": job_id, "ip": client_ip(request)})
+        return go(request, f"/jobs/{job_id}")
+
+    def job_view(job_id: int) -> dict | None:
+        job = history.job_get(job_id)
+        if not job:
+            return None
+        job["params_d"] = json.loads(job["params"] or "{}")
+        job["result_d"] = json.loads(job["result"]) if job.get("result") else None
+        tail = ""
+        if job.get("log_path") and os.path.exists(job["log_path"]):
+            with open(job["log_path"], encoding="utf-8", errors="replace") as fh:
+                tail = "".join(fh.readlines()[-80:])
+        job["log_tail"] = tail
+        return job
+
+    @app.get("/jobs/{job_id}", response_class=HTMLResponse)
+    def job_page(request: Request, job_id: int):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        job = job_view(job_id)
+        if not job:
+            return page(request, "error.html", user=user, message="Travail introuvable.")
+        return page(request, "job.html", user=user, job=job)
+
+    @app.get("/jobs/{job_id}/partial", response_class=HTMLResponse)
+    def job_partial(request: Request, job_id: int):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        return page(request, "_job.html", user=user, job=job_view(job_id))
+
+    def reports(limit: int = 30) -> list[dict]:
+        out = []
+        for path in sorted(glob.glob(os.path.join(cfg.state_dir, "reports", "restore-test-*.json")),
+                           reverse=True)[:limit]:
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    r = json.load(fh)
+                r["id"] = os.path.basename(path)[len("restore-test-"):-len(".json")]
+                out.append(r)
+            except (OSError, ValueError):
+                continue
+        return out
+
+    @app.get("/restore-tests", response_class=HTMLResponse)
+    def restore_tests(request: Request, level: str = "", db: str = "", period: str = "", date_from: str = "",
+                      date_to: str = "", page_no: int = 1, size: int = 25):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        from urllib.parse import urlencode
+        size = size if size in PAGE_SIZES else 25
+        level = level if level in ("ok", "warning", "critical") else ""
+        since = until = None
+        error = None
+        if period in PERIODS:
+            since = time.time() - PERIODS[period][1]
+        try:
+            if date_from:
+                since = dt.datetime.strptime(date_from, "%Y-%m-%d").timestamp()
+            if date_to:
+                until = (dt.datetime.strptime(date_to, "%Y-%m-%d") + dt.timedelta(days=1)).timestamp()
+        except ValueError:
+            error = "date invalide (format attendu : AAAA-MM-JJ)"
+        everything = reports(limit=100000)
+        dbs = sorted({d.get("db") for r in everything for d in r.get("databases", []) if d.get("db")})
+        counts = {k: sum(1 for r in everything if r.get("level") == k) for k in ("ok", "warning", "critical")}
+        rows = [r for r in everything
+                if (not level or r.get("level") == level)
+                and (not db or any(d.get("db") == db for d in r.get("databases", [])))
+                and (since is None or (r.get("started_at") or 0) >= since)
+                and (until is None or (r.get("started_at") or 0) < until)]
+        total = len(rows)
+        page_rows, page_no, pages = paginate(rows, page_no, size)
+        f = {"level": level, "db": db, "period": period, "date_from": date_from, "date_to": date_to, "size": size}
+
+        def page_url(n: int) -> str:
+            return "/restore-tests?" + urlencode({**{k: v for k, v in f.items() if v not in ("", None, 25)},
+                                                  "page_no": n})
+        cnow = fresh_cfg()
+        return page(request, "restore_tests.html", user=user, reports=page_rows, settings=cnow.restore_test,
+                    vms=vm_list(cnow),
+                    total=total, page_no=page_no, pages=pages, page_url=page_url, f=f, dbs=dbs, counts=counts,
+                    periods=PERIODS, sizes=PAGE_SIZES, error=error,
+                    first=(page_no - 1) * size + 1 if total else 0, last=min(total, page_no * size))
+
+    @app.get("/restore-tests/{rid}", response_class=HTMLResponse)
+    def restore_test_detail(request: Request, rid: str):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        rep = next((r for r in reports(500) if r["id"] == rid), None)
+        if rep is None:
+            return page(request, "error.html", user=user, message="Rapport introuvable.")
+        from odooguard.restoretest import format_report
+        return page(request, "restore_test_detail.html", user=user, r=rep, text=format_report(rep))
+
+    # ------------------------------------------------------------ NAS (gestion graphique)
+    def fresh_cfg() -> Config:
+        """Configuration relue à chaque affichage : odooguard-jobs la modifie."""
+        from odooguard import config as config_mod
+        try:
+            return config_mod.load(cfg.path)
+        except Exception:  # noqa: BLE001
+            return cfg
+    def nas_rows() -> list[dict]:
+        st = {c["name"]: c for c in load_status().get("components", [])}
+        rows = []
+        for d in fresh_cfg().destinations.values():
+            copies = []
+            for r in history.recent(30, component=f"copy:{d.name}"):
+                if r["status"] != "success":
+                    continue
+                tr = (json.loads(r.get("details") or "{}") or {}).get("transfer")
+                if tr:
+                    copies.append({"at": r["started_at"], "duration": (r["ended_at"] or 0) - r["started_at"], **tr})
+                if len(copies) >= 10:
+                    break
+            rows.append({"d": d, "access": st.get(f"nas:{d.name}"), "copy_state": st.get(f"copy:{d.name}"),
+                         "managed": bool(d.share), "bench": history.kv_get(f"nas_bench:{d.name}"),
+                         "copies": copies})
+        return rows
+
+    @app.get("/nas", response_class=HTMLResponse)
+    def nas_list(request: Request):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        return page(request, "nas.html", user=user, rows=nas_rows(), recent=history.jobs_recent(5))
+
+    def nas_form_page(request, user, form, error=None, is_new=True):
+        return page(request, "nas_form.html", user=user, form=form, error=error, is_new=is_new,
+                    versions=("3.1.1", "3.0", "2.1", "2.0"))
+
+    @app.get("/nas/new", response_class=HTMLResponse)
+    def nas_new(request: Request):
+        user, role, err = require(request, "admin")
+        if err:
+            return err
+        used = set(fresh_cfg().destinations)
+        name = next(f"nas{i}" for i in range(1, 100) if f"nas{i}" not in used)
+        return nas_form_page(request, user, {"name": name, "subdir": "odooguard", "smb_version": "3.0",
+                                             "min_free_gb": "500", "enabled": True})
+
+    @app.get("/nas/{name}/edit", response_class=HTMLResponse)
+    def nas_edit(request: Request, name: str):
+        user, role, err = require(request, "admin")
+        if err:
+            return err
+        d = fresh_cfg().destinations.get(name)
+        if d is None:
+            return page(request, "error.html", user=user, message="NAS inconnu.")
+        # NAS de la configuration d'origine, jamais encore monté par OdooGuard :
+        # on propose le partage documenté (docs/installation-phase1.md).
+        known = {"/mnt/nas-odoo": "//192.168.8.30/odoo", "/mnt/nas-backups": "//192.168.3.19/Backups"}
+        share = d.share or known.get(d.mountpoint, "")
+        return nas_form_page(request, user, {"name": d.name, "share": share, "username": d.username,
+                                             "domain": d.domain, "smb_version": d.smb_version,
+                                             "subdir": d.subdir, "min_free_gb": f"{d.min_free_gb:g}",
+                                             "enabled": d.enabled, "managed": bool(d.share)},
+                             is_new=not d.share)
+
+    @app.post("/nas/save")
+    async def nas_save(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import nas
+        password = form.get("password") or ""
+        is_new = not (form.get("name") in fresh_cfg().destinations and fresh_cfg().destinations[form["name"]].share)
+        params = {k: form.get(k, "") for k in ("name", "share", "username", "domain", "smb_version",
+                                               "subdir", "min_free_gb")}
+        params["enabled"] = form.get("enabled") == "on"
+        params["has_password"] = bool(password)
+        try:
+            v = nas.validate(params, require_password=is_new)
+        except OdooGuardError as exc:
+            shown = {**params, "enabled": params["enabled"]}
+            return nas_form_page(request, user, shown, error=str(exc), is_new=is_new)
+        job_params = {**v, "has_password": bool(password)}
+        if password:
+            job_params["secret_token"] = nas.stash_password(cfg, password)
+        job_id = history.job_create(user, role, "nas-apply", job_params)
+        history.audit("web-nas-request", f"nas:{v['name']}", "queued",
+                      {"job": job_id, "share": v["share"], "user": v["username"],
+                       "password_changed": bool(password), "ip": client_ip(request)})
+        return RedirectResponse(f"/jobs/{job_id}", status_code=303)
+
+    @app.post("/nas/{name}/test")
+    async def nas_test(request: Request, name: str):
+        form = dict(await request.form())
+        user, role, err = require(request, "operateur", form.get("csrf", ""))
+        if err:
+            return err
+        if name not in fresh_cfg().destinations:
+            return page(request, "error.html", user=user, message="NAS inconnu.")
+        running = [j for j in history.jobs_recent(20) if j["kind"] == "nas-test"
+                   and j["status"] in ("queued", "running") and json.loads(j["params"]).get("name") == name]
+        job_id = running[0]["id"] if running else history.job_create(user, role, "nas-test", {"name": name})
+        if request.headers.get("HX-Request"):
+            # Bouton du tableau de bord : on reste sur la page, le résultat s'affiche à la fin du test
+            return HTMLResponse(f'<span class="small muted">test en cours (travail n°{job_id}, ≈ 30 s)…</span>')
+        return RedirectResponse(f"/jobs/{job_id}", status_code=303)
+
+    @app.post("/nas/{name}/enable")
+    async def nas_enable(request: Request, name: str):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        if name not in fresh_cfg().destinations:
+            return page(request, "error.html", user=user, message="NAS inconnu.")
+        return queue(request, user, role, "nas-enable", {"name": name, "enabled": form.get("enabled") == "1"},
+                     target=f"nas:{name}")
+
+    @app.post("/nas/{name}/remove")
+    async def nas_remove(request: Request, name: str):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        if name not in fresh_cfg().destinations:
+            return page(request, "error.html", user=user, message="NAS inconnu.")
+        if (form.get("confirm") or "").strip() != name:
+            return page(request, "error.html", user=user,
+                        message=f"Retrait annulé : il fallait retaper exactement « {name} ».")
+        job_id = history.job_create(user, role, "nas-remove", {"name": name, "confirm": name})
+        history.audit("web-nas-remove-request", f"nas:{name}", "queued",
+                      {"job": job_id, "ip": client_ip(request)})
+        return RedirectResponse(f"/jobs/{job_id}", status_code=303)
+
+    # ------------------------------------------------------------ Réglages (admin)
+    def go(request, url: str):
+        """Redirection, aussi pour une requête htmx (formulaire avec confirmation)."""
+        if request.headers.get("HX-Request"):
+            return Response(status_code=200, headers={"HX-Redirect": url})
+        return RedirectResponse(url, status_code=303)
+
+    def queue(request, user, role, kind, params, target=""):
+        job_id = history.job_create(user, role, kind, params)
+        safe = {k: v for k, v in params.items() if not k.endswith("_token") and k != "confirm"}
+        history.audit(f"web-{kind}-request", target or kind, "queued",
+                      {"job": job_id, "ip": client_ip(request), **safe})
+        return go(request, f"/jobs/{job_id}")
+
+    @app.post("/tasks/stop")
+    async def task_stop(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "operateur", form.get("csrf", ""))
+        if err:
+            return err
+        try:
+            pid = int(form.get("pid") or 0)
+        except ValueError:
+            pid = 0
+        return queue(request, user, role, "task-stop", {"pid": pid, "label": (form.get("label") or "")[:120]},
+                     target=(form.get("label") or "tâche")[:120])
+
+    @app.post("/jobs/{job_id}/cancel")
+    async def job_cancel(request: Request, job_id: int):
+        form = dict(await request.form())
+        user, role, err = require(request, "operateur", form.get("csrf", ""))
+        if err:
+            return err
+        job = history.job_get(job_id)
+        if not job:
+            return page(request, "error.html", user=user, status_code=404, message="travail introuvable")
+        if job["user"] != user and role != "admin":
+            return page(request, "error.html", user=user, status_code=403,
+                        message="Seul l'auteur du travail ou un admin peut l'arrêter.")
+        state = history.job_request_cancel(job_id, user)
+        history.audit("web-job-cancel", f"travail {job_id} ({job['kind']})", state, {"ip": client_ip(request)})
+        return go(request, f"/jobs/{job_id}")
+
+    @app.get("/reglages", response_class=HTMLResponse)
+    def reglages(request: Request):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        return page(request, "reglages.html", user=user)
+
+    # ---- planification
+    @app.get("/planification", response_class=HTMLResponse)
+    def planification(request: Request):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        from odooguard import schedule
+        return page(request, "planification.html", user=user, timers=schedule.all_timers(),
+                    tz=schedule.current_timezone(), zones=schedule.timezones())
+
+    @app.post("/planification/timezone")
+    async def planification_timezone(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import schedule
+        try:
+            tz = schedule.validate_timezone(form.get("timezone", ""))
+        except OdooGuardError as exc:
+            return page(request, "error.html", user=user, message=str(exc))
+        return queue(request, user, role, "schedule", {"action": "timezone", "timezone": tz},
+                     target="timezone")
+
+    @app.get("/planification/{timer}", response_class=HTMLResponse)
+    def planification_form(request: Request, timer: str):
+        user, role, err = require(request, "admin")
+        if err:
+            return err
+        from odooguard import schedule
+        if timer not in schedule.TIMERS:
+            return page(request, "error.html", user=user, message="Minuteur inconnu.")
+        t = schedule.current(timer)
+        return page(request, "planification_form.html", user=user, t=t, days=schedule.DAYS,
+                    tz=schedule.current_timezone(),
+                    intervals=list(schedule.INTERVALS), form={"mode": "advanced",
+                                                             "advanced": "\n".join(t["specs"])},
+                    error=None)
+
+    @app.post("/planification/save")
+    async def planification_save(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import schedule
+        timer = form.get("timer", "")
+        if timer not in schedule.TIMERS:
+            return page(request, "error.html", user=user, message="Minuteur inconnu.")
+        try:
+            specs = schedule.validate_specs(schedule.build_specs(form))
+        except OdooGuardError as exc:
+            return page(request, "planification_form.html", user=user, t=schedule.current(timer),
+                        days=schedule.DAYS, intervals=list(schedule.INTERVALS), form=form, error=str(exc),
+                        tz=schedule.current_timezone())
+        return queue(request, user, role, "schedule",
+                     {"timer": timer, "action": "set", "specs": specs, "enable": form.get("enable") == "on"},
+                     target=timer)
+
+    @app.post("/planification/{timer}/{action}")
+    async def planification_action(request: Request, timer: str, action: str):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import schedule
+        if timer not in schedule.TIMERS or action not in ("enable", "disable", "reset"):
+            return page(request, "error.html", user=user, message="Action inconnue.")
+        return queue(request, user, role, "schedule", {"timer": timer, "action": action}, target=timer)
+
+    # ---- notifications
+    def secret_set(path: str) -> bool:
+        try:
+            return os.path.getsize(path) > 0
+        except OSError:
+            return False
+
+    @app.get("/notifications", response_class=HTMLResponse)
+    def notifications(request: Request):
+        user, role, err = require(request, "admin")
+        if err:
+            return err
+        c = fresh_cfg()
+        a = c.alerts
+        from odooguard.config import notify_categories
+        return page(request, "notifications.html", user=user, a=a, error=None, form=None,
+                    categories=notify_categories(c),
+                    smtp_pw_set=secret_set(a.smtp_password_file),
+                    tg_token_set=secret_set(a.telegram_token_file))
+
+    @app.post("/notifications/save")
+    async def notifications_save(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        params = {k: form.get(k, "") for k in ("min_level", "repeat_hours", "smtp_host", "smtp_port",
+                                               "smtp_security", "smtp_user", "mail_from", "mail_to",
+                                               "telegram_chat_ids", "https_proxy")}
+        for flag in ("use_email", "use_telegram", "send_resolved"):
+            params[flag] = form.get(flag) == "on"
+        from odooguard.config import notify_categories
+        cats = notify_categories(fresh_cfg())
+        params["routes_present"] = form.get("routes_present") == "1"
+        for cat in cats:
+            for ch in ("email", "telegram"):
+                params[f"route_{cat}_{ch}"] = form.get(f"route_{cat}_{ch}") == "on"
+        a = fresh_cfg().alerts
+        try:
+            settings.validate_notifications({**params, "route_categories": list(cats)})
+            if form.get("smtp_password"):
+                params["smtp_password_token"] = settings.stash_secret(cfg, form["smtp_password"])
+            if form.get("telegram_token"):
+                params["telegram_token_token"] = settings.stash_secret(cfg, form["telegram_token"].strip())
+        except OdooGuardError as exc:
+            return page(request, "notifications.html", user=user, a=a, error=str(exc), form=form,
+                        categories=cats,
+                        smtp_pw_set=secret_set(a.smtp_password_file),
+                        tg_token_set=secret_set(a.telegram_token_file))
+        return queue(request, user, role, "notify-save", params, target="notifications")
+
+    @app.post("/notifications/test")
+    async def notifications_test(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        channel = form.get("channel", "")
+        if channel not in ("", "email", "telegram"):
+            return page(request, "error.html", user=user, message="Canal inconnu.")
+        return queue(request, user, role, "notify-test", {"channel": channel},
+                     target=f"notifications:{channel or 'tous'}")
+
+    @app.post("/notifications/telegram")
+    async def notifications_telegram(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        params = {}
+        if form.get("telegram_token"):
+            params["token_token"] = settings.stash_secret(cfg, form["telegram_token"].strip())
+        return queue(request, user, role, "telegram-discover", params, target="telegram")
+
+    # ---- bases Odoo suivies
+    def known_databases(c: Config) -> tuple[list[str], str | None]:
+        from odooguard.pg import PgBackRest
+        try:
+            return PgBackRest(c).database_list(), None
+        except Exception as exc:  # noqa: BLE001
+            return [], str(exc)[:300]
+
+    @app.get("/bases", response_class=HTMLResponse)
+    def bases(request: Request):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        c = fresh_cfg()
+        found, found_err = known_databases(c)
+        return page(request, "bases.html", user=user, current=c.databases, found=found,
+                    found_err=found_err, error=None)
+
+    @app.post("/bases/save")
+    async def bases_save(request: Request):
+        form = await request.form()
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        names = list(form.getlist("db")) + settings._split(form.get("other", ""))
+        try:
+            dbs = settings.validate_databases(names)
+        except OdooGuardError as exc:
+            c = fresh_cfg()
+            found, found_err = known_databases(c)
+            return page(request, "bases.html", user=user, current=c.databases, found=found,
+                        found_err=found_err, error=str(exc))
+        return queue(request, user, role, "databases-save", {"databases": dbs}, target="bases")
+
+    # ---- rétention
+    def retention_ctx(c: Config) -> dict:
+        from odooguard import schedule
+        from odooguard.pg import PgBackRest
+        eff = PgBackRest(c).retention_effective()
+        try:
+            full_plan = " ; ".join(schedule.current("odooguard-backup-db-full.timer")["specs"])
+        except Exception:  # noqa: BLE001
+            full_plan = ""
+        return {"full": eff["full"] or 4, "diff": eff["diff"] or 7, "keep": c.restic_keep, "full_plan": full_plan}
+
+    @app.get("/retention", response_class=HTMLResponse)
+    def retention(request: Request):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        return page(request, "retention.html", user=user, r=retention_ctx(fresh_cfg()), form=None, error=None)
+
+    @app.post("/retention/save")
+    async def retention_save(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        params = {k: form.get(k, "") for k in ("retention_full", "retention_diff", "keep_hourly", "keep_daily",
+                                               "keep_weekly", "keep_monthly")}
+        try:
+            settings.validate_retention(params)
+        except OdooGuardError as exc:
+            return page(request, "retention.html", user=user, r=retention_ctx(fresh_cfg()), form=form,
+                        error=str(exc))
+        return queue(request, user, role, "retention-save", params, target="retention")
+
+    # ---- VM de test
+    TESTVM_FIELDS = ("label", "host", "odoo_url", "pg_version", "pg_cluster", "odoo_service", "odoo_conf",
+                     "filestore_path")
+
+    def testvm_values(c: Config, name: str | None = None) -> dict:
+        t = c.targets.get(name or c.restore_test.target) if name != "new" else None
+        if t is None:
+            return {"label": "VM de test", "host": "", "odoo_url": "", "pg_version": c.source.pg_version,
+                    "pg_cluster": "main", "odoo_service": "odoo", "odoo_conf": "/etc/odoo/odoo.conf",
+                    "filestore_path": c.source.filestore_path, "name": "", "new": True}
+        return {"label": t.label or t.name, "name": t.name, "new": False,
+                **{k: getattr(t, k) for k in TESTVM_FIELDS[1:]}}
+
+    def vm_list(c: Config) -> list[dict]:
+        from odooguard.settings import test_vms
+        return [{"name": n, "label": c.targets[n].label or n, "host": c.targets[n].host,
+                 "default": n == c.restore_test.target} for n in test_vms(c)]
+
+    def vm_page(request, user, c: Config, vm: str | None, error=None, v=None):
+        from odooguard.testvm import kv_copies
+        names = [x["name"] for x in vm_list(c)]
+        if vm != "new" and vm not in names:
+            vm = c.restore_test.target if c.restore_test.target in names else (names[0] if names else "new")
+        return page(request, "vm_test.html", user=user, v=v or testvm_values(c, vm), vm=vm, vms=vm_list(c),
+                    default_vm=c.restore_test.target, prod_host=c.source.host, error=error,
+                    copies=history.kv_get(kv_copies(vm)) or {} if vm != "new" else {})
+
+    def vm_of(form) -> str:
+        return str(form.get("vm") or "")[:31]
+
+    @app.get("/vm-test", response_class=HTMLResponse)
+    def vm_test(request: Request, vm: str = ""):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        return vm_page(request, user, fresh_cfg(), vm[:31] or None)
+
+    @app.post("/vm-test/copies")
+    async def vm_test_copies(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "operateur", form.get("csrf", ""))
+        if err:
+            return err
+        return queue(request, user, role, "testvm-copies", {"vm": vm_of(form)}, target=f"vm-test:{vm_of(form)}")
+
+    @app.post("/vm-test/drop")
+    async def vm_test_drop(request: Request):
+        raw = await request.form()
+        user, role, err = require(request, "operateur", raw.get("csrf", ""))
+        if err:
+            return err
+        names = [str(n)[:63] for n in raw.getlist("names")][:200]
+        vm = vm_of(raw)
+        if not names:
+            return vm_page(request, user, fresh_cfg(), vm, error="cocher au moins une base à supprimer")
+        return queue(request, user, role, "testvm-drop", {"names": names, "vm": vm}, target=f"vm-test:{vm}")
+
+    @app.post("/vm-test/save")
+    async def vm_test_save(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        c = fresh_cfg()
+        params = {k: form.get(k, "") for k in TESTVM_FIELDS}
+        params["new"] = form.get("new") == "1"
+        params["name"] = (form.get("name") or "").strip()[:31] if params["new"] else vm_of(form)
+        try:
+            settings.validate_testvm(c, params)
+        except OdooGuardError as exc:
+            return vm_page(request, user, c, "new" if params["new"] else params["name"], error=str(exc),
+                           v={**params, "new": params["new"]})
+        return queue(request, user, role, "testvm-save", params, target=f"vm-test:{params['name']}")
+
+    @app.post("/vm-test/{action}")
+    async def vm_test_action(request: Request, action: str):
+        form = dict(await request.form())
+        if action not in ("test", "default", "delete", "prepare"):
+            return page(request, "error.html", user=None, status_code=404, message="action inconnue")
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        vm = vm_of(form)
+        c = fresh_cfg()
+        if vm not in [x["name"] for x in vm_list(c)]:
+            return vm_page(request, user, c, None, error=f"VM de test inconnue : {vm!r}")
+        if action in ("test", "default", "delete"):
+            return queue(request, user, role, f"testvm-{action}", {"vm": vm}, target=f"vm-test:{vm}")
+        from odooguard import settings
+        ssh_user = (form.get("ssh_user") or "").strip()
+        params = {"ssh_user": ssh_user, "fallback": form.get("fallback") == "1", "vm": vm}
+        try:
+            if ssh_user:
+                if not form.get("ssh_password"):
+                    raise OdooGuardError("mot de passe du compte SSH manquant", "usage")
+                params["password_token"] = settings.stash_secret(c, form["ssh_password"])
+                if form.get("root_password"):
+                    params["root_password_token"] = settings.stash_secret(c, form["root_password"])
+        except OdooGuardError as exc:
+            return vm_page(request, user, c, vm, error=str(exc))
+        return queue(request, user, role, "testvm-prepare", params, target=f"vm-test:{vm}")
+
+    # ---- reprise d'une installation (disque externe, NAS) et sauvegarde d'OdooGuard
+    def reprise_context(c: Config) -> dict:
+        from odooguard import recovery
+        scan = history.kv_get(recovery.KV_SCAN) or {}
+        analyse = history.kv_get(recovery.KV_ANALYSE) or {}
+        lines = recovery.read_log()
+        selfruns, _ = history.search(component="self-backup", limit=8)
+        return {"scan": scan, "analyse": analyse, "rlog": lines, "rstate": recovery.log_state(lines),
+                "selfruns": selfruns}
+
+    @app.get("/reprise", response_class=HTMLResponse)
+    def reprise(request: Request):
+        user, role, err = require(request, "admin")
+        if err:
+            return err
+        return page(request, "reprise.html", user=user, error=None, **reprise_context(fresh_cfg()))
+
+    @app.get("/partials/reprise-log", response_class=HTMLResponse)
+    def reprise_log(request: Request):
+        user, role, err = require(request, "admin")
+        if err:
+            return err
+        return page(request, "_reprise_log.html", user=user, **reprise_context(fresh_cfg()))
+
+    @app.post("/reprise/{action}")
+    async def reprise_action(request: Request, action: str):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        c = fresh_cfg()
+        try:
+            if action == "scan":
+                return queue(request, user, role, "recovery-scan", {}, target="reprise")
+            if action in ("mount", "umount"):
+                return queue(request, user, role, f"recovery-{action}", {"name": form.get("name", "")[:16]},
+                             target="reprise")
+            location = (form.get("location") or "")[:300]
+            if action == "analyse":
+                params = {"location": location}
+                if form.get("restic_pass"):
+                    params["restic_pass_token"] = settings.stash_secret(c, form["restic_pass"])
+                return queue(request, user, role, "recovery-analyse", params, target="reprise")
+            if action == "start":
+                if (form.get("confirm") or "").strip() != "REPRENDRE":
+                    raise OdooGuardError("taper REPRENDRE pour confirmer la reprise", "usage")
+                mode = form.get("mode", "")
+                if mode not in ("full", "repos"):
+                    raise OdooGuardError("choisir le type de reprise", "usage")
+                params = {"location": location, "mode": mode}
+                if form.get("restic_pass"):
+                    params["restic_pass_token"] = settings.stash_secret(c, form["restic_pass"])
+                if mode == "repos" and form.get("cipher_pass"):
+                    params["cipher_pass_token"] = settings.stash_secret(c, form["cipher_pass"])
+                return queue(request, user, role, "recovery-start", params, target="reprise")
+        except OdooGuardError as exc:
+            return page(request, "reprise.html", user=user, error=str(exc), **reprise_context(c))
+        return page(request, "reprise.html", user=user, error="action inconnue", **reprise_context(c))
+
+    # ---- surveillance (seuils, services, sécurité)
+    MON_FIELDS = ("disk_warn_pct", "disk_crit_pct", "services_local", "failed_logins_warn",
+                  "failed_logins_window", "keep_days")
+
+    @app.get("/surveillance", response_class=HTMLResponse)
+    def surveillance(request: Request):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        c = fresh_cfg()
+        return page(request, "surveillance.html", user=user, m=c.monitoring, form=None, error=None,
+                    thresholds=threshold_rows(c), tform=None, externals=c.externals)
+
+    @app.post("/surveillance/save")
+    async def surveillance_save(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        params = {k: form.get(k, "") for k in MON_FIELDS}
+        params["security"] = form.get("security") == "on"
+        params["notify_accounts"] = form.get("notify_accounts") == "on"
+        try:
+            v = settings.validate_monitoring(params)
+        except OdooGuardError as exc:
+            c = fresh_cfg()
+            return page(request, "surveillance.html", user=user, m=c.monitoring, form=form,
+                        error=str(exc), thresholds=threshold_rows(c), tform=None, externals=c.externals)
+        v["services_local"] = ", ".join(v["services_local"])
+        return queue(request, user, role, "monitoring-save", v, target="surveillance")
+
+    def threshold_rows(c: Config) -> list[dict]:
+        from odooguard import schedule, settings
+        cur = {"wal_max_lag": c.max_age["wal"], "db_any_max_age": c.max_age["db_any"],
+               "db_full_max_age": c.max_age["db_full"], "files_max_age": c.max_age["files"],
+               "copy_max_age": c.max_age["copy"], "restore_test_max_age": c.restore_test.max_age}
+        timer = {"db_any_max_age": "odooguard-backup-db-incr.timer", "db_full_max_age": "odooguard-backup-db-full.timer",
+                 "files_max_age": "odooguard-backup-files.timer", "copy_max_age": "odooguard-copy.timer",
+                 "restore_test_max_age": "odooguard-restore-test.timer"}
+        rows = []
+        for key, (lib, unit, lo, hi) in settings.THRESHOLDS.items():
+            plan = None
+            if key in timer:
+                try:
+                    t = schedule.current(timer[key])
+                    plan = ("suspendue" if not t["enabled"] else " ; ".join(t["specs"])) if t["installed"] else None
+                except Exception:  # noqa: BLE001
+                    plan = None
+            wk = settings.WARN_KEYS.get(key)
+            wv = c.warn_age.get(wk.replace("_warn", "")) if wk else None
+            name, _, unit_name = lib.partition(" (")
+            crit = cur[key] / unit
+            rows.append({"key": key, "label": name[:1].upper() + name[1:], "unit": unit_name.rstrip(")"),
+                         "value": f"{crit:g}", "min": lo, "max": hi, "plan": plan, "warn_key": wk,
+                         "warn": "" if wv is None else f"{wv / unit:g}",
+                         "warn_default": f"{round(crit * 0.8, 2):g}"})
+        return rows
+
+    @app.post("/surveillance/externes")
+    async def surveillance_externes(request: Request):
+        form = await request.form()
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        names = [n for n in form.getlist("ext") if n in fresh_cfg().externals]
+        return queue(request, user, role, "externals-save", {"enabled": names}, target="externes")
+
+    @app.post("/surveillance/seuils")
+    async def surveillance_seuils(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        params = {k: form.get(k, "") for k in (*settings.THRESHOLDS, *settings.WARN_KEYS.values())}
+        try:
+            settings.validate_thresholds(params)
+        except OdooGuardError as exc:
+            c = fresh_cfg()
+            return page(request, "surveillance.html", user=user, m=c.monitoring, form=None, error=str(exc),
+                        thresholds=threshold_rows(c), tform=form, externals=c.externals)
+        return queue(request, user, role, "thresholds-save", params, target="seuils")
+
+    # ---- sécurité Odoo (lecture)
+    @app.get("/securite", response_class=HTMLResponse)
+    def securite(request: Request, days: int = 7, ip: str = "", q: str = "", fdb: str = "", fp: int = 1,
+                 fs: int = 25, kind: str = "", ap: int = 1, asz: int = 25):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        from urllib.parse import urlencode
+        days = days if days in (1, 7, 30, 90) else 7
+        fs = fs if fs in PAGE_SIZES else 25
+        asz = asz if asz in PAGE_SIZES else 25
+        kind = kind if kind in ACCOUNT_KINDS else ""
+        ip, q, fdb = ip.strip()[:64], q.strip()[:100], fdb.strip()[:63]
+        now = time.time()
+        since = now - days * 86400
+        c = fresh_cfg()
+        users = {}
+        for db in c.databases:
+            snap = history.kv_get(f"odoo_users:{db}") or {}
+            rows = sorted(snap.values(), key=lambda u: u.get("created") or 0, reverse=True)
+            users[db] = {"total": len(rows),
+                         "internal": sum(1 for u in rows if u.get("active") and not u.get("share")),
+                         "portal": sum(1 for u in rows if u.get("active") and u.get("share")),
+                         "recent": rows[:15]}
+        window = c.monitoring.failed_logins_window
+        _, f_total = history.security_search(since, ("login_failed",), ip=ip, text=q, db=fdb, limit=1)
+        f_pages = max(1, -(-f_total // fs))
+        fp = min(max(1, fp), f_pages)
+        failed, f_total = history.security_search(since, ("login_failed",), ip=ip, text=q, db=fdb,
+                                                  limit=fs, offset=(fp - 1) * fs)
+        kinds = (kind,) if kind else tuple(ACCOUNT_KINDS)
+        _, a_total = history.security_search(since, kinds, limit=1)
+        a_pages = max(1, -(-a_total // asz))
+        ap = min(max(1, ap), a_pages)
+        accounts, a_total = history.security_search(since, kinds, limit=asz, offset=(ap - 1) * asz)
+        st = {"days": days, "ip": ip, "q": q, "fdb": fdb, "fp": fp, "fs": fs, "kind": kind, "ap": ap, "asz": asz}
+
+        def url_with(**changes) -> str:
+            qd = {**st, **changes}
+            qd = {k: v for k, v in qd.items() if v not in ("", None) and not (k in ("fp", "ap") and v == 1)
+                  and not (k in ("fs", "asz") and v == 25) and not (k == "days" and v == 7)}
+            return "/securite" + ("?" + urlencode(qd) if qd else "")
+        return page(request, "securite.html", user=user, days=days, m=c.monitoring, st=st, url_with=url_with,
+                    failed=failed, f_total=f_total, f_pages=f_pages, sizes=PAGE_SIZES,
+                    f_first=(fp - 1) * fs + 1 if f_total else 0, f_last=min(f_total, fp * fs),
+                    url_failed=lambda n: url_with(fp=n), url_accounts=lambda n: url_with(ap=n),
+                    accounts=accounts, a_total=a_total, a_pages=a_pages,
+                    a_first=(ap - 1) * asz + 1 if a_total else 0, a_last=min(a_total, ap * asz),
+                    n_accounts=history.security_search(since, tuple(ACCOUNT_KINDS), limit=1)[1],
+                    databases=c.databases,
+                    succeeded=history.security_events(since, ("login_ok",), 100),
+                    top=history.security_top_ips(since),
+                    n_failed=history.security_count(since, "login_failed"),
+                    n_ok=history.security_count(since, "login_ok"),
+                    n_window=history.security_count(now - window * 60, "login_failed"),
+                    users=users, source=history.kv_get("odoo_auth_source", ""),
+                    cursor=history.kv_get("odoo_auth_cursor"), account_fr=ACCOUNT_KINDS)
+
+    # ---- comptes
+    @app.get("/utilisateurs", response_class=HTMLResponse)
+    def utilisateurs(request: Request):
+        user, role, err = require(request, "admin")
+        if err:
+            return err
+        return page(request, "utilisateurs.html", user=user, accounts=auth.read_accounts(cfg.web.users_file),
+                    roles=auth.ROLES, error=None)
+
+    @app.post("/utilisateurs/save")
+    async def utilisateurs_save(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        name, new_role = (form.get("name") or "").strip(), form.get("role", "")
+        pw, pw2 = form.get("password") or "", form.get("password2") or ""
+        accounts = auth.read_accounts(cfg.web.users_file)
+        error = None
+        if not auth.valid_username(name):
+            error = "nom invalide (2 à 32 caractères : lettres, chiffres, . _ -)"
+        elif new_role not in auth.ROLES:
+            error = "rôle invalide"
+        elif name not in accounts and not pw:
+            error = "mot de passe obligatoire pour un nouveau compte"
+        elif pw and len(pw) < 12:
+            error = "mot de passe trop court (12 caractères minimum)"
+        elif pw != pw2:
+            error = "les deux saisies du mot de passe diffèrent"
+        if error:
+            return page(request, "utilisateurs.html", user=user, accounts=accounts, roles=auth.ROLES,
+                        error=error)
+        params = {"name": name, "role": new_role}
+        if pw:
+            params["hash_token"] = settings.stash_secret(cfg, auth.hash_password(pw))
+        return queue(request, user, role, "user-save", params, target=f"user:{name}")
+
+    @app.post("/utilisateurs/{name}/delete")
+    async def utilisateurs_delete(request: Request, name: str):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        if (form.get("confirm") or "").strip() != name:
+            return page(request, "error.html", user=user,
+                        message=f"Suppression annulée : il fallait retaper exactement « {name} ».")
+        return queue(request, user, role, "user-delete", {"name": name, "confirm": name},
+                     target=f"user:{name}")
+
+    return app
+
+
+def serve(cfg: Config) -> None:  # pragma: no cover - lancé par systemd
+    import uvicorn
+    ssl_args = {}
+    if os.path.exists(cfg.web.certfile) and os.path.exists(cfg.web.keyfile):
+        ssl_args = {"ssl_certfile": cfg.web.certfile, "ssl_keyfile": cfg.web.keyfile}
+    else:
+        log.warning("certificat absent : tableau de bord en HTTP (à éviter)")
+    uvicorn.run(create_app(cfg), host=cfg.web.listen, port=cfg.web.port, proxy_headers=False,
+                server_header=False, log_level="info", **ssl_args)
