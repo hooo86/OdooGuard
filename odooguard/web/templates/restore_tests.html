@@ -16,12 +16,15 @@
 </form>
 {% endif %}
 {% if ignored %}
-<p class="small">Avertissements ignorés (affichés « ignoré », sans effet sur le résultat) :
-  {% for c in ignored %}<span class="chip">{{ c }}{% if role == 'admin' %}
-    <form method="post" action="/restore-tests/ignore" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}">
-      <input type="hidden" name="check" value="{{ c }}"><input type="hidden" name="action" value="restore">
-      <button type="submit" class="small-link" title="Signaler de nouveau">réactiver</button></form>{% endif %}</span>{% endfor %}
-</p>
+<div class="ignored-list">
+  <span class="small">Avertissements ignorés (affichés « ignoré », sans effet sur le résultat) :</span>
+  {% for c in ignored %}
+  <span class="chip">{{ c }}{% if role == 'admin' %}<form method="post" action="/restore-tests/ignore">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="check" value="{{ c }}">
+      <input type="hidden" name="action" value="restore">
+      <button type="submit" class="chip-btn" title="Signaler de nouveau cet avertissement">réactiver</button></form>{% endif %}</span>
+  {% endfor %}
+</div>
 {% endif %}
 {% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
 <form method="get" action="/restore-tests" class="card filters history-filters" aria-label="Filtres">
