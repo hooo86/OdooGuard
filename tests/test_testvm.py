@@ -272,3 +272,17 @@ def test_agent_drop_copy_refused_without_test_flag(tmp_path):
         r = subprocess.run(["bash", str(script)], env={**os.environ, "SSH_ORIGINAL_COMMAND": cmd},
                            capture_output=True, text=True, timeout=30)
         assert r.returncode == 1 and "réservé à la VM de test" in r.stderr
+
+
+def test_modules_pushed_at_restore_point(cfg, monkeypatch):
+    """Base restaurée à un instant passé : modules de la sauvegarde des fichiers de cet instant."""
+    import datetime as _dt
+    import odooguard.restore as restore_mod
+    cfg.file_sources = ["/usr/lib/python3/dist-packages/odoo/lnhc"]
+    seen = {}
+    monkeypatch.setattr(restore_mod.Restorer, "push_files", lambda self, **kw: seen.update(kw))
+    when = _dt.datetime(2026, 12, 5, 16, 0, tzinfo=_dt.timezone.utc)
+    pushed = testvm.push_modules(cfg, None, testvm.test_target(cfg), when, inv=INV)
+    assert pushed == ["/usr/lib/python3/dist-packages/odoo/lnhc"] and seen["when"] == when
+    testvm.push_modules(cfg, None, testvm.test_target(cfg), None, inv=INV)
+    assert seen["when"] is None  # sans instant : dernière sauvegarde

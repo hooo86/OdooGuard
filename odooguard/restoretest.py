@@ -173,7 +173,7 @@ class RestoreTester:
         when = parse_time(point or s.point)
         dbs = databases or s.databases
         started = time.time()
-        prep = self.prepare_vm()
+        prep = self.prepare_vm(when)
         results = [self.test_one(db, when) for db in dbs]
         if prep.get("level") != "ok":
             for r in results:
@@ -195,14 +195,14 @@ class RestoreTester:
     def target_vm(self) -> str:
         return getattr(self, "target_name", None) or self.settings.target
 
-    def prepare_vm(self) -> dict:
+    def prepare_vm(self, when=None) -> dict:
         """VM mise à l'image de server01 avant le test (Odoo, Python, modules) : un
         module mis à jour sur server01 ne fait plus échouer le test."""
         if not self.settings.prepare:
             return {"level": "ok", "message": "préparation désactivée"}
         from odooguard import testvm
         try:
-            res = testvm.prepare(self.cfg, self.auditor, target_name=self.target_vm)
+            res = testvm.prepare(self.cfg, self.auditor, target_name=self.target_vm, when=when)
         except Exception as exc:  # noqa: BLE001 - le test est tenté malgré tout
             log.warning("préparation de la VM de test : %s", exc)
             return {"level": "warning", "message": f"préparation impossible, test tenté sur la VM en l'état : "

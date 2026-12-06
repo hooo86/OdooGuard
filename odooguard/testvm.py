@@ -386,9 +386,31 @@ def web_check(target: Target, timeout: int = 180) -> str:
     raise OdooGuardError(f"Odoo ne répond pas sur {url} : {last}", "command")
 
 
+def push_modules(cfg: Config, auditor, t: Target, when=None, inv: dict | None = None) -> list[str]:
+    """Modules du LNHC copiés sur la VM depuis la sauvegarde des fichiers À L'INSTANT ``when``
+    (le plus proche, antérieur) : le code des modules correspond à celui de la base restaurée
+    à cet instant. Sans ``when`` : la dernière sauvegarde."""
+    from odooguard.restore import Restorer
+    from odooguard.util import fmt_time
+    inv = inv or inventory(cfg)
+    dirs = module_dirs(inv.get("addons_path") or "")
+    backed = [d for d in dirs if any(d == s or d.startswith(s.rstrip("/") + "/") for s in cfg.file_sources)]
+    missing = sorted(set(dirs) - set(backed))
+    if missing:
+        log.warning("modules non sauvegardés (absents de file_sources) : %s", ", ".join(missing))
+    if not backed:
+        return []
+    log.info("modules de server01 %s : %s",
+             f"tels qu'au {fmt_time(when)} (même instant que la base)" if when else "depuis la dernière sauvegarde",
+             ", ".join(backed))
+    Restorer(cfg, auditor).push_files(target_name=t.name, when=when, paths=backed, force=True, confirm=t.name)
+    return backed
+
+
 def prepare(cfg: Config, auditor, *, fallback: bool = False, modules: bool = True,
-            target_name: str | None = None) -> dict:
-    """Met la VM de test à l'image de server01 (idempotent, sans mot de passe)."""
+            target_name: str | None = None, when=None) -> dict:
+    """Met la VM de test à l'image de server01 (idempotent, sans mot de passe).
+    ``when`` : instant de la base qui sera restaurée (modules pris à ce même instant)."""
     from odooguard.restore import Restorer
     t = test_target(cfg, target_name)
     log.info("inventaire de server01 (lecture seule)")
@@ -428,18 +450,7 @@ def prepare(cfg: Config, auditor, *, fallback: bool = False, modules: bool = Tru
     out = _send(Agent(t), "provision",
                 writer=_bundle_writer(build_plan(inv, cfg.source.pg_version, fallback), deb))
     summary = next((l for l in reversed(out.splitlines()) if l.startswith("{")), "{}")
-    dirs = [d for d in module_dirs(inv.get("addons_path") or "")]
-    pushed = []
-    if modules and dirs:
-        backed = [d for d in dirs if any(d == s or d.startswith(s.rstrip("/") + "/") for s in cfg.file_sources)]
-        missing = sorted(set(dirs) - set(backed))
-        if missing:
-            log.warning("modules non sauvegardés (absents de file_sources) : %s", ", ".join(missing))
-        if backed:
-            log.info("modules de server01 depuis la dernière sauvegarde des fichiers : %s", ", ".join(backed))
-            Restorer(cfg, auditor).push_files(target_name=t.name, when=None, paths=backed,
-                                              force=True, confirm=t.name)
-            pushed = backed
+    pushed = push_modules(cfg, auditor, t, when, inv) if modules else []
     Agent(t).call("odoo-start", timeout=120, check=False)
     import json
     res = json.loads(summary)

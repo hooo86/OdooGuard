@@ -212,6 +212,15 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
             with file_lock(cfg.lock_dir, "restore", wait=0):
                 run_id = history.start("restore", "db")
                 try:
+                    target = cfg.target(v["target"])
+                    if not target.is_production and v["target"] in cfg.targets:
+                        # VM de test : modules au même instant que la base (sinon colonnes manquantes
+                        # quand un module a été mis à jour depuis l'instant restauré)
+                        from odooguard import testvm
+                        try:
+                            testvm.push_modules(cfg, auditor, target, v["when"])
+                        except Exception as exc:  # noqa: BLE001 - la restauration est tentée malgré tout
+                            log.warning("modules non recopiés sur %s : %s", target.name, str(exc)[:300])
                     result = Restorer(cfg, auditor).restore_db(
                         db=v["db"], as_name=v["as_name"], when=v["when"], target_name=v["target"],
                         neutralize=v["neutralize"], with_filestore=v["with_filestore"],
