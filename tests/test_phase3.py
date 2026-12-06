@@ -423,3 +423,36 @@ def test_restore_test_on_chosen_vm(cfg, monkeypatch):
     assert seen == {"prep": "vm2", "restore": "vm2"} and "192.168.8.91" in rep["target"]
     with pytest.raises(OdooGuardError, match="inconnue"):
         t.run(target="fantome")
+
+
+def test_apply_ignored_warnings_never_critical():
+    res = [{"level": "warning", "checks": [
+        {"name": "Arrêt au bon instant", "level": "warning", "detail": "non trouvé"},
+        {"name": "Règles d'interface orphelines", "level": "warning", "detail": "2 règles"},
+        {"name": "Restauration", "level": "ok", "detail": "ok"}]},
+        {"level": "critical", "checks": [{"name": "Arrêt au bon instant", "level": "critical", "detail": "trop tôt"}]}]
+    restoretest.apply_ignored(res, ["Arrêt au bon instant", "Règles d'interface orphelines"])
+    assert res[0]["level"] == "ok" and res[0]["checks"][0]["ignored"] and "ignoré" in res[0]["checks"][0]["detail"]
+    assert res[1]["level"] == "critical" and not res[1]["checks"][0].get("ignored")  # un échec n'est jamais ignoré
+
+
+def test_restoretest_ignore_setting(cfg):
+    from odooguard import settings
+    from odooguard import config as config_mod
+    settings.job_restoretest_ignore(cfg, {"check": "Odoo démarre, /web/login répond"})
+    settings.job_restoretest_ignore(config_mod.load(cfg.path), {"check": "Arrêt au bon instant"})
+    c = config_mod.load(cfg.path)
+    assert c.restore_test.ignore_warnings == ["Odoo démarre, /web/login répond", "Arrêt au bon instant"]
+    settings.job_restoretest_ignore(c, {"check": "Odoo démarre, /web/login répond", "action": "restore"})
+    assert config_mod.load(cfg.path).restore_test.ignore_warnings == ["Arrêt au bon instant"]
+    with pytest.raises(OdooGuardError, match="inconnu"):
+        settings.job_restoretest_ignore(c, {"check": "Restauration"})
+
+
+def test_staging_logs_in_english(cfg, monkeypatch, tmp_path):
+    """Instance temporaire : journal en anglais (fin de rejeu cherchée en anglais)."""
+    from odooguard import restore
+    monkeypatch.setattr(restore.PgBackRest, "exec", lambda self, *a, **k: None)
+    st = restore.StagingCluster(cfg, str(tmp_path / "st"))
+    st.restore("LNHC_Prod_2025", None)
+    assert "lc_messages = 'C'" in open(os.path.join(st.pgdata, "postgresql.conf")).read()

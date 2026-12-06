@@ -63,6 +63,19 @@ def parse_recovery_time(line: str) -> dt.datetime | None:
         return None
 
 
+def apply_ignored(results: list[dict], ignored: list[str]) -> None:
+    """Avertissements ignorés (réglage) : affichés « ignoré », sans effet sur le résultat.
+    Un échec (critique) n'est jamais ignoré."""
+    if not ignored:
+        return
+    for r in results:
+        for c in r.get("checks", []):
+            if c.get("level") == "warning" and c.get("name") in ignored:
+                c.update(level="ok", ignored=True, detail=f"(avertissement ignoré) {c.get('detail', '')}")
+        if r.get("checks"):
+            r["level"] = max((c["level"] for c in r["checks"]), key=LEVELS.get)
+
+
 def check_stop_point(line: str, when: dt.datetime) -> "Check":
     """Vérifie dans le journal de PostgreSQL que le rejeu s'est arrêté à l'instant demandé.
 
@@ -179,6 +192,7 @@ class RestoreTester:
             for r in results:
                 r["checks"].insert(0, Check("Préparation de la VM de test", prep["level"], prep["message"]).as_dict())
                 r["level"] = max((r["level"], prep["level"]), key=LEVELS.get)
+        apply_ignored(results, s.ignore_warnings)
         overall = max((r["level"] for r in results), key=LEVELS.get, default="critical")
         report = {"started_at": started, "ended_at": time.time(), "point": when.isoformat(),
                   "target": f"{target.name} ({target.host})", "level": overall,
@@ -208,7 +222,9 @@ class RestoreTester:
             return {"level": "warning", "message": f"préparation impossible, test tenté sur la VM en l'état : "
                                                    f"{str(exc).splitlines()[0][:300]}"}
         if res.get("warnings"):
-            return {"level": "warning", "message": res["message"] + " (détail : journal du test)"}
+            lines = res.get("warning_lines") or []
+            detail = (" : " + " ; ".join(lines)) if lines else " (détail : journal du test)"
+            return {"level": "warning", "message": res["message"] + detail}
         return {"level": "ok", "message": res["message"]}
 
     def save(self, report: dict) -> str:

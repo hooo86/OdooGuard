@@ -37,6 +37,7 @@ ROLES = ("lecteur", "operateur", "admin")
 ADMIN_JOBS = ("schedule", "notify-save", "notify-test", "telegram-discover", "user-save", "user-delete",
               "monitoring-save", "databases-save", "nas-enable",
               "testvm-save", "testvm-test", "testvm-default", "testvm-delete", "thresholds-save",
+              "restoretest-ignore",
               "retention-save", "externals-save")
 RECOVERY_JOBS = ("recovery-scan", "recovery-mount", "recovery-umount", "recovery-analyse", "recovery-start")
 
@@ -256,6 +257,8 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
                 result = settings.job_testvm_save(fresh, params)
             elif kind == "testvm-test":
                 result = settings.job_testvm_test(fresh, str(params.get("vm") or "") or None)
+            elif kind == "restoretest-ignore":
+                result = settings.job_restoretest_ignore(fresh, params)
             elif kind == "testvm-default":
                 result = settings.job_testvm_default(fresh, params)
             elif kind == "testvm-delete":

@@ -454,6 +454,8 @@ def prepare(cfg: Config, auditor, *, fallback: bool = False, modules: bool = Tru
     Agent(t).call("odoo-start", timeout=120, check=False)
     import json
     res = json.loads(summary)
+    # Texte des avertissements de la préparation (rapport du test, page de détail)
+    res["warning_lines"] = [l.split("[!!]", 1)[1].strip() for l in out.splitlines() if "[!!]" in l][:20]
     res.update(modules=pushed, odoo_production=inv.get("odoo"), web=web_check(t))
     log.info("%s", res["web"])
     res["message"] = (f"{t.label or t.name} prête : Odoo {res.get('odoo')} (server01 : {inv.get('odoo')}), "

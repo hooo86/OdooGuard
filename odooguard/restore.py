@@ -97,6 +97,9 @@ class StagingCluster:
                 "shared_buffers = 512MB\n"
                 "maintenance_work_mem = 512MB\n"
                 "max_connections = 30\n"
+                # Messages du journal en anglais quelle que soit la langue du système : la fin de
+                # rejeu (« recovery stopping… », « last completed transaction… ») y est cherchée.
+                "lc_messages = 'C'\n"
                 "fsync = off\n"  # instance jetable : vitesse avant durabilité
                 "full_page_writes = off\n"
                 f"hba_file = '{self.pgdata}/pg_hba.conf'\n"

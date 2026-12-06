@@ -734,7 +734,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                                                   "page_no": n})
         cnow = fresh_cfg()
         return page(request, "restore_tests.html", user=user, reports=page_rows, settings=cnow.restore_test,
-                    vms=vm_list(cnow),
+                    vms=vm_list(cnow), ignored=cnow.restore_test.ignore_warnings,
                     total=total, page_no=page_no, pages=pages, page_url=page_url, f=f, dbs=dbs, counts=counts,
                     periods=PERIODS, sizes=PAGE_SIZES, error=error,
                     first=(page_no - 1) * size + 1 if total else 0, last=min(total, page_no * size))
@@ -744,11 +744,32 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         user, role, err = require(request, "lecteur")
         if err:
             return err
-        rep = next((r for r in reports(500) if r["id"] == rid), None)
-        if rep is None:
+        allrep = reports(100000)  # du plus récent au plus ancien
+        idx = next((i for i, r in enumerate(allrep) if r["id"] == rid), None)
+        if idx is None:
             return page(request, "error.html", user=user, message="Rapport introuvable.")
+        rep = allrep[idx]
         from odooguard.restoretest import format_report
-        return page(request, "restore_test_detail.html", user=user, r=rep, text=format_report(rep))
+        from odooguard.settings import IGNORABLE_CHECKS
+        return page(request, "restore_test_detail.html", user=user, r=rep, text=format_report(rep),
+                    newer=allrep[idx - 1] if idx > 0 else None,
+                    older=allrep[idx + 1] if idx + 1 < len(allrep) else None,
+                    position=idx + 1, count=len(allrep), ignorable=IGNORABLE_CHECKS,
+                    ignored=fresh_cfg().restore_test.ignore_warnings)
+
+    @app.post("/restore-tests/ignore")
+    async def restore_test_ignore(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard.settings import IGNORABLE_CHECKS
+        check = form.get("check", "")
+        if check not in IGNORABLE_CHECKS:
+            return page(request, "error.html", user=user, message="contrôle inconnu")
+        return queue(request, user, role, "restoretest-ignore",
+                     {"check": check, "action": "restore" if form.get("action") == "restore" else "ignore"},
+                     target="restore-tests")
 
     # ------------------------------------------------------------ NAS (gestion graphique)
     def fresh_cfg() -> Config:

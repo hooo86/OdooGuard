@@ -558,6 +558,29 @@ def job_testvm_save(cfg: Config, params: dict) -> dict:
     return {**v, "message": msg}
 
 
+IGNORABLE_CHECKS = ("Préparation de la VM de test", "Arrêt au bon instant", "Fraîcheur des données",
+                    "Comptages de contrôle", "Pièces jointes lisibles", "Règles d'interface orphelines",
+                    "Odoo démarre, /web/login répond")
+
+
+def job_restoretest_ignore(cfg: Config, params: dict) -> dict:
+    """Ignorer (ou réactiver) l'avertissement d'un contrôle du test de restauration."""
+    name = str(params.get("check") or "")
+    if name not in IGNORABLE_CHECKS:
+        raise OdooGuardError(f"contrôle inconnu : {name!r}", "usage")
+    current = list(cfg.restore_test.ignore_warnings)
+    if params.get("action") == "restore":
+        current = [c for c in current if c != name]
+        msg = f"avertissement « {name} » de nouveau signalé"
+    else:
+        if name not in current:
+            current.append(name)
+        msg = (f"avertissement « {name} » ignoré dans les prochains tests (toujours affiché, sans effet sur le "
+               "résultat ; un échec reste signalé)")
+    set_option(cfg.path, "restore_test", "ignore_warnings", " | ".join(current))
+    return {"message": msg, "ignored": current}
+
+
 def job_testvm_default(cfg: Config, params: dict) -> dict:
     name = check_vm(cfg, str(params.get("vm") or ""))
     set_option(cfg.path, "restore_test", "target", name)

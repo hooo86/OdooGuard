@@ -156,6 +156,9 @@ class RestoreTestSettings:
     http_timeout: int = 300
     max_age: int = 8 * 86400  # au-delà sans test réussi : critique
     prepare: bool = True  # avant chaque test : VM mise à l'image de server01 (Odoo, Python, modules)
+    # Contrôles dont l'AVERTISSEMENT est ignoré (affiché « ignoré », sans effet sur le résultat) ;
+    # un échec (critique) n'est jamais ignoré.
+    ignore_warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -421,6 +424,8 @@ def load(path: str | None = None, *, strict_perms: bool = True) -> Config:
     t.point = r.get("restore_test", "point", t.point)
     t.keep_last = r.int("restore_test", "keep_last", t.keep_last)
     t.prepare = r.bool("restore_test", "prepare", t.prepare)
+    t.ignore_warnings = [x.strip() for x in (r.get("restore_test", "ignore_warnings", "") or "").split("|")
+                         if x.strip()]
     t.tolerance = r.float("restore_test", "tolerance", t.tolerance)
     t.max_staleness_days = r.float("restore_test", "max_staleness_days", t.max_staleness_days)
     t.start_odoo = r.bool("restore_test", "start_odoo", True)

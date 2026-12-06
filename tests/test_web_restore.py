@@ -243,3 +243,30 @@ def test_restore_test_choose_vm_and_wizard_default(mk, cfg):
     wiz = c.get("/restore").text
     first = re.search(r'<select name="target" required>\s*<option value="([^"]+)" selected', wiz)
     assert first and first.group(1) == "testvm" and "VM de test par défaut" in wiz
+
+
+def test_restore_test_detail_navigation_and_ignore(mk, cfg):
+    client, hist, _ = mk
+    d = os.path.join(cfg.state_dir, "reports")
+    os.makedirs(d, exist_ok=True)
+    for i, day in enumerate((2, 3, 4)):
+        rep = {"started_at": time.time() - (5 - day) * 86400, "ended_at": time.time(), "point": "2026-12-0%dT16:00:00" % day,
+               "level": "warning", "target": "testvm (192.168.8.82)",
+               "databases": [{"db": "LNHC_Prod_2025", "test_db": f"ogtest_{day}", "level": "warning", "checks": [
+                   {"name": "Arrêt au bon instant", "level": "warning", "detail": "instant de fin de rejeu non trouvé"},
+                   {"name": "Restauration", "level": "ok", "detail": "ok"}]}]}
+        with open(os.path.join(d, f"restore-test-2026120{day}-170000.json"), "w") as fh:
+            json.dump(rep, fh)
+    ada = client("ada")
+    html = ada.get("/restore-tests/20261203-170000").text
+    assert "2 / 3" in html and 'href="/restore-tests/20261202-170000"' in html and 'href="/restore-tests/20261204-170000"' in html
+    assert "Ignorer à l'avenir" in html
+    tok = csrf_of(html)
+    r = ada.post("/restore-tests/ignore", data={"csrf": tok, "check": "Arrêt au bon instant"}, follow_redirects=False)
+    job = hist.jobs_recent(1)[0]
+    assert r.status_code == 303 and job["kind"] == "restoretest-ignore"
+    assert "inconnu" in ada.post("/restore-tests/ignore", data={"csrf": tok, "check": "Restauration"}).text
+    lst = ada.get("/restore-tests").text
+    assert 'href="/restore-tests/20261204-170000" title="Voir le détail"' in lst and 'aria-label="Détail du test' in lst
+    oscar = client("oscar")
+    assert "Ignorer à l'avenir" not in oscar.get("/restore-tests/20261203-170000").text  # admin seulement
