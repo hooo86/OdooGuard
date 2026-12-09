@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Groupe de destinataires{% endblock %}
+{% block page_title %}{{ 'Nouveau groupe de destinataires' if v.new else 'Groupe « ' ~ v.label ~ ' »' }}{% endblock %}
+{% block page_subtitle %}Qui prévenir, de quels événements de l'activité Odoo, par quel canal.{% endblock %}
+{% block content %}
+{% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="/activite/groupe" class="card wizard wizard-wide" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if v.new %}<input type="hidden" name="new" value="1">
+  <label>Identifiant (minuscules, sans espace) <input name="name" value="{{ v.name }}" required pattern="[a-z][a-z0-9_\-]{0,30}" placeholder="ex. rh, comptabilite, direction"></label>
+  {% else %}<input type="hidden" name="name" value="{{ v.name }}">{% endif %}
+  <label>Nom affiché <input name="label" value="{{ v.label }}" required maxlength="60" placeholder="ex. Ressources humaines"></label>
+  <label class="choice"><input type="checkbox" name="enabled" value="1" {% if v.enabled %}checked{% endif %}><span>Groupe actif</span></label>
+  <fieldset>
+    <legend>Canaux</legend>
+    <label class="choice"><input type="checkbox" name="channels" value="email" {% if 'email' in v.channels %}checked{% endif %}><span>E-mail</span></label>
+    <label>Adresses e-mail (séparées par des virgules ; vide = {{ alerts.mail_to|join(', ') or 'aucune adresse par défaut' }})
+      <input name="emails" value="{{ v.emails }}" placeholder="drh@lnhc.dz, paie@lnhc.dz"></label>
+    <label class="choice"><input type="checkbox" name="channels" value="telegram" {% if 'telegram' in v.channels %}checked{% endif %}><span>Telegram</span></label>
+    <label>Conversations Telegram (identifiants ; vide = {{ alerts.telegram_chat_ids|join(', ') or 'aucune par défaut' }})
+      <input name="telegram_chat_ids" value="{{ v.telegram_chat_ids }}" placeholder="-1001234567890"></label>
+    <p class="small muted">SMTP et bot Telegram : <a href="/notifications">Réglages → Notifications</a> (communs à tous les groupes).</p>
+  </fieldset>
+  <fieldset>
+    <legend>Événements reçus</legend>
+    {% for fam, lib in families.items() %}
+    <p class="small"><strong>{{ lib }}</strong></p>
+    {% for k, ev in events.items() if ev[2] == fam %}
+    <label class="choice"><input type="checkbox" name="events" value="{{ k }}" {% if k in v.events %}checked{% endif %}><span>{{ ev[0] }}</span></label>
+    {% endfor %}
+    {% endfor %}
+  </fieldset>
+  {% if databases|length > 1 %}
+  <fieldset>
+    <legend>Bases (aucune cochée = toutes)</legend>
+    {% for d in databases %}<label class="choice"><input type="checkbox" name="databases" value="{{ d }}" {% if d in v.databases %}checked{% endif %}><span>{{ d }}</span></label>{% endfor %}
+  </fieldset>
+  {% endif %}
+  <div class="actions"><a class="button" href="/activite/reglages">Annuler</a>
+    <button type="submit" name="action" value="save" class="primary">Enregistrer</button></div>
+</form>
+{% if not v.new %}
+<section class="card wizard wizard-wide">
+  <form method="post" action="/activite/groupe" class="inline">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ v.name }}">
+    <button type="submit" name="action" value="test">{{ icon('send') }}Envoyer un message de test</button></form>
+  <form method="post" action="/activite/groupe" class="inline" hx-post="/activite/groupe" hx-confirm="Supprimer le groupe « {{ v.label }} » ?">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ v.name }}">
+    <input type="hidden" name="action" value="delete">
+    <button type="submit" class="danger">{{ icon('delete') }}Supprimer le groupe</button></form>
+</section>
+{% endif %}
+{% endblock %}

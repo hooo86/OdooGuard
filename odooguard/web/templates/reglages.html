@@ -8,6 +8,7 @@
   <a class="card settings-card" href="/vm-test"><strong>{{ icon("dns") }}VM de test</strong><span class="muted">Nom, adresse et réglages de la VM des tests de restauration, test de connexion.</span></a>
   <a class="card settings-card" href="/surveillance"><strong>{{ icon("monitor_heart") }}Surveillance</strong><span class="muted">Seuils d'espace disque, services surveillés, sécurité d'Odoo.</span></a>
   {% if role == 'admin' %}
+  <a class="card settings-card" href="/activite/reglages"><strong>{{ icon("monitoring") }}Activité Odoo</strong><span class="muted">Événements surveillés (modules, paie, factures, paiements...) et groupes de destinataires par canal.</span></a>
   <a class="card settings-card" href="/notifications"><strong>{{ icon("mail") }}Notifications</strong><span class="muted">Serveur SMTP, bot Telegram, niveau d'alerte, message de test.</span></a>
   <a class="card settings-card" href="/reprise"><strong>{{ icon("restore") }}Reprise et sauvegarde d'OdooGuard</strong><span class="muted">Récupérer les sauvegardes d'une installation précédente (disque externe, NAS) ; sauvegarde d'OdooGuard lui-même.</span></a>
   <a class="card settings-card" href="/utilisateurs"><strong>{{ icon("group") }}Utilisateurs</strong><span class="muted">Comptes du tableau de bord et rôles (lecteur, opérateur, admin).</span></a>

@@ -25,7 +25,15 @@
 #                                  arrêté le temps de la bascule ; l'ancienne est renommée)
 #   filestore-import NOM [--replace]  tar depuis l'entrée standard
 #   fs-import CHEMIN               tar depuis l'entrée standard (chemins autorisés)
-#   neutralize NOM                 odoo neutralize
+#   neutralize NOM                 odoo neutralize, RÉVERSIBLE : ce que les requêtes de
+#                                  neutralisation changent est noté dans la base (odooguard-odoo)
+#   db-unneutralize NOM [--legacy] [--base-url=URL]  fin de la neutralisation : tâches
+#                                  planifiées, messagerie, paiements rétablis, bandeau retiré,
+#                                  base ouverte à Odoo                       [VM de test]
+#   vm-set-production              la VM de test devient la production : plus aucune
+#                                  suppression de base (ALLOW_TEST_DROP=no)  [VM de test]
+#   odoo-events BASE=DEPUIS... [--model=MODELE...]  événements métier (lecture seule) :
+#                                  modules, employés, contrats, paie, factures, paiements
 #   db-report NOM                  comptages de contrôle + lisibilité des pièces jointes (JSON)
 #   odoo-start | odoo-stop | odoo-status
 #   monitor CURSEUR BASE...        surveillance, lecture seule : disques, services,
@@ -42,7 +50,7 @@
 #                                  PostgreSQL, wkhtmltopdf, addons_path, paquets Python
 #   odoo-package                   paquet Odoo installé, reconstitué (tar sur la sortie :
 #                                  DEBIAN/ + fichiers du paquet, SANS /etc), lecture seule
-#   agent-update                   remplace l'agent et odooguard-provision (tar sur
+#   agent-update                   remplace l'agent, odooguard-provision et odooguard-odoo (tar sur
 #                                  l'entrée standard)                         [VM de test]
 #   provision                      prépare la VM à l'image de server01 (tar du plan sur
 #                                  l'entrée standard, voir odooguard-provision) [VM de test]
@@ -62,6 +70,7 @@ FILESTORE=/var/lib/odoo/.local/share/Odoo/filestore
 EXPORT_DIR=/var/lib/odooguard-export
 SLOT=odooguard
 APPNAME=odooguard
+HELPER=/usr/local/sbin/odooguard-odoo
 # Chemins réinstallables par fs-import : "chemin:propriétaire:groupe" séparés par des espaces
 IMPORT_PATHS="/etc/odoo:odoo:odoo"
 RECOVERY_TIMEOUT=21600
@@ -217,8 +226,10 @@ for line in rows.splitlines():
     name, size, limit = line.split("|")
     names.add(name)
     neut = q("select value from ir_config_parameter where key = 'database.is_neutralized'", name)
+    rev = q("select count(*) from odooguard_neutralization", name)
     path = os.path.join(fs, name)
     dbs.append({"name": name, "size": int(size), "neutralized": neut.lower() == "true",
+                "reversible": rev not in ("", "0"),
                 "closed": limit == "0", "filestore": du(path) if os.path.isdir(path) else 0,
                 "mtime": os.path.getmtime(path) if os.path.isdir(path) else None})
 orphans = []
@@ -581,7 +592,32 @@ fs-import)
 neutralize)
     valid_db "$1"
     log "neutralisation de $1"
-    runuser -u "$ODOO_USER" -- "$ODOO_BIN" neutralize -c "$ODOO_CONF" -d "$1" >/dev/null
+    # Requêtes de neutralisation d'Odoo (data/neutralize.sql des modules installés), appliquées
+    # par odooguard-odoo qui note ce qu'elles changent : neutralisation réversible (bascule en
+    # production d'une copie). À défaut : « odoo neutralize » classique, non réversible.
+    snap=""
+    if [[ -x "$HELPER" ]]; then
+        qf=$(mktemp /tmp/odooguard-neutralize.XXXXXX)
+        trap 'rm -f "$qf"' EXIT
+        mods=$(as_pg psql -XAtq -d "$1" -c "select name from ir_module_module where state in ('installed', 'to upgrade', 'to remove')" 2>/dev/null | tr '\n' ' ')
+        # shellcheck disable=SC2086
+        if [[ -n "$mods" ]] && runuser -u "$ODOO_USER" -- python3 - "$ODOO_CONF" $mods > "$qf" 2>/dev/null <<'PY'
+import sys
+import odoo
+odoo.tools.config.parse_config(["-c", sys.argv[1]])
+from odoo.modules import neutralize
+for query in neutralize.get_neutralization_queries(sys.argv[2:]):
+    print(query.strip().rstrip(";") + ";")
+PY
+        then
+            chmod 644 "$qf"
+            [[ -s "$qf" ]] && snap=$(as_pg python3 "$HELPER" neutralize "$1" "$qf" 2>/dev/null) || snap=""
+        fi
+    fi
+    if [[ -z "$snap" ]]; then
+        runuser -u "$ODOO_USER" -- "$ODOO_BIN" neutralize -c "$ODOO_CONF" -d "$1" >/dev/null
+        snap='{"reversible": false}'
+    fi
     # Règles d'interface (ir_asset) laissées actives par un module désinstallé depuis :
     # elles réclament ses fichiers et font échouer toutes les pages (« Unallowed to fetch
     # files from addon X ») avec les versions récentes d'Odoo. Désactivées sur la copie.
@@ -597,7 +633,81 @@ SQL
 )
     as_pg psql -XAtq -d "$1" -c "delete from ir_attachment where url like '/web/assets/%'" >/dev/null 2>&1 || true
     [[ -n "$orphans" ]] && log "règles d'interface orphelines désactivées sur $1 : $orphans"
-    echo "{\"neutralized\": $(json_str "$1"), \"orphan_assets\": $(json_str "$orphans")}"
+    echo "{\"neutralized\": $(json_str "$1"), \"orphan_assets\": $(json_str "$orphans"), \"snapshot\": $snap}"
+    ;;
+db-unneutralize)
+    # Fin de la neutralisation d'une copie (avant sa mise en production) : rétablit ce que
+    # la neutralisation avait changé, retire le bandeau rouge, ouvre la base à Odoo.
+    testvm_only db-unneutralize
+    valid_db "$1"
+    db="$1"; opts=()
+    for o in "${@:2}"; do
+        case "$o" in
+            --legacy) opts+=("--legacy") ;;
+            --base-url=*) [[ "${o#--base-url=}" =~ ^https?://[A-Za-z0-9.:/_-]+$ ]] || die "adresse invalide : $o"
+                          opts+=("$o") ;;
+            *) die "option inconnue : $o" ;;
+        esac
+    done
+    db_exists "$db" || die "base absente : $db"
+    [[ -x "$HELPER" ]] || die "odooguard-odoo absent (mettre l'agent à jour)"
+    log "fin de la neutralisation de $db"
+    systemctl stop "$ODOO_SERVICE" || true
+    terminate_db "$db"
+    if ! r=$(as_pg python3 "$HELPER" unneutralize "$db" "${opts[@]}" 2>&1); then
+        systemctl start "$ODOO_SERVICE" || true
+        die "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("error", sys.argv[1]))' "$r" 2>/dev/null || echo "$r" | tail -1)"
+    fi
+    psql_q -v n="$db" <<< 'alter database :"n" connection limit -1' >/dev/null
+    systemctl start "$ODOO_SERVICE" || true
+    log "$db n'est plus neutralisée"
+    echo "$r"
+    ;;
+vm-set-production)
+    # La VM de test devient la production (bascule) : plus aucun verbe de suppression.
+    testvm_only vm-set-production
+    tmp=$(mktemp)
+    grep -v -E '^(ALLOW_TEST_DROP|ROLE)=' "$CONF" > "$tmp" 2>/dev/null || true
+    {
+        echo "# Machine mise en production par OdooGuard le $TS : suppressions de bases interdites"
+        echo "ROLE=production"
+        echo "ALLOW_TEST_DROP=no"
+    } >> "$tmp"
+    install -m 644 "$tmp" "$CONF"
+    rm -f "$tmp"
+    log "machine mise en production : suppressions de bases désactivées"
+    echo '{"production": true}'
+    ;;
+odoo-events)
+    # Événements métier (lecture seule) : odoo-events BASE=DEPUIS [BASE=DEPUIS...] [--model=MODELE...]
+    # DEPUIS : horodatage (epoch) du relevé précédent pour cette base, « - » au premier relevé.
+    models=(); pairs=()
+    for a in "$@"; do
+        case "$a" in
+            --model=*) m="${a#--model=}"
+                       [[ "$m" =~ ^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$ ]] || die "modèle invalide : $m"
+                       models+=("$m") ;;
+            *=*) valid_db "${a%%=*}"
+                 [[ "${a#*=}" =~ ^(-|[0-9]{1,12}(\.[0-9]{1,6})?)$ ]] || die "horodatage invalide : $a"
+                 pairs+=("$a") ;;
+            *) die "argument invalide : $a" ;;
+        esac
+    done
+    [[ -x "$HELPER" ]] || die "odooguard-odoo absent : réinstaller l'agent (install-server01.sh)"
+    printf '{'
+    sep=""
+    for p in "${pairs[@]}"; do
+        db="${p%%=*}"; since="${p#*=}"
+        if db_exists "$db"; then
+            r=$(as_pg python3 "$HELPER" events "$db" "$since" "${models[@]}" 2>/tmp/odooguard-events.err) || true
+            [[ "$r" == "{"* ]] || r="{\"error\": $(json_str "$(tail -1 /tmp/odooguard-events.err 2>/dev/null)")}"
+        else
+            r=null
+        fi
+        printf '%s%s: %s' "$sep" "$(json_str "$db")" "$r"
+        sep=", "
+    done
+    echo '}'
     ;;
 pg-restore-cluster)
     valid_ver "$1"; valid_cluster "$2"
@@ -706,18 +816,25 @@ agent-update)
     testvm_only agent-update
     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
     tar -x -C "$tmp" --no-same-owner -f -
-    for f in odooguard-agent odooguard-provision; do
+    files=(odooguard-agent odooguard-provision)
+    [[ -f "$tmp/odooguard-odoo" ]] && files+=(odooguard-odoo)
+    for f in "${files[@]}"; do
         [[ -f "$tmp/$f" ]] || die "agent-update : $f absent du paquet"
-        head -1 "$tmp/$f" | grep -q '^#!/bin/bash' || die "agent-update : $f invalide"
-        bash -n "$tmp/$f" || die "agent-update : $f a une erreur de syntaxe"
+        if [[ "$f" == odooguard-odoo ]]; then
+            head -1 "$tmp/$f" | grep -q '^#!/usr/bin/python3' || die "agent-update : $f invalide"
+            python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$tmp/$f" || die "agent-update : $f a une erreur de syntaxe"
+        else
+            head -1 "$tmp/$f" | grep -q '^#!/bin/bash' || die "agent-update : $f invalide"
+            bash -n "$tmp/$f" || die "agent-update : $f a une erreur de syntaxe"
+        fi
     done
-    for f in odooguard-agent odooguard-provision; do
+    for f in "${files[@]}"; do
         # copie puis renommage : le script en cours d'exécution n'est pas modifié sur place
         install -m 755 "$tmp/$f" "/usr/local/sbin/.$f.new"
         mv -f "/usr/local/sbin/.$f.new" "/usr/local/sbin/$f"
     done
-    log "agent et odooguard-provision mis à jour"
-    echo '{"agent_update": "ok"}'
+    log "agent mis à jour (${files[*]})"
+    echo "{\"agent_update\": \"ok\", \"helper\": $([[ -x "$HELPER" ]] && echo true || echo false)}"
     ;;
 provision)
     testvm_only provision

@@ -598,6 +598,20 @@ def job_testvm_delete(cfg: Config, params: dict) -> dict:
     return {"message": f"VM de test « {t.label or name} » ({t.host}) retirée d'OdooGuard (rien n'est modifié sur la VM)"}
 
 
+def mark_target_production(cfg: Config, name: str) -> str:
+    """Bascule : la VM devient une cible de production (plus de copie de test dessus)."""
+    import datetime as dt
+    set_option(cfg.path, f"target:{name}", "is_production", "yes")
+    set_option(cfg.path, f"target:{name}", "promoted_at", dt.datetime.now().strftime("%Y-%m-%d %H:%M"))
+    if cfg.restore_test.target != name:
+        return ""
+    others = [n for n in test_vms(cfg) if n != name]
+    if others:
+        set_option(cfg.path, "restore_test", "target", others[0])
+        return f"VM de test par défaut désormais : {cfg.targets[others[0]].label or others[0]}"
+    return "plus aucune VM de test : le test de restauration planifié échouera tant qu'une autre VM n'est pas déclarée"
+
+
 def job_testvm_test(cfg: Config, name: str | None = None) -> dict:
     """Connexion à l'agent de la VM de test : SSH, agent, Odoo, sécurité (ALLOW_TEST_DROP)."""
     from odooguard.remote import Agent
@@ -741,3 +755,110 @@ def job_externals_save(cfg: Config, params: dict) -> dict:
         set_option(cfg.path, f"external:{name}", "enabled", "yes" if on else "no")
         states.append(f"{ext.label} : {'contrôlé' if on else 'non contrôlé'}")
     return {"enabled": sorted(wanted), "message": " ; ".join(states)}
+
+
+# ------------------------------------------------------------------ activité Odoo
+MODEL_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
+GROUP_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
+
+
+def validate_odoo_events(p: dict) -> dict:
+    from odooguard.odooevents import EVENTS
+    models = _split(p.get("models"))
+    if len(models) > 20:
+        raise OdooGuardError("au plus 20 modèles surveillés", "usage")
+    for m in models:
+        if not MODEL_RE.match(m):
+            raise OdooGuardError(f"nom technique de modèle invalide : {m!r} (ex. hr.contract.line)", "usage")
+    try:
+        amount = float(str(p.get("payment_min_amount") or "0").replace(",", ".").replace(" ", ""))
+    except ValueError:
+        raise OdooGuardError("montant minimal des paiements : nombre attendu", "usage") from None
+    if amount < 0:
+        raise OdooGuardError("montant minimal des paiements : positif ou nul", "usage")
+    events = [e for e in (p.get("events") or []) if e in EVENTS]
+    return {"enabled": bool(p.get("enabled")), "models": models, "payment_min_amount": amount,
+            "notify_default": bool(p.get("notify_default")),
+            # tous cochés = « tous » (les types ajoutés plus tard seront notifiés aussi)
+            "events": [] if set(events) == set(EVENTS) else events}
+
+
+def job_odoo_events_save(cfg: Config, params: dict) -> dict:
+    v = validate_odoo_events(params)
+    write_section(cfg.path, "odoo_events", {
+        "enabled": "yes" if v["enabled"] else "no", "models": ", ".join(v["models"]),
+        "payment_min_amount": f"{v['payment_min_amount']:g}",
+        "notify_default": "yes" if v["notify_default"] else "no",
+        "events": ", ".join(v["events"]) if v["events"] else ""},
+        comment="Activité Odoo - modifié depuis le tableau de bord")
+    state = "activée" if v["enabled"] else "désactivée"
+    return {**v, "message": f"supervision de l'activité Odoo {state} ; prise en compte au prochain relevé (≤ 5 min)"
+                            + (f" ; modèles surveillés : {', '.join(v['models'])}" if v["models"] else "")}
+
+
+def validate_group(cfg: Config, p: dict) -> dict:
+    from odooguard.odooevents import EVENTS
+    name = str(p.get("name") or "").strip().lower()
+    if not GROUP_NAME_RE.match(name):
+        raise OdooGuardError(f"identifiant de groupe invalide : {name!r} (minuscules, chiffres, - et _)", "usage")
+    if p.get("new") and name in cfg.odoo_events.groups:
+        raise OdooGuardError(f"le groupe « {name} » existe déjà", "usage")
+    label = str(p.get("label") or name).strip()
+    if not LABEL_RE.match(label):
+        raise OdooGuardError("nom affiché invalide", "usage")
+    emails = _split(p.get("emails"))
+    for e in emails:
+        if not EMAIL_RE.match(e):
+            raise OdooGuardError(f"adresse e-mail invalide : {e}", "usage")
+    chats = _split(p.get("telegram_chat_ids"))
+    for c in chats:
+        if not CHAT_RE.match(c):
+            raise OdooGuardError(f"conversation Telegram invalide : {c} (identifiant numérique ou @canal)", "usage")
+    channels = [c for c in ("email", "telegram") if c in (p.get("channels") or [])]
+    if not channels:
+        raise OdooGuardError("choisir au moins un canal (e-mail ou Telegram)", "usage")
+    if "email" in channels and not (emails or cfg.alerts.mail_to):
+        raise OdooGuardError("e-mail choisi sans adresse (ni adresse par défaut dans Réglages → Notifications)", "usage")
+    if "telegram" in channels and not (chats or cfg.alerts.telegram_chat_ids):
+        raise OdooGuardError("Telegram choisi sans conversation (ni conversation par défaut)", "usage")
+    events = [e for e in (p.get("events") or []) if e in EVENTS]
+    if not events:
+        raise OdooGuardError("cocher au moins un type d'événement", "usage")
+    dbs = [d for d in (p.get("databases") or []) if d in cfg.databases]
+    return {"name": name, "label": label, "emails": emails, "telegram_chat_ids": chats, "channels": channels,
+            "events": events, "databases": dbs, "enabled": bool(p.get("enabled"))}
+
+
+def job_group_save(cfg: Config, params: dict) -> dict:
+    v = validate_group(cfg, params)
+    write_section(cfg.path, f"groupe:{v['name']}", {
+        "label": v["label"], "emails": ", ".join(v["emails"]), "telegram_chat_ids": ", ".join(v["telegram_chat_ids"]),
+        "channels": ", ".join(v["channels"]), "events": ", ".join(v["events"]),
+        "databases": ", ".join(v["databases"]), "enabled": "yes" if v["enabled"] else "no"},
+        comment="Groupe de destinataires de l'activité Odoo - modifié depuis le tableau de bord")
+    return {**v, "message": f"groupe « {v['label']} » enregistré : {len(v['events'])} type(s) d'événement, "
+                            f"canaux {', '.join(v['channels'])}"}
+
+
+def job_group_delete(cfg: Config, params: dict) -> dict:
+    name = str(params.get("name") or "")
+    g = cfg.odoo_events.groups.get(name)
+    if g is None:
+        raise OdooGuardError(f"groupe inconnu : {name!r}", "usage")
+    write_section(cfg.path, f"groupe:{name}", None)
+    return {"name": name, "message": f"groupe « {g.label} » supprimé"}
+
+
+def job_group_test(cfg: Config, history, params: dict) -> dict:
+    from odooguard import notify
+    g = cfg.odoo_events.groups.get(str(params.get("name") or ""))
+    if g is None:
+        raise OdooGuardError("groupe inconnu", "usage")
+    res = notify.send_to(cfg, "info", f"[{g.label}] message de test", "Message de test du groupe de destinataires "
+                         f"« {g.label} » (activité Odoo). Si vous le recevez, ce canal fonctionne.",
+                         channels=g.channels, emails=g.emails, chat_ids=g.telegram_chat_ids, history=history,
+                         key=f"odoo-events-test:{g.name}")
+    failed = {k: v for k, v in res.items() if v != "ok"}
+    if failed:
+        raise OdooGuardError("échec : " + " ; ".join(f"{k} : {v}" for k, v in failed.items()), "command")
+    return {"message": f"message de test envoyé au groupe « {g.label} » ({', '.join(res)})"}

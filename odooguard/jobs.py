@@ -38,7 +38,7 @@ ADMIN_JOBS = ("schedule", "notify-save", "notify-test", "telegram-discover", "us
               "monitoring-save", "databases-save", "nas-enable",
               "testvm-save", "testvm-test", "testvm-default", "testvm-delete", "thresholds-save",
               "restoretest-ignore",
-              "retention-save", "externals-save")
+              "retention-save", "externals-save", "odooevents-save", "group-save", "group-delete", "group-test")
 RECOVERY_JOBS = ("recovery-scan", "recovery-mount", "recovery-umount", "recovery-analyse", "recovery-start")
 
 # Sauvegardes lançables depuis le tableau de bord -> service systemd (le même que
@@ -247,6 +247,14 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
                 result = settings.job_notify_test(fresh, history, str(params.get("channel") or ""))
             elif kind == "telegram-discover":
                 result = settings.job_telegram_discover(fresh, params)
+            elif kind == "odooevents-save":
+                result = settings.job_odoo_events_save(fresh, params)
+            elif kind == "group-save":
+                result = settings.job_group_save(fresh, params)
+            elif kind == "group-delete":
+                result = settings.job_group_delete(fresh, params)
+            elif kind == "group-test":
+                result = settings.job_group_test(fresh, history, params)
             elif kind == "externals-save":
                 result = settings.job_externals_save(fresh, params)
             elif kind == "retention-save":
@@ -274,7 +282,7 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
             else:
                 result = settings.job_user_delete(fresh, params, job["user"])
             log.info("%s", result.get("message", ""))
-            if kind not in ("notify-test", "telegram-discover", "testvm-test"):  # tests : sans trace d'audit
+            if kind not in ("notify-test", "telegram-discover", "testvm-test", "group-test"):  # tests : sans audit
                 safe = {k: v for k, v in params.items() if not k.endswith("_token") and k != "confirm"}
                 auditor.record(kind, str(params.get("timer") or params.get("name") or "notifications"),
                                "success", **safe)
@@ -346,6 +354,43 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
                 result = testvm.drop_copies(fresh, history, names, vm)
                 auditor.record("testvm-drop", vm or fresh.restore_test.target, "success", bases=result["dropped"])
             log.info("%s", result["message"])
+        elif job["kind"] == "testvm-neutralize":
+            if not can(job["role"], "operateur"):
+                raise OdooGuardError("droits insuffisants (rôle opérateur requis)", "usage")
+            from odooguard import testvm
+            from odooguard import config as config_mod
+            fresh = config_mod.load(cfg.path)
+            vm = str(params.get("vm") or "") or None
+            result = testvm.neutralize_copy(fresh, history, str(params.get("db") or ""), vm)
+            log.info("%s", result["message"])
+            auditor.record("testvm-neutralize", f"{vm or fresh.restore_test.target}:{result['db']}", "success",
+                           reversible=result["reversible"])
+        elif job["kind"] == "testvm-switchover":
+            if not can(job["role"], "admin"):
+                raise OdooGuardError("droits insuffisants (rôle admin requis)", "usage")
+            from odooguard import testvm
+            from odooguard import config as config_mod
+            fresh = config_mod.load(cfg.path)
+            db = str(params.get("db") or "")
+            if params.get("confirm") != db:
+                raise OdooGuardError("confirmation absente : saisir le nom exact de la base", "usage")
+            with file_lock(fresh.lock_dir, "restore", wait=0, holder="bascule de la production"):
+                run_id = history.start("switchover", "manuel")
+                try:
+                    result = testvm.switchover(
+                        fresh, history, db, str(params.get("vm") or "") or None,
+                        rename_to=str(params.get("rename_to") or ""), stop_source=bool(params.get("stop_source")),
+                        base_url=str(params.get("base_url") or ""), legacy=bool(params.get("legacy")),
+                        actor=job["user"])
+                except Exception as exc:
+                    history.finish(run_id, "failed", message=str(exc)[:500],
+                                   category=getattr(exc, "category", "error"))
+                    raise
+                history.finish(run_id, "success", message=result["message"], details=result)
+            for step in result["steps"]:
+                log.info("- %s", step)
+            auditor.record("testvm-switchover", f"{result['vm']}:{result['db']}", "success",
+                           **{k: v for k, v in params.items() if k != "confirm"})
         elif job["kind"] == "testvm-prepare":
             if not can(job["role"], "admin"):
                 raise OdooGuardError("droits insuffisants (rôle admin requis)", "usage")

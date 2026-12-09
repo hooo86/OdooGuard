@@ -80,8 +80,10 @@
         <tr><td><input type="checkbox" name="names" value="{{ d.name }}" aria-label="Choisir {{ d.name }}"></td>
           <td><code>{{ d.name }}</code></td><td class="small">{{ d.kind }}{% if d.closed %} — fermée à Odoo{% endif %}</td>
           <td class="num">{{ fmt_size(d.size) }}</td><td class="num">{{ fmt_size(d.filestore) if d.filestore is not none else '?' }}</td>
-          <td>{% if d.neutralized %}<span class="badge badge-ok">oui</span>{% else %}<span class="badge badge-warning">non</span>{% endif %}</td>
-          <td class="row-actions"><button type="submit" form="drop-db-{{ loop.index }}" class="icon-btn stop"
+          <td>{% if d.neutralized %}<span class="badge badge-ok">oui</span>{% if d.reversible %} <span class="small muted" title="Ce que la neutralisation a changé est noté dans la base : elle peut être mise en production">réversible</span>{% endif %}{% else %}<span class="badge badge-warning">non</span>{% endif %}</td>
+          <td class="row-actions">{% if not d.neutralized %}<button type="submit" form="neut-db-{{ loop.index }}" class="icon-btn"
+              title="Neutraliser : plus d'envoi de courriels, tâches planifiées et paiements coupés, bandeau rouge" aria-label="Neutraliser {{ d.name }}">{{ icon('shield') }}</button>{% endif %}{% if role == 'admin' %}<a class="icon-btn" href="/vm-test/switch?vm={{ v.name }}&amp;db={{ d.name }}"
+              title="Basculer la production sur cette base (VM de secours)" aria-label="Mettre {{ d.name }} en production">{{ icon('public') }}</a>{% endif %}<button type="submit" form="drop-db-{{ loop.index }}" class="icon-btn stop"
               title="Supprimer cette base" aria-label="Supprimer {{ d.name }}">{{ icon('delete') }}</button></td></tr>
       {% endfor %}
       {% for o in copies.orphans %}
@@ -104,13 +106,21 @@
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vm" value="{{ v.name }}">
     <input type="hidden" name="names" value="{{ d.name }}"></form>
   {% endfor %}
+  {% for d in copies.databases %}{% if not d.neutralized %}
+  <form id="neut-db-{{ loop.index }}" method="post" action="/vm-test/neutralize" hx-post="/vm-test/neutralize" class="hidden-form"
+        hx-confirm="Neutraliser la base « {{ d.name }} » ? Courriels, tâches planifiées, paiements et transporteurs sont coupés et le bandeau rouge s'affiche. Réversible : ce qui est changé est noté dans la base.">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vm" value="{{ v.name }}">
+    <input type="hidden" name="db" value="{{ d.name }}"></form>
+  {% endif %}{% endfor %}
   {% for o in copies.orphans %}
   <form id="drop-or-{{ loop.index }}" method="post" action="/vm-test/drop" hx-post="/vm-test/drop" class="hidden-form"
         hx-confirm="Supprimer le dossier de pièces jointes orphelin « {{ o.name }} » ?">
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vm" value="{{ v.name }}">
     <input type="hidden" name="names" value="{{ o.name }}"></form>
   {% endfor %}
-  <p class="small muted">Une base « neutralisée : non » sur la VM de test peut envoyer de vrais courriels si Odoo y tourne : à supprimer si elle ne sert plus.</p>
+  <p class="small muted">Une base « neutralisée : non » sur la VM de test peut envoyer de vrais courriels si Odoo y tourne :
+    {{ icon('shield') }} la neutraliser, ou la supprimer si elle ne sert plus. {% if role == 'admin' %}{{ icon('public') }} bascule la production
+    sur une base de la VM (server01 en panne) : fin de la neutralisation, base ouverte à Odoo, VM protégée comme une production.{% endif %}</p>
   {% endif %}
 </section>
 {% endif %}

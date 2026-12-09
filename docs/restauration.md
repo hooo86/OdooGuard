@@ -289,6 +289,30 @@ du tableau de bord, et **`restic.pass`** (pli scellé). Sur la page *État*, un 
 En cas d'échec, le journal s'affiche sur la page ; la configuration remplacée est
 conservée dans `/etc/odooguard.avant-reprise-<date>`.
 
+### G6. Bascule sur la VM de test (server01 en panne)
+
+Plan de secours le plus rapide quand server01 est hors service : la VM de test devient la
+production, avec une copie récente de la base.
+
+1. **Restaurer** la base la plus récente sur la VM : *Restaurer* → instant « le plus récent »,
+   destination la VM de test, copie neutralisée (par défaut). La neutralisation est
+   **réversible** : ce qu'elle change est noté dans la base.
+2. *VM de test* → *Actualiser la liste* → bouton 🌐 de la copie → *Basculer la
+   production*. Choisir le nom de production (ex. `LNHC_Prod_2025`), l'adresse publique,
+   puis saisir le nom de la base pour confirmer.
+3. OdooGuard, automatiquement : arrête Odoo sur server01 s'il répond, met fin à la
+   neutralisation (tâches planifiées, serveurs de messagerie, paiements comme en production,
+   bandeau rouge retiré), renomme la base, protège la VM (plus aucune suppression de base),
+   la déclare comme cible de production, envoie une notification critique.
+4. Ensuite (page *Bascule de la production*, lien du bandeau) : rediriger les utilisateurs
+   (DNS, pare-feu, proxy), vérifier les serveurs de messagerie dans Odoo, empêcher Odoo de
+   redémarrer sur server01 (`systemctl disable --now odoo`), et reconfigurer les sauvegardes
+   sur la VM (agent `install-server01.sh`, `[odoo] host`, `install-phase2.sh`).
+
+Une copie neutralisée par une ancienne version d'OdooGuard (sans instantané) ne peut être
+rétablie que de façon générique (toutes les tâches planifiées réactivées) : préférer une
+nouvelle restauration.
+
 ### Ce qui reste en ligne de commande
 
 Instance PostgreSQL entière (A3), réinstallation de fichiers, modules ou configuration

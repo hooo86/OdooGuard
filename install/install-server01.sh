@@ -57,6 +57,7 @@ step "2. Agent, filtre pgBackRest, inventaire"
 install -m 755 "$SRC/server/odooguard-agent" /usr/local/sbin/odooguard-agent
 install -m 755 "$SRC/server/odooguard-pgbr-gate" /usr/local/sbin/odooguard-pgbr-gate
 install -m 755 "$SRC/server/odooguard-export" /usr/local/sbin/odooguard-export
+install -m 755 "$SRC/server/odooguard-odoo" /usr/local/sbin/odooguard-odoo
 [[ -f /etc/odooguard-agent.conf ]] || install -m 644 "$SRC/conf/odooguard-agent.conf.example" /etc/odooguard-agent.conf
 install -d -m 750 /var/lib/odooguard-export
 install -d -o postgres -g postgres -m 750 /var/log/pgbackrest

@@ -201,6 +201,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary-contai
 .badge-warning span { background: var(--warning); }
 .badge-critical { background: var(--error-container); color: var(--on-error-container); }
 .badge-critical span { background: var(--error); }
+.badge-info { background: var(--surface-container); color: var(--on-surface); }
+.badge-info span { background: var(--primary); }
 :root[data-theme="dark"] .badge span { color: #111319; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .badge span { color: #111319; } }
 
@@ -410,7 +412,7 @@ code.plan { white-space: normal; overflow-wrap: anywhere; }
 
 /* Historique : filtres et pagination */
 .history-filters { padding: 16px; display: flex; flex-wrap: wrap; gap: 12px 14px; align-items: end; }
-.history-filters label { min-width: 0; }
+.history-filters label { min-width: 0; max-width: 100%; grid-template-columns: minmax(0, 1fr); }
 .history-filters select, .history-filters input { max-width: 100%; }
 .history-filters .grow { flex: 1 1 240px; }
 .history-filters .grow input { width: 100%; }
@@ -484,3 +486,4 @@ button.chip-btn:hover { background: var(--primary); color: var(--on-primary); bo
 tr.acked td { opacity: .75; }
 button.btn-compact, a.button.btn-compact { padding: 4px 10px; font-size: 12px; min-height: 0; height: auto; width: auto; gap: 6px; }
 a.button.btn-compact .icon { width: 16px; height: 16px; }
+.wizard form, .wizard fieldset { min-width: 0; }

@@ -97,6 +97,8 @@ def test_collect_with_agent(cfg, monkeypatch):
             pass
 
         def call_json(self, verb, *args, timeout=None):
+            if verb == "odoo-events":
+                return {}
             calls.append((verb, args))
             users = [{"id": 2, "login": "admin", "active": True}]
             if len(calls) > 1:
@@ -1167,3 +1169,103 @@ def test_alerts_page_ack_clear_delete(web):
     ada.post("/alerts/clear", data={"csrf": tok, "key": "copy:nas1"})
     assert not hist.alerts_active()
     assert any(a["action"] == "web-alert-ack" for a in hist.audit_recent(20))
+
+
+def test_vm_test_neutralize_and_switch_pages(web):
+    from odooguard.testvm import kv_copies
+    client, hist = web
+    hist.kv_put(kv_copies("testvm"), {"ts": 1, "databases": [
+        {"name": "LNHC_Prod_2025_copie_X", "kind": "copie (assistant)", "size": 1, "filestore": 1,
+         "neutralized": True, "reversible": True, "closed": False},
+        {"name": "BRUTE", "kind": "autre", "size": 1, "filestore": 1, "neutralized": False, "closed": False}],
+        "orphans": []})
+    ada, lea = client("ada"), client("lea")
+    html = ada.get("/vm-test").text
+    m = re.search(r'<form id="neut-db-2"[^>]*>(.*?)</form>', html, re.S)
+    assert m and 'value="BRUTE"' in m.group(1) and 'id="neut-db-1"' not in html  # déjà neutralisée : pas de bouton
+    assert "réversible" in html and "/vm-test/switch?vm=testvm&amp;db=LNHC_Prod_2025_copie_X" in html
+    tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    r = ada.post("/vm-test/neutralize", data={"csrf": tok, "vm": "testvm", "db": "BRUTE"})
+    job = hist.jobs_recent(1)[0]
+    assert job["kind"] == "testvm-neutralize" and json.loads(job["params"])["db"] == "BRUTE"
+    # bascule : admin seulement, confirmation par le nom de la base
+    assert lea.get("/vm-test/switch?vm=testvm&db=LNHC_Prod_2025_copie_X").status_code == 403
+    page_ = ada.get("/vm-test/switch?vm=testvm&db=LNHC_Prod_2025_copie_X").text
+    assert 'value="LNHC_Prod_2025" checked' in page_ and "Arrêter Odoo sur server01" in page_
+    bad = ada.post("/vm-test/switch", data={"csrf": tok, "vm": "testvm", "db": "LNHC_Prod_2025_copie_X",
+                                             "confirm": "oui", "rename_to": "LNHC_Prod_2025", "stop_source": "1"})
+    assert "saisir exactement le nom" in bad.text
+    ada.post("/vm-test/switch", data={"csrf": tok, "vm": "testvm", "db": "LNHC_Prod_2025_copie_X",
+                                      "confirm": "LNHC_Prod_2025_copie_X", "rename_to": "LNHC_Prod_2025",
+                                      "stop_source": "1"})
+    job = hist.jobs_recent(1)[0]
+    p = json.loads(job["params"])
+    assert job["kind"] == "testvm-switchover" and p["rename_to"] == "LNHC_Prod_2025" and p["stop_source"] is True
+    # bandeau après la bascule, retiré par un admin
+    hist.kv_put("switchover", {"active": True, "vm": "testvm", "vm_label": "VM de test", "host": "192.168.8.82",
+                               "db": "LNHC_Prod_2025", "at": 1, "by": "ada", "source_host": "192.168.8.80",
+                               "steps": ["Odoo arrêté sur 192.168.8.80"]})
+    assert "Production basculée" in lea.get("/").text
+    done = ada.get("/vm-test/switch/done").text
+    assert "systemctl disable --now odoo" in done and "Odoo arrêté sur 192.168.8.80" in done
+    ada.post("/vm-test/switch/clear", data={"csrf": tok})
+    assert hist.kv_get("switchover")["active"] is False and "Production basculée" not in lea.get("/").text
+
+
+def test_activite_page_filters_and_settings(web):
+    from odooguard import odooevents as oe
+    client, hist = web
+    now = time.time()
+    hist.odoo_events_add([
+        {**oe._ev("invoice_reset", "LNHC_Prod_2025", now, record="INV/2026/0001 (facture client, Client A)",
+                  detail="remise en brouillon", actor="compta"), "notified": "Comptabilité"},
+        oe._ev("contract_wage", "LNHC_Prod_2025", now, record="CDI Ali", detail="Salaire : 80000 → 95000", actor="rh"),
+        oe._ev("module_installed", "LNHC_Prod_2025", now - 10 * 86400, record="Site web (website)")])
+    ada, lea = client("ada"), client("lea")
+    html = lea.get("/activite").text
+    assert "INV/2026/0001" in html and "CDI Ali" in html and "Site web" not in html  # 7 jours par défaut
+    assert "Réglages et destinataires" not in html  # lecteur
+    html = lea.get("/activite?family=rh&period=").text
+    assert "CDI Ali" in html and "INV/2026/0001" not in html
+    assert "Site web" in lea.get("/activite?period=&q=website").text
+    assert lea.get("/activite/reglages").status_code == 403
+    page_ = ada.get("/activite/reglages").text
+    assert "Nouveau groupe" in page_ and 'value="contract_wage" checked' in page_
+    tok = re.search(r'name="csrf" value="([^"]+)"', page_).group(1)
+    bad = ada.post("/activite/groupe", data={"csrf": tok, "new": "1", "name": "rh", "label": "RH",
+                                              "channels": "email", "emails": "pas-une-adresse"})
+    assert "adresse e-mail invalide" in bad.text
+    ada.post("/activite/groupe", data={"csrf": tok, "new": "1", "name": "rh", "label": "RH", "enabled": "1",
+                                       "channels": ["email", "telegram"], "emails": "drh@lnhc.dz",
+                                       "telegram_chat_ids": "-1001", "events": ["contract_wage", "payslip_deleted"]})
+    job = hist.jobs_recent(1)[0]
+    p = json.loads(job["params"])
+    assert job["kind"] == "group-save" and p["events"] == ["contract_wage", "payslip_deleted"]
+    assert p["channels"] == ["email", "telegram"]
+    ada.post("/activite/reglages", data={"csrf": tok, "enabled": "1", "models": "hr.contract.line",
+                                         "payment_min_amount": "10000", "events": ["invoice_reset"]})
+    job = hist.jobs_recent(1)[0]
+    assert job["kind"] == "odooevents-save" and json.loads(job["params"])["models"] == "hr.contract.line"
+
+
+def test_odoo_events_and_group_settings_roundtrip(cfg):
+    from odooguard import config as config_mod
+    cfg.alerts.mail_to = ["admin@lnhc.dz"]
+    res = settings.job_odoo_events_save(cfg, {"enabled": True, "models": "hr.contract.line", "notify_default": True,
+                                              "payment_min_amount": "5 000", "events": ["invoice_reset", "x"]})
+    fresh = config_mod.load(cfg.path)
+    assert fresh.odoo_events.models == ["hr.contract.line"] and fresh.odoo_events.payment_min_amount == 5000
+    assert fresh.odoo_events.events == ["invoice_reset"] and "activée" in res["message"]
+    with pytest.raises(OdooGuardError, match="nom technique"):
+        settings.validate_odoo_events({"models": "Contrat Ligne"})
+    settings.job_group_save(fresh, {"name": "rh", "new": True, "label": "Ressources humaines", "channels": ["email"],
+                                    "emails": "", "events": ["contract_wage"], "enabled": True})
+    fresh = config_mod.load(cfg.path)
+    g = fresh.odoo_events.groups["rh"]
+    assert g.label == "Ressources humaines" and g.events == ["contract_wage"] and g.emails == []
+    with pytest.raises(OdooGuardError, match="existe déjà"):
+        settings.validate_group(fresh, {"name": "rh", "new": True, "channels": ["email"], "events": ["contract_wage"]})
+    with pytest.raises(OdooGuardError, match="Telegram choisi sans conversation"):
+        settings.validate_group(fresh, {"name": "x", "channels": ["telegram"], "events": ["contract_wage"]})
+    settings.job_group_delete(fresh, {"name": "rh"})
+    assert "rh" not in config_mod.load(cfg.path).odoo_events.groups

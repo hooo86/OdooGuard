@@ -267,6 +267,19 @@ def collect(cfg: Config, history: History, *, query_source: bool = True,
             except Exception as exc:  # noqa: BLE001
                 log.warning("sécurité Odoo : %s", exc)
         history.security_purge(now - cfg.monitoring.keep_days * 86400)
+        if cfg.odoo_events.enabled:
+            from odooguard import odooevents
+            try:
+                act = odooevents.collect(cfg, history, now)
+                data["activity"] = act
+                level = "warning" if act["errors"] else "ok"
+                comps.append(_comp("surveillance:activite", level, "Activité Odoo (modules, paie, factures...)",
+                                   (f"{act['events']} événement(s)" if not act["errors"] else
+                                    "relevé partiel : " + " ; ".join(act["errors"])[:280])))
+            except Exception as exc:  # noqa: BLE001 - ne jamais bloquer l'état
+                data["activity"] = {"error": str(exc)[:400]}
+                comps.append(_comp("surveillance:activite", "warning", "Activité Odoo (modules, paie, factures...)",
+                                   f"relevé impossible : {str(exc)[:300]}"))
     elif previous and previous.get("monitor"):
         # Serveur Odoo injoignable : on garde son dernier relevé (marqué comme ancien)
         old = previous["monitor"]

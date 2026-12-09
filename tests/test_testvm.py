@@ -286,3 +286,94 @@ def test_modules_pushed_at_restore_point(cfg, monkeypatch):
     assert pushed == ["/usr/lib/python3/dist-packages/odoo/lnhc"] and seen["when"] == when
     testvm.push_modules(cfg, None, testvm.test_target(cfg), None, inv=INV)
     assert seen["when"] is None  # sans instant : dernière sauvegarde
+
+
+def _copies_state(cfg, h, dbs):
+    h.kv_put(testvm.kv_copies("testvm"), {"ts": 1, "databases": dbs, "orphans": []})
+
+
+def test_neutralize_copy(cfg, monkeypatch):
+    from odooguard.history import History
+    h = History(cfg.history_db)
+    _copies_state(cfg, h, [{"name": "COPIE", "neutralized": False}])
+    calls = []
+
+    class FakeAgent:
+        def __init__(self, t):
+            pass
+
+        def call_json(self, verb, *a, **k):
+            calls.append((verb, *a))
+            if verb == "neutralize":
+                return {"neutralized": a[0], "orphan_assets": "", "snapshot": {
+                    "reversible": True, "changed": {"ir_cron": 12, "ir_mail_server": 1}}}
+            return {"databases": [{"name": "COPIE", "neutralized": True, "reversible": True}], "orphans": []}
+    monkeypatch.setattr(testvm, "Agent", FakeAgent)
+    monkeypatch.setattr(testvm, "agent_update", lambda t: None)
+    res = testvm.neutralize_copy(cfg, h, "COPIE")
+    assert calls[0] == ("neutralize", "COPIE") and res["reversible"]
+    assert "réversible (changements notés : ir_cron (12), ir_mail_server (1))" in res["message"]
+    assert h.kv_get(testvm.kv_copies("testvm"))["databases"][0]["reversible"] is True
+    with pytest.raises(OdooGuardError, match="absente de la dernière liste"):
+        testvm.neutralize_copy(cfg, h, "AUTRE")
+
+
+def test_switchover(cfg, monkeypatch):
+    from odooguard import config as config_mod
+    from odooguard import notify
+    from odooguard.history import History
+    h = History(cfg.history_db)
+    _copies_state(cfg, h, [{"name": "LNHC_Prod_2025_copie_X", "neutralized": True, "reversible": True},
+                           {"name": "VIEILLE", "neutralized": True, "reversible": False}])
+    calls, sent = [], []
+
+    class FakeAgent:
+        def __init__(self, t):
+            self.t = t
+
+        def call(self, verb, *a, **k):
+            calls.append((self.t.name, verb))
+            raise OdooGuardError("ssh: connect to host 192.168.8.80 port 22: No route to host", "command")
+
+        def call_json(self, verb, *a, **k):
+            calls.append((self.t.name, verb, *a))
+            if verb == "db-unneutralize":
+                return {"restored": {"ir_cron": 12}, "notes": []}
+            if verb == "db-promote":
+                return {"promoted": a[1], "previous": ""}
+            return {"production": True}
+    monkeypatch.setattr(testvm, "Agent", FakeAgent)
+    monkeypatch.setattr(testvm, "agent_update", lambda t: None)
+    monkeypatch.setattr(notify, "dispatch", lambda *a, **k: sent.append(a[1:3]))
+    with pytest.raises(OdooGuardError, match="sans instantané"):
+        testvm.switchover(cfg, h, "VIEILLE")
+    res = testvm.switchover(cfg, h, "LNHC_Prod_2025_copie_X", rename_to="LNHC_Prod_2025",
+                            base_url="https://odoo.lnhc.dz", actor="ada")
+    assert calls == [("odoo", "odoo-stop"),
+                     ("testvm", "db-unneutralize", "LNHC_Prod_2025_copie_X", "--base-url=https://odoo.lnhc.dz"),
+                     ("testvm", "db-promote", "LNHC_Prod_2025_copie_X", "LNHC_Prod_2025"),
+                     ("testvm", "vm-set-production")]
+    assert "injoignable" in res["steps"][0] and res["db"] == "LNHC_Prod_2025"
+    sw = h.kv_get("switchover")
+    assert sw["active"] and sw["db"] == "LNHC_Prod_2025" and sw["by"] == "ada"
+    assert sent and sent[0][0] == "critical"
+    fresh = config_mod.load(cfg.path)
+    assert fresh.targets["testvm"].is_production  # plus jamais de copie de test dessus
+    with pytest.raises(OdooGuardError, match="production"):
+        testvm.test_target(fresh, "testvm")
+
+
+def test_agent_switch_verbs_refused_on_production(tmp_path):
+    conf = tmp_path / "agent.conf"
+    conf.write_text("ALLOW_TEST_DROP=no\n")
+    script = tmp_path / "agent"
+    script.write_text(open(os.path.join(ROOT, "server", "odooguard-agent")).read()
+                      .replace("CONF=/etc/odooguard-agent.conf", f"CONF={conf}"))
+    for cmd in ("db-unneutralize LNHC_Prod_2025", "vm-set-production"):
+        r = subprocess.run(["bash", str(script)], env={**os.environ, "SSH_ORIGINAL_COMMAND": cmd},
+                           capture_output=True, text=True, timeout=30)
+        assert r.returncode == 1 and "réservé à la VM de test" in r.stderr
+    for cmd, msg in (("odoo-events LNHC=abc", "horodatage invalide"), ("odoo-events --model=Bad", "modèle invalide")):
+        r = subprocess.run(["bash", str(script)], env={**os.environ, "SSH_ORIGINAL_COMMAND": cmd},
+                           capture_output=True, text=True, timeout=30)
+        assert r.returncode == 1 and msg in r.stderr

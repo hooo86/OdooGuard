@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Activité Odoo : réglages{% endblock %}
+{% block page_title %}Activité Odoo : réglages et destinataires{% endblock %}
+{% block page_subtitle %}Quels événements surveiller, qui prévenir et par quel canal.{% endblock %}
+{% block page_actions %}<a class="button" href="/activite">{{ icon('monitoring') }}Journal de l'activité</a>{% endblock %}
+{% block content %}
+{% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+{% set cur = form or {'enabled': oe.enabled, 'notify_default': oe.notify_default, 'models': ', '.join(oe.models), 'payment_min_amount': '%g' % oe.payment_min_amount, 'events': oe.events or events.keys()|list} %}
+
+<section class="card wizard wizard-wide">
+  <h2>{{ icon('group') }}Groupes de destinataires</h2>
+  <p class="small">Chaque groupe reçoit les types d'événements cochés, sur ses canaux (e-mail, Telegram), à ses propres adresses
+    (à défaut : celles de <a href="/notifications">Réglages → Notifications</a>). Les événements d'un même relevé sont regroupés en un seul message par groupe.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Groupe</th><th>Canaux</th><th>Destinataires</th><th>Événements</th><th>Bases</th><th class="actions-col"><span class="visually-hidden">Actions</span></th></tr></thead>
+    <tbody>
+    {% for g in oe.groups.values() %}
+      <tr {% if not g.enabled %}class="acked"{% endif %}><td><strong>{{ g.label }}</strong>{% if not g.enabled %} <span class="small muted">(suspendu)</span>{% endif %}<div class="small muted">{{ g.name }}</div></td>
+        <td>{{ g.channels|join(', ') }}</td>
+        <td class="small">{{ g.emails|join(', ') or ('e-mail par défaut' if 'email' in g.channels else '') }}{% if 'telegram' in g.channels %}<div>Telegram : {{ g.telegram_chat_ids|join(', ') or 'conversations par défaut' }}</div>{% endif %}</td>
+        <td class="small">{% for k in g.events %}{{ events[k][0] if k in events else k }}{{ ', ' if not loop.last }}{% endfor %}</td>
+        <td class="small">{{ g.databases|join(', ') or 'toutes' }}</td>
+        <td class="row-actions"><a class="button btn-compact" href="/activite/groupe?name={{ g.name }}">Modifier</a></td></tr>
+    {% else %}<tr><td colspan="6" class="muted">Aucun groupe : les événements vont aux destinataires par défaut (si coché ci-dessous).</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+  <div class="actions"><a class="button primary" href="/activite/groupe">{{ icon('person_add') }}Nouveau groupe</a></div>
+</section>
+
+<form method="post" action="/activite/reglages" class="card wizard wizard-wide">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <h2>{{ icon('settings') }}Surveillance</h2>
+  <label class="choice"><input type="checkbox" name="enabled" value="1" {% if cur.enabled %}checked{% endif %}>
+    <span><strong>Surveiller l'activité Odoo</strong> (relevé toutes les 5 minutes, lecture seule)</span></label>
+  <label class="choice"><input type="checkbox" name="notify_default" value="1" {% if cur.notify_default %}checked{% endif %}>
+    <span>Événement auquel aucun groupe n'est abonné : l'envoyer aux destinataires par défaut (type « Activité Odoo » des notifications)</span></label>
+  <label>Encaissements et décaissements signalés à partir de (montant)
+    <input name="payment_min_amount" value="{{ cur.payment_min_amount }}" inputmode="decimal"></label>
+  <label>Modèles supplémentaires à surveiller (noms techniques, séparés par des virgules)
+    <input name="models" value="{{ cur.models }}" placeholder="ex. hr.contract.line, hr.salary.rule"></label>
+  <p class="small muted">Les contrats (<code>hr.contract</code>) sont toujours surveillés champ par champ (salaire de base, dates, état, rubriques
+    stockées sur le contrat). Si les rubriques de paie sont des lignes à part (module de paie LNHC), ajouter ici leur modèle : création,
+    modification et suppression de chaque ligne seront signalées. Nom technique : Odoo, mode développeur, Paramètres → Technique → Modèles.</p>
+  <fieldset>
+    <legend>Types d'événements notifiés</legend>
+    {% for fam, lib in families.items() %}
+    <p class="small"><strong>{{ lib }}</strong></p>
+    {% for k, v in events.items() if v[2] == fam %}
+    <label class="choice"><input type="checkbox" name="events" value="{{ k }}" {% if k in cur.events %}checked{% endif %}>
+      <span>{{ v[0] }} <span class="small muted">({{ {'info': 'information', 'warning': 'avertissement', 'critical': 'critique'}[v[1]] }})</span></span></label>
+    {% endfor %}
+    {% endfor %}
+    <p class="small muted">Non coché : toujours enregistré dans le journal de l'activité, mais jamais envoyé.</p>
+  </fieldset>
+  <div class="actions"><button type="submit" class="primary">Enregistrer</button></div>
+</form>
+{% endblock %}

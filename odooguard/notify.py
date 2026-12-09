@@ -35,10 +35,11 @@ from odooguard.util import fmt_age
 
 log = logging.getLogger("odooguard")
 
-LEVELS = {"ok": 0, "warning": 1, "critical": 2}
-LEVEL_FR = {"ok": "OK", "warning": "AVERTISSEMENT", "critical": "CRITIQUE"}
-ICON = {"ok": "✅", "warning": "⚠️", "critical": "🛑"}
-LEVEL_TO_SYSLOG = {"critical": syslog.LOG_CRIT, "warning": syslog.LOG_WARNING, "ok": syslog.LOG_INFO}
+LEVELS = {"ok": 0, "info": 0, "warning": 1, "critical": 2}
+LEVEL_FR = {"ok": "OK", "info": "INFORMATION", "warning": "AVERTISSEMENT", "critical": "CRITIQUE"}
+ICON = {"ok": "✅", "info": "ℹ️", "warning": "⚠️", "critical": "🛑"}
+LEVEL_TO_SYSLOG = {"critical": syslog.LOG_CRIT, "warning": syslog.LOG_WARNING, "ok": syslog.LOG_INFO,
+                   "info": syslog.LOG_INFO}
 
 _cfg = None
 _history = None
@@ -61,9 +62,12 @@ def _read_secret(path: str) -> str:
 class Channel:
     name = "?"
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, to: list[str] | None = None, chats: list[str] | None = None):
         self.cfg = cfg
         self.a = cfg.alerts
+        # Destinataires propres à un groupe (activité Odoo) ; à défaut ceux des réglages
+        self.to = to or cfg.alerts.mail_to
+        self.chats = chats or cfg.alerts.telegram_chat_ids
 
     def send(self, level: str, title: str, body: str) -> None:  # pragma: no cover
         raise NotImplementedError
@@ -83,12 +87,12 @@ class EmailChannel(Channel):
 
     def send(self, level, title, body):
         a = self.a
-        if not (a.smtp_host and a.mail_from and a.mail_to):
+        if not (a.smtp_host and a.mail_from and self.to):
             raise RuntimeError("SMTP non configuré ([smtp] host, from, to)")
         msg = EmailMessage()
         msg["Subject"] = f"[OdooGuard {self.cfg.site}] {LEVEL_FR.get(level, level)} : {title}"
         msg["From"] = a.mail_from
-        msg["To"] = ", ".join(a.mail_to)
+        msg["To"] = ", ".join(self.to)
         msg["Date"] = formatdate(localtime=True)
         msg["Message-ID"] = make_msgid(domain="odooguard.local")
         msg["X-OdooGuard-Level"] = level
@@ -117,7 +121,7 @@ class TelegramChannel(Channel):
     def send(self, level, title, body):
         a = self.a
         token = _read_secret(a.telegram_token_file)
-        if not token or not a.telegram_chat_ids:
+        if not token or not self.chats:
             raise RuntimeError("Telegram non configuré ([telegram] token_file, chat_ids)")
         text = f"{ICON.get(level, '')} OdooGuard {self.cfg.site} - {LEVEL_FR.get(level, level)}\n{title}\n\n{body}"
         handlers = []
@@ -125,7 +129,7 @@ class TelegramChannel(Channel):
             handlers.append(urllib.request.ProxyHandler({"https": a.https_proxy}))
         opener = urllib.request.build_opener(*handlers)
         url = f"{a.telegram_api.rstrip('/')}/bot{token}/sendMessage"
-        for chat in a.telegram_chat_ids:
+        for chat in self.chats:
             data = urllib.parse.urlencode({"chat_id": chat, "text": text[:4000],
                                            "disable_web_page_preview": "true"}).encode()
             req = urllib.request.Request(url, data=data, method="POST")
@@ -172,6 +176,27 @@ def dispatch(cfg, level: str, title: str, body: str, *, key: str = "event",
         except Exception as exc:  # noqa: BLE001 - un canal ne doit jamais faire tomber l'appelant
             results[name] = f"erreur : {exc}"[:300]
             log.error("alerte %s non envoyée : %s", name, exc)
+    if history is not None:
+        try:
+            history.notification_log(key, level, title, results, body)
+        except Exception as exc:  # noqa: BLE001
+            log.error("journal des notifications : %s", exc)
+    return results
+
+
+def send_to(cfg, level: str, title: str, body: str, *, channels: list[str], emails: list[str] | None = None,
+            chat_ids: list[str] | None = None, history=None, key: str = "group") -> dict:
+    """Envoi à un groupe de destinataires (activité Odoo) : ses canaux, ses adresses,
+    ses conversations Telegram ; le journal système reçoit tout. Pas de niveau minimal :
+    le groupe a choisi les événements qu'il reçoit."""
+    results: dict[str, str] = {}
+    for name in ["journal"] + [c for c in channels if c in ("email", "telegram")]:
+        try:
+            CHANNELS[name](cfg, to=emails, chats=chat_ids).send(level, title, body)
+            results[name] = "ok"
+        except Exception as exc:  # noqa: BLE001
+            results[name] = f"erreur : {exc}"[:300]
+            log.error("notification %s (%s) non envoyée : %s", key, name, exc)
     if history is not None:
         try:
             history.notification_log(key, level, title, results, body)

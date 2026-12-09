@@ -15,6 +15,7 @@ import glob
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -37,8 +38,9 @@ STALE_AFTER = 15 * 60
 PAGE_SIZES = (25, 50, 100, 200)
 PERIODS = {"24h": ("Dernières 24 h", 86400), "7j": ("7 derniers jours", 7 * 86400),
            "30j": ("30 derniers jours", 30 * 86400), "90j": ("90 derniers jours", 90 * 86400)}
-LEVEL_FR = {"ok": "OK", "warning": "Avertissement", "critical": "Critique", "unknown": "Inconnu"}
-LEVEL_ICON = {"ok": "✓", "warning": "!", "critical": "✕", "unknown": "?"}
+LEVEL_FR = {"ok": "OK", "info": "Information", "warning": "Avertissement", "critical": "Critique",
+            "unknown": "Inconnu"}
+LEVEL_ICON = {"ok": "✓", "info": "i", "warning": "!", "critical": "✕", "unknown": "?"}
 COMPONENT_FR = {
     "wal": "Flux WAL (base, temps réel)", "db": "Base PostgreSQL (pgBackRest)",
     "files": "Filestore / modules / config (restic)", "alerting": "Chaîne d'alerte",
@@ -127,6 +129,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         return templates.TemplateResponse(
             request, name, status_code=status, context={"user": user, "role": role_of(user), "now_ts": time.time(),
                                                          "alerts_count": len(history.alerts_active()) if user else 0,
+                                                         "switchover": history.kv_get("switchover") if user else None,
                             "csrf": auth.csrf_token(secret, session) if session else "", **ctx})
 
     def per_page(request: Request, key: str, param: str, default: int) -> int:
@@ -545,6 +548,130 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         return page(request, "audit.html", user=user, rows=rows, total=total, page_no=page_no, pages=pages,
                     page_url=page_url, f=f, facets=history.audit_facets(), periods=PERIODS, sizes=PAGE_SIZES,
                     error=error, first=(page_no - 1) * size + 1 if total else 0, last=min(total, page_no * size))
+
+    # ------------------------------------------------------------ activité Odoo
+    @app.get("/activite", response_class=HTMLResponse)
+    def activite(request: Request, family: str = "", kind: str = "", fdb: str = "", level: str = "",
+                 period: str = "7j", date_from: str = "", date_to: str = "", q: str = "", page_no: int = 1):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        from urllib.parse import urlencode
+
+        from odooguard.odooevents import EVENTS, FAMILIES
+        size = per_page(request, "activite", "size", 50)
+        c = fresh_cfg()
+        error = None
+        since, until = 0.0, None
+        if period in PERIODS:
+            since = time.time() - PERIODS[period][1]
+        try:
+            if date_from:
+                since = dt.datetime.strptime(date_from, "%Y-%m-%d").timestamp()
+            if date_to:
+                until = (dt.datetime.strptime(date_to, "%Y-%m-%d") + dt.timedelta(days=1)).timestamp()
+        except ValueError:
+            error = "date invalide (format attendu : AAAA-MM-JJ)"
+        family = family if family in FAMILIES else ""
+        kind = kind if kind in EVENTS else ""
+        kinds = (kind,) if kind else tuple(k for k, v in EVENTS.items() if v[2] == family) if family else ()
+        level = level if level in ("info", "warning", "critical") else ""
+        fdb = fdb if fdb in c.databases else ""
+        q = q.strip()[:100]
+        filt = dict(until=until, kinds=kinds, db=fdb, level=level, text=q)
+        _, total = history.odoo_events_search(since, **filt, limit=1)
+        pages = max(1, -(-total // size))
+        page_no = min(max(1, page_no), pages)
+        rows, total = history.odoo_events_search(since, **filt, limit=size, offset=(page_no - 1) * size)
+        f = {"family": family, "kind": kind, "fdb": fdb, "level": level, "period": period, "date_from": date_from,
+             "date_to": date_to, "q": q, "size": size}
+
+        def page_url(n: int) -> str:
+            return "/activite?" + urlencode({**{k: v for k, v in f.items() if v not in ("", None, 50)},
+                                             "page_no": n})
+        counts = history.odoo_events_counts(time.time() - 86400)
+        fam24 = {fam: sum(n for k, n in counts.items() if EVENTS.get(k, ("", "", ""))[2] == fam) for fam in FAMILIES}
+        status = history.kv_get("odoo_events_since") or {}
+        return page(request, "activite.html", user=user, rows=rows, total=total, page_no=page_no, pages=pages,
+                    page_url=page_url, f=f, periods=PERIODS, sizes=PAGE_SIZES, error=error, events=EVENTS,
+                    families=FAMILIES, fam24=fam24, databases=c.databases, oe=c.odoo_events,
+                    last_read=max(status.values()) + 120 if status else None,
+                    first=(page_no - 1) * size + 1 if total else 0, last=min(total, page_no * size))
+
+    @app.get("/activite/reglages", response_class=HTMLResponse)
+    def activite_reglages(request: Request):
+        user, role, err = require(request, "admin")
+        if err:
+            return err
+        from odooguard.odooevents import EVENTS, FAMILIES
+        c = fresh_cfg()
+        return page(request, "activite_reglages.html", user=user, oe=c.odoo_events, events=EVENTS, families=FAMILIES,
+                    alerts=c.alerts, form=None)
+
+    @app.post("/activite/reglages")
+    async def activite_reglages_post(request: Request):
+        raw = await request.form()
+        user, role, err = require(request, "admin", raw.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        from odooguard.odooevents import EVENTS, FAMILIES
+        params = {"enabled": raw.get("enabled") == "1", "notify_default": raw.get("notify_default") == "1",
+                  "models": str(raw.get("models") or "")[:1000],
+                  "payment_min_amount": str(raw.get("payment_min_amount") or "0")[:30],
+                  "events": [str(e) for e in raw.getlist("events")][:50]}
+        try:
+            settings.validate_odoo_events(params)
+        except OdooGuardError as exc:
+            c = fresh_cfg()
+            return page(request, "activite_reglages.html", user=user, oe=c.odoo_events, events=EVENTS,
+                        families=FAMILIES, alerts=c.alerts, form=params, error=str(exc))
+        return queue(request, user, role, "odooevents-save", params, target="activite")
+
+    @app.get("/activite/groupe", response_class=HTMLResponse)
+    def activite_groupe(request: Request, name: str = ""):
+        user, role, err = require(request, "admin")
+        if err:
+            return err
+        from odooguard.odooevents import EVENTS, FAMILIES
+        c = fresh_cfg()
+        g = c.odoo_events.groups.get(name[:31])
+        v = ({"name": g.name, "label": g.label, "emails": ", ".join(g.emails),
+              "telegram_chat_ids": ", ".join(g.telegram_chat_ids), "channels": g.channels, "events": g.events,
+              "databases": g.databases, "enabled": g.enabled, "new": False} if g else
+             {"name": "", "label": "", "emails": "", "telegram_chat_ids": "", "channels": ["email"], "events": [],
+              "databases": [], "enabled": True, "new": True})
+        return page(request, "activite_groupe.html", user=user, v=v, events=EVENTS, families=FAMILIES,
+                    databases=c.databases, alerts=c.alerts)
+
+    @app.post("/activite/groupe")
+    async def activite_groupe_post(request: Request):
+        raw = await request.form()
+        user, role, err = require(request, "admin", raw.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        from odooguard.odooevents import EVENTS, FAMILIES
+        c = fresh_cfg()
+        action = str(raw.get("action") or "save")
+        name = str(raw.get("name") or "").strip().lower()[:31]
+        if action in ("delete", "test"):
+            if name not in c.odoo_events.groups:
+                return page(request, "error.html", user=user, status_code=404, message="groupe inconnu")
+            return queue(request, user, role, f"group-{action}", {"name": name}, target=f"groupe:{name}")
+        params = {"name": name, "new": raw.get("new") == "1", "label": str(raw.get("label") or "")[:60],
+                  "emails": str(raw.get("emails") or "")[:2000],
+                  "telegram_chat_ids": str(raw.get("telegram_chat_ids") or "")[:500],
+                  "channels": [str(x) for x in raw.getlist("channels")][:2],
+                  "events": [str(x) for x in raw.getlist("events")][:50],
+                  "databases": [str(x) for x in raw.getlist("databases")][:20],
+                  "enabled": raw.get("enabled") == "1"}
+        try:
+            settings.validate_group(c, params)
+        except OdooGuardError as exc:
+            return page(request, "activite_groupe.html", user=user, v=params, events=EVENTS, families=FAMILIES,
+                        databases=c.databases, alerts=c.alerts, error=str(exc))
+        return queue(request, user, role, "group-save", params, target=f"groupe:{name}")
 
     # ------------------------------------------------------------ API
     @app.get("/healthz")
@@ -1293,6 +1420,83 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         if not names:
             return vm_page(request, user, fresh_cfg(), vm, error="cocher au moins une base à supprimer")
         return queue(request, user, role, "testvm-drop", {"names": names, "vm": vm}, target=f"vm-test:{vm}")
+
+    @app.post("/vm-test/neutralize")
+    async def vm_test_neutralize(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "operateur", form.get("csrf", ""))
+        if err:
+            return err
+        vm, db = vm_of(form), str(form.get("db") or "")[:63]
+        return queue(request, user, role, "testvm-neutralize", {"vm": vm, "db": db}, target=f"vm-test:{vm}:{db}")
+
+    def switch_context(c: Config, vm: str, db: str) -> dict:
+        from odooguard.testvm import kv_copies
+        copies = history.kv_get(kv_copies(vm)) or {}
+        info = next((d for d in copies.get("databases", []) if d.get("name") == db), None)
+        prod = next((p for p in sorted(c.databases, key=len, reverse=True) if db.startswith(p)), None)
+        t = c.targets.get(vm)
+        return {"vm": vm, "db": db, "info": info, "t": t, "prod_guess": prod or (c.databases[0] if c.databases else ""),
+                "source_host": c.source.host, "databases": c.databases}
+
+    @app.get("/vm-test/switch", response_class=HTMLResponse)
+    def vm_switch(request: Request, vm: str = "", db: str = ""):
+        user, role, err = require(request, "admin")
+        if err:
+            return err
+        c = fresh_cfg()
+        if vm[:31] not in [x["name"] for x in vm_list(c)]:
+            return vm_page(request, user, c, None, error=f"VM de test inconnue : {vm!r}")
+        return page(request, "vm_switch.html", user=user, s=switch_context(c, vm[:31], db[:63]), form={})
+
+    @app.post("/vm-test/switch")
+    async def vm_switch_post(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        c = fresh_cfg()
+        vm, db = vm_of(form), str(form.get("db") or "")[:63]
+        if vm not in [x["name"] for x in vm_list(c)]:
+            return vm_page(request, user, c, None, error=f"VM de test inconnue : {vm!r}")
+        params = {"vm": vm, "db": db, "rename_to": str(form.get("rename_to") or "").strip()[:63],
+                  "stop_source": form.get("stop_source") == "1", "legacy": form.get("legacy") == "1",
+                  "base_url": str(form.get("base_url") or "").strip()[:200], "confirm": str(form.get("confirm") or "")}
+        error = None
+        if params["confirm"] != db:
+            error = f"pour confirmer, saisir exactement le nom de la base : {db}"
+        elif params["base_url"] and not re.match(r"^https?://[A-Za-z0-9.:/_-]+$", params["base_url"]):
+            error = "adresse publique invalide (ex. https://odoo.lnhc.dz)"
+        elif params["rename_to"]:
+            from odooguard.restore import validate_db_name
+            try:
+                validate_db_name(params["rename_to"])
+            except OdooGuardError as exc:
+                error = str(exc)
+        if error:
+            return page(request, "vm_switch.html", user=user, s=switch_context(c, vm, db), form=form, error=error)
+        return queue(request, user, role, "testvm-switchover", params, target=f"vm-test:{vm}:{db}")
+
+    @app.get("/vm-test/switch/done", response_class=HTMLResponse)
+    def vm_switch_done(request: Request):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        c = fresh_cfg()
+        return page(request, "vm_switch_done.html", user=user, sw=history.kv_get("switchover") or {},
+                    source_host=c.source.host)
+
+    @app.post("/vm-test/switch/clear")
+    async def vm_switch_clear(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        sw = history.kv_get("switchover") or {}
+        if sw.get("active"):
+            history.kv_put("switchover", {**sw, "active": False, "closed_at": time.time(), "closed_by": user})
+            history.audit("switchover-clear", f"{sw.get('vm')}:{sw.get('db')}", "success", {"ip": client_ip(request), "user": user})
+        return go(request, "/vm-test/switch/done")
 
     @app.post("/vm-test/save")
     async def vm_test_save(request: Request):

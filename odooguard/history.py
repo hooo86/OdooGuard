@@ -48,6 +48,24 @@ CREATE TABLE IF NOT EXISTS security_events (
 CREATE INDEX IF NOT EXISTS security_events_ts ON security_events(ts);
 CREATE INDEX IF NOT EXISTS security_events_kind ON security_events(kind, ts);
 
+-- Activité Odoo : modules, employés, contrats, paie, factures, paiements (relevés comparés)
+CREATE TABLE IF NOT EXISTS odoo_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          REAL NOT NULL,          -- heure de l'événement (ou du relevé qui l'a constaté)
+    db          TEXT,
+    kind        TEXT NOT NULL,          -- module_installed, contract_wage, invoice_reset...
+    family      TEXT,                   -- modules, rh, paie, compta, autres
+    level       TEXT,                   -- info, warning, critical
+    model       TEXT,
+    res_id      INTEGER,
+    record      TEXT,                   -- libellé de l'enregistrement (facture, employé...)
+    actor       TEXT,                   -- compte Odoo auteur (s'il est connu)
+    detail      TEXT,
+    notified    TEXT                    -- groupes prévenus
+);
+CREATE INDEX IF NOT EXISTS odoo_events_ts ON odoo_events(ts);
+CREATE INDEX IF NOT EXISTS odoo_events_kind ON odoo_events(kind, ts);
+
 CREATE TABLE IF NOT EXISTS kv (
     key         TEXT PRIMARY KEY,
     value       TEXT,
@@ -355,6 +373,52 @@ class History:
             rows = c.execute(f"SELECT * FROM security_events{clause} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
                              [*args, max(1, min(limit, 500)), max(0, offset)]).fetchall()
         return [dict(r) for r in rows], total
+
+    # ------------------------------------------------------------ activité Odoo
+    def odoo_events_add(self, events: list[dict]) -> int:
+        if not events:
+            return 0
+        keys = ("ts", "db", "kind", "family", "level", "model", "res_id", "record", "actor", "detail", "notified")
+        with self._conn() as c:
+            c.executemany(f"INSERT INTO odoo_events({', '.join(keys)}) VALUES ({', '.join(':' + k for k in keys)})",
+                          [{k: e.get(k) for k in keys} for e in events])
+        return len(events)
+
+    def odoo_events_search(self, since: float, *, until: float | None = None, kinds: tuple[str, ...] = (),
+                           db: str = "", level: str = "", text: str = "", limit: int = 50,
+                           offset: int = 0) -> tuple[list[dict], int]:
+        where, args = ["ts >= ?"], [since]
+        if until:
+            where.append("ts < ?")
+            args.append(until)
+        if kinds:
+            where.append(f"kind IN ({','.join('?' * len(kinds))})")
+            args += list(kinds)
+        if db:
+            where.append("db = ?")
+            args.append(db)
+        if level:
+            where.append("level = ?")
+            args.append(level)
+        if text:
+            like = "%" + text.replace("%", "") + "%"
+            where.append("(record LIKE ? OR actor LIKE ? OR detail LIKE ? OR model LIKE ?)")
+            args += [like] * 4
+        clause = " WHERE " + " AND ".join(where)
+        with self._conn() as c:
+            total = c.execute(f"SELECT COUNT(*) FROM odoo_events{clause}", args).fetchone()[0]
+            rows = c.execute(f"SELECT * FROM odoo_events{clause} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
+                             [*args, max(1, min(limit, 500)), max(0, offset)]).fetchall()
+        return [dict(r) for r in rows], total
+
+    def odoo_events_counts(self, since: float) -> dict[str, int]:
+        with self._conn() as c:
+            return {r[0]: r[1] for r in c.execute(
+                "SELECT kind, count(*) FROM odoo_events WHERE ts >= ? GROUP BY kind", (since,))}
+
+    def odoo_events_purge(self, older_than: float) -> None:
+        with self._conn() as c:
+            c.execute("DELETE FROM odoo_events WHERE ts < ?", (older_than,))
 
     def security_count(self, since: float, kind: str) -> int:
         with self._conn() as c:

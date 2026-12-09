@@ -20,7 +20,8 @@ if command -v psql >/dev/null && runuser -u postgres -- psql -XAtc "show archive
     echo "REFUS : cette machine archive ses WAL avec pgBackRest, c'est la PRODUCTION" >&2; exit 1
 fi
 
-for f in odooguard-agent odooguard-provision; do
+for f in odooguard-agent odooguard-provision odooguard-odoo; do
+    [[ -f "$HERE/$f" ]] || continue
     install -m 755 "$HERE/$f" "/usr/local/sbin/.$f.new"
     mv -f "/usr/local/sbin/.$f.new" "/usr/local/sbin/$f"
 done

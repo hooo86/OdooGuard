@@ -40,6 +40,7 @@ NOTIFY_CATEGORIES = {
     "intrusion": "Connexions Odoo échouées au-delà du seuil",
     "debit": "Débit des NAS : copie nettement plus lente que d'habitude (NAS ou réseau dégradé)",
     "comptes": "Comptes Odoo créés, supprimés, archivés",
+    "metier": "Activité Odoo (modules, paie, factures, paiements...) sans groupe de destinataires dédié",
     "test": "Rapport du test de restauration hebdomadaire",
 }
 
@@ -177,6 +178,32 @@ class MonitoringSettings:
 
 
 @dataclass
+class RecipientGroup:
+    """Groupe de destinataires des événements d'activité Odoo (section [groupe:<nom>])."""
+
+    name: str
+    label: str = ""
+    emails: list[str] = field(default_factory=list)  # vide = destinataires e-mail par défaut
+    telegram_chat_ids: list[str] = field(default_factory=list)  # vide = conversations par défaut
+    channels: list[str] = field(default_factory=lambda: ["email"])  # email, telegram
+    events: list[str] = field(default_factory=list)  # types d'événements reçus
+    databases: list[str] = field(default_factory=list)  # vide = toutes les bases
+    enabled: bool = True
+
+
+@dataclass
+class OdooEventsSettings:
+    """Supervision de l'activité Odoo (section [odoo_events])."""
+
+    enabled: bool = True
+    models: list[str] = field(default_factory=list)  # modèles supplémentaires (ex. rubriques de contrat)
+    payment_min_amount: float = 0.0  # encaissements / décaissements notifiés à partir de ce montant
+    notify_default: bool = True  # événement sans groupe : destinataires par défaut (type « metier »)
+    events: list[str] = field(default_factory=list)  # types notifiés (vide = tous)
+    groups: dict[str, RecipientGroup] = field(default_factory=dict)
+
+
+@dataclass
 class Config:
     path: str
     site: str = "LNHC"
@@ -228,6 +255,7 @@ class Config:
     web: WebSettings = field(default_factory=WebSettings)
     restore_test: RestoreTestSettings = field(default_factory=RestoreTestSettings)
     monitoring: MonitoringSettings = field(default_factory=MonitoringSettings)
+    odoo_events: OdooEventsSettings = field(default_factory=OdooEventsSettings)
 
     # ------------------------------------------------------------------ accès
     def target(self, name: str) -> Target:
@@ -446,8 +474,25 @@ def load(path: str | None = None, *, strict_perms: bool = True) -> Config:
     if not 1 <= m.disk_warn_pct < m.disk_crit_pct <= 100:
         raise ConfigError("[monitoring] il faut 1 ≤ disk_warn_pct < disk_crit_pct ≤ 100")
 
+    oe = cfg.odoo_events
+    oe.enabled = r.bool("odoo_events", "enabled", oe.enabled)
+    oe.models = _split(r.get("odoo_events", "models", "") or "")
+    oe.payment_min_amount = r.float("odoo_events", "payment_min_amount", oe.payment_min_amount)
+    oe.notify_default = r.bool("odoo_events", "notify_default", oe.notify_default)
+    oe.events = _split(r.get("odoo_events", "events", "") or "")
+
     for section in cp.sections():
-        if section.startswith("target:"):
+        if section.startswith("groupe:"):
+            name = section.split(":", 1)[1]
+            oe.groups[name] = RecipientGroup(
+                name=name, label=r.get(section, "label", name) or name,
+                emails=_split(r.get(section, "emails", "") or ""),
+                telegram_chat_ids=_split(r.get(section, "telegram_chat_ids", "") or ""),
+                channels=[c for c in _split(r.get(section, "channels", "email") or "") if c in ("email", "telegram")],
+                events=_split(r.get(section, "events", "") or ""),
+                databases=_split(r.get(section, "databases", "") or ""),
+                enabled=r.bool(section, "enabled", True))
+        elif section.startswith("target:"):
             name = section.split(":", 1)[1]
             cfg.targets[name] = _target_from_section(r, section, name)
         elif section.startswith("destination:"):

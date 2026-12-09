@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Basculer la production{% endblock %}
+{% block page_title %}Basculer la production sur la VM{% endblock %}
+{% block page_subtitle %}Plan de secours : server01 en panne, la base « {{ s.db }} » de {{ (s.t.label if s.t else '') or s.vm }} devient la production.{% endblock %}
+{% block content %}
+{% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+{% if not s.info %}
+<p class="banner banner-critical">Base « {{ s.db }} » absente de la dernière liste de la VM : <a href="/vm-test?vm={{ s.vm }}">actualiser la liste</a> d'abord.</p>
+{% else %}
+<section class="card wizard">
+  <h2>{{ icon('info') }}Ce qui va se passer</h2>
+  <ol class="small">
+    <li><strong>Odoo arrêté sur server01</strong> ({{ s.source_host }}) s'il répond encore : deux productions enverraient les mêmes courriels et lanceraient deux fois les tâches planifiées.</li>
+    <li><strong>Fin de la neutralisation</strong> de la base : tâches planifiées, serveurs de messagerie, moyens de paiement et transporteurs remis comme en production ; le bandeau rouge disparaît ; la base est ouverte à Odoo.
+      {% if s.info.neutralized and s.info.reversible %}<span class="badge badge-ok">réversible</span> : exactement l'état d'avant la neutralisation.
+      {% elif s.info.neutralized %}<span class="badge badge-warning">neutralisée sans instantané</span> (ancienne version d'OdooGuard) : seul un rétablissement générique est possible, ci-dessous.
+      {% else %}<span class="badge badge-ok">non neutralisée</span> : rien à rétablir.{% endif %}</li>
+    <li><strong>Renommage</strong> sous le nom de production si demandé (une base existante de ce nom est renommée, jamais supprimée).</li>
+    <li><strong>VM protégée comme une production</strong> : plus aucune suppression de base ni test de restauration dessus ; OdooGuard la déclare comme cible de production.</li>
+    <li><strong>Notification</strong> critique et bandeau sur le tableau de bord avec ce qu'il reste à faire (adresse des utilisateurs, sauvegardes).</li>
+  </ol>
+</section>
+<form method="post" action="/vm-test/switch" class="card wizard" hx-post="/vm-test/switch"
+      hx-confirm="Mettre « {{ s.db }} » en production sur {{ (s.t.label if s.t else '') or s.vm }} ? Odoo sera arrêté sur server01 s'il répond.">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vm" value="{{ s.vm }}">
+  <input type="hidden" name="db" value="{{ s.db }}">
+  <fieldset>
+    <legend>Nom de la base en production</legend>
+    <label class="choice"><input type="radio" name="rename_to" value="" {% if not form.rename_to and not s.prod_guess %}checked{% endif %}>
+      <span>Garder <code>{{ s.db }}</code></span></label>
+    {% for d in s.databases %}
+    <label class="choice"><input type="radio" name="rename_to" value="{{ d }}" {% if (form.rename_to or s.prod_guess) == d %}checked{% endif %}>
+      <span>Renommer en <code>{{ d }}</code> (nom de production : liens, favoris et applications mobiles continuent de marcher)</span></label>
+    {% endfor %}
+  </fieldset>
+  <fieldset>
+    <legend>Options</legend>
+    <label class="choice"><input type="checkbox" name="stop_source" value="1" {% if form.stop_source or not form %}checked{% endif %}>
+      <span>Arrêter Odoo sur server01 ({{ s.source_host }}) s'il répond</span></label>
+    {% if s.info.neutralized and not s.info.reversible %}
+    <label class="choice"><input type="checkbox" name="legacy" value="1" {% if form.legacy %}checked{% endif %}>
+      <span><strong>Rétablissement générique</strong> : réactiver TOUTES les tâches planifiées et tous les serveurs de messagerie (y compris ceux désactivés volontairement en production) ; moyens de paiement à revoir dans Odoo</span></label>
+    {% endif %}
+    <label>Adresse publique d'Odoo (facultatif : liens des courriels, portail)
+      <input name="base_url" value="{{ form.base_url or '' }}" placeholder="https://odoo.lnhc.dz" pattern="https?://[A-Za-z0-9.:/_\-]+"></label>
+  </fieldset>
+  <fieldset>
+    <legend>Confirmation</legend>
+    <label>Saisir le nom de la base : <code>{{ s.db }}</code>
+      <input name="confirm" required autocomplete="off" value=""></label>
+  </fieldset>
+  <div class="actions"><a class="button" href="/vm-test?vm={{ s.vm }}">Annuler</a>
+    <button type="submit" class="danger">{{ icon('public') }}Basculer la production</button></div>
+</form>
+{% endif %}
+{% endblock %}

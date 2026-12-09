@@ -135,7 +135,7 @@ def bootstrap(cfg: Config, user: str, password: str, root_password: str = "", ta
     remote_dir = f"/tmp/odooguard-boot-{os.getpid()}"
     dest = f"{user}@{t.host}"
     files = [os.path.join(SERVER_DIR, f) for f in
-             ("odooguard-agent", "odooguard-provision", "odooguard-testvm-bootstrap")]
+             ("odooguard-agent", "odooguard-provision", "odooguard-odoo", "odooguard-testvm-bootstrap")]
     files += [os.path.join(CONF_DIR, "odooguard-agent.conf.example"), pub]
     for f in files:
         if not os.path.exists(f):
@@ -334,10 +334,14 @@ def inventory(cfg: Config) -> dict:
 
 def agent_update(target: Target) -> None:
     files = {}
-    for f in ("odooguard-agent", "odooguard-provision"):
+    for f in ("odooguard-agent", "odooguard-provision", "odooguard-odoo"):
         with open(os.path.join(SERVER_DIR, f), "rb") as fh:
             files[f] = fh.read()
-    _send(Agent(target), "agent-update", _tar(files), timeout=300)
+    out = _send(Agent(target), "agent-update", _tar(files), timeout=300)
+    if '"helper": true' not in out:
+        # Ancien agent : il ne connaît que deux fichiers ; le nouvel agent, maintenant en
+        # place, installe odooguard-odoo au second envoi
+        _send(Agent(target), "agent-update", _tar(files), timeout=300)
 
 
 def module_dirs(addons_path: str) -> list[str]:
@@ -535,3 +539,94 @@ def drop_copies(cfg: Config, history, names: list[str], target_name: str | None 
     if errors and not dropped:
         raise OdooGuardError(msg, "command")
     return {"message": msg, "dropped": dropped}
+
+
+# ------------------------------------------------------------------ neutralisation et bascule
+def _copy_info(history, t: Target, name: str) -> dict:
+    known = history.kv_get(kv_copies(t.name)) or {}
+    info = next((d for d in known.get("databases", []) if d.get("name") == name), None)
+    if info is None:
+        raise OdooGuardError(f"{name} : absente de la dernière liste des bases de {t.label or t.name} "
+                             "(actualiser la liste)", "usage")
+    return info
+
+
+def neutralize_copy(cfg: Config, history, name: str, target_name: str | None = None) -> dict:
+    """Neutralise une base de la VM de test (réversible : voir switchover)."""
+    t = test_target(cfg, target_name)
+    _copy_info(history, t, name)
+    res = _agent_ready(t).call_json("neutralize", name, timeout=1800)
+    snap = res.get("snapshot") or {}
+    list_copies(cfg, history, t.name)
+    msg = f"« {name} » neutralisée sur {t.label or t.name} : courriels, tâches planifiées et paiements coupés"
+    if snap.get("reversible"):
+        changed = ", ".join(f"{k} ({v})" for k, v in (snap.get("changed") or {}).items())
+        msg += f" ; réversible (changements notés : {changed or 'aucun'})"
+    else:
+        msg += " ; NON réversible (agent ou Odoo sans instantané : la bascule devra tout réactiver)"
+    if res.get("orphan_assets"):
+        msg += f" ; règles d'interface orphelines désactivées : {res['orphan_assets']}"
+    return {"message": msg, "db": name, "reversible": bool(snap.get("reversible"))}
+
+
+def switchover(cfg: Config, history, name: str, target_name: str | None = None, *, rename_to: str = "",
+               stop_source: bool = True, base_url: str = "", legacy: bool = False, actor: str = "") -> dict:
+    """Bascule de la production sur une base de la VM de test (server01 en panne).
+
+    1. Odoo arrêté sur server01 s'il répond (sinon : deux productions enverraient des courriels) ;
+    2. fin de la neutralisation (état d'avant rétabli, bandeau retiré, base ouverte à Odoo) ;
+    3. renommage éventuel sous le nom de production (l'ancienne base est renommée, jamais supprimée) ;
+    4. VM protégée comme une production (plus de suppression de base, ni de test de restauration) ;
+    5. OdooGuard : la VM devient une cible de production, bandeau sur le tableau de bord.
+    """
+    from odooguard import notify, settings
+    from odooguard.restore import validate_db_name
+    t = test_target(cfg, target_name)
+    info = _copy_info(history, t, name)
+    if info.get("neutralized") and not info.get("reversible") and not legacy:
+        raise OdooGuardError(f"{name} a été neutralisée sans instantané (ancienne version) : cocher le "
+                             "rétablissement générique, ou refaire la restauration", "usage")
+    if rename_to:
+        validate_db_name(rename_to)
+    if base_url and not re.match(r"^https?://[A-Za-z0-9.:/_-]+$", base_url):
+        raise OdooGuardError(f"adresse publique invalide : {base_url!r}", "usage")
+    steps: list[str] = []
+    agent = _agent_ready(t)
+    if stop_source:
+        try:
+            Agent(cfg.source).call("odoo-stop", timeout=120)
+            steps.append(f"Odoo arrêté sur {cfg.source.host}")
+        except OdooGuardError as exc:
+            steps.append(f"{cfg.source.host} injoignable ({str(exc).splitlines()[-1][:120]}) : s'assurer qu'Odoo "
+                         "n'y redémarre pas")
+        log.info("%s", steps[-1])
+    args = [name] + (["--legacy"] if legacy else []) + ([f"--base-url={base_url}"] if base_url else [])
+    res = agent.call_json("db-unneutralize", *args, timeout=1800)
+    restored = ", ".join(f"{k} ({v})" for k, v in (res.get("restored") or {}).items())
+    steps.append("fin de la neutralisation : " + (restored or "rien à rétablir") +
+                 ("" if not res.get("notes") else " ; " + " ; ".join(res["notes"])))
+    log.info("%s", steps[-1])
+    final = name
+    if rename_to and rename_to != name:
+        r = agent.call_json("db-promote", name, rename_to, timeout=1800)
+        final = rename_to
+        steps.append(f"base renommée {name} → {rename_to}" +
+                     (f" (ancienne {rename_to} conservée sous {r['previous']})" if r.get("previous") else ""))
+        log.info("%s", steps[-1])
+    agent.call_json("vm-set-production", timeout=120)
+    steps.append(f"{t.label or t.name} protégée comme une production (plus aucune suppression de base)")
+    log.info("%s", steps[-1])
+    note = settings.mark_target_production(cfg, t.name)
+    if note:
+        steps.append(note)
+    record = {"active": True, "vm": t.name, "vm_label": t.label or t.name, "host": t.host, "db": final,
+              "odoo_url": t.odoo_url, "base_url": base_url, "at": time.time(), "by": actor or "?",
+              "source_host": cfg.source.host, "steps": steps}
+    history.kv_put("switchover", record)
+    msg = (f"production basculée sur {t.label or t.name} ({t.host}), base {final} : rediriger les utilisateurs "
+           f"vers {base_url or t.odoo_url or t.host}")
+    notify.dispatch(cfg, "critical", f"bascule de la production sur {t.label or t.name}",
+                    msg + "\n\n" + "\n".join(f"- {s}" for s in steps) +
+                    "\n\nÀ faire : tableau de bord, bandeau « Production basculée ».",
+                    key="switchover", history=history, category="services")
+    return {"message": msg, "steps": steps, "db": final, "vm": t.name}

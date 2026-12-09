@@ -34,6 +34,7 @@
         {% endif %}
         <a href="/alerts" {% if section == 'alerts' %}aria-current="page"{% endif %}><span>{{ icon('notifications_active') }}Alertes</span>{% if alerts_count %}<span class="nav-badge" role="status" aria-label="{{ alerts_count }} alerte(s) active(s)">{{ alerts_count }}</span>{% endif %}</a>
         <a href="/securite" {% if section == 'securite' %}aria-current="page"{% endif %}><span>{{ icon('security') }}Sécurité Odoo</span></a>
+        <a href="/activite" {% if section == 'activite' %}aria-current="page"{% endif %}><span>{{ icon('monitoring') }}Activité Odoo</span></a>
         <a href="/audit" {% if section == 'audit' %}aria-current="page"{% endif %}><span>{{ icon('receipt_long') }}Audit</span></a>
         <a href="/reglages" {% if section in ('reglages', 'nas', 'notifications', 'utilisateurs', 'surveillance', 'bases', 'vm-test', 'retention') %}aria-current="page"{% endif %}><span>{{ icon('settings') }}Réglages</span></a>
       </nav>
@@ -59,6 +60,12 @@
       </div>
     </header>
     <main>
+{% if switchover and switchover.active and user %}
+<div class="banner banner-critical" role="status">{{ icon('public') }} <strong>Production basculée</strong> sur
+  {{ switchover.vm_label }} ({{ switchover.host }}), base <code>{{ switchover.db }}</code>, depuis le {{ fmt_time(switchover.at) }}
+  (par {{ switchover.by }}). Les sauvegardes lisent toujours {{ switchover.source_host }} :
+  <a href="/vm-test/switch/done">voir ce qu'il reste à faire</a>.</div>
+{% endif %}
 {% block content %}{% endblock %}
     </main>
     <footer>OdooGuard {{ version }} · les restaurations sont exécutées par le service odooguard-jobs et tracées dans le journal d'audit</footer>
