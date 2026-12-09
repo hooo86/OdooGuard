@@ -38,9 +38,11 @@
     <input name="payment_min_amount" value="{{ cur.payment_min_amount }}" inputmode="decimal"></label>
   <label>Modèles supplémentaires à surveiller (noms techniques, séparés par des virgules)
     <input name="models" value="{{ cur.models }}" placeholder="ex. hr.contract.line, hr.salary.rule"></label>
-  <p class="small muted">Les contrats (<code>hr.contract</code>) sont toujours surveillés champ par champ (salaire de base, dates, état, rubriques
-    stockées sur le contrat). Si les rubriques de paie sont des lignes à part (module de paie LNHC), ajouter ici leur modèle : création,
-    modification et suppression de chaque ligne seront signalées. Nom technique : Odoo, mode développeur, Paramètres → Technique → Modèles.</p>
+  <p class="small muted">Les contrats (<code>hr.contract</code>) sont toujours surveillés champ par champ (salaire de base, dates, état).
+    Les lignes du contrat (modèles <code>hr.contract.…</code> : rubriques, variables, règles, par ex.
+    <code>hr.contract.line, hr.contract.var, hr.contract.regle</code>) ajoutées ici sont signalées comme « Contrat modifié » :
+    ligne ajoutée, modifiée (ancienne → nouvelle valeur) ou supprimée. Les autres modèles sont signalés comme « Modèle surveillé ».
+    Nom technique : Odoo, mode développeur, Paramètres → Technique → Modèles.</p>
   <fieldset>
     <legend>Types d'événements notifiés</legend>
     {% for fam, lib in families.items() %}

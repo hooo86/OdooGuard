@@ -272,23 +272,39 @@ def _value(row: dict, field: str) -> str:
 
 
 def _record_label(model: str, row: dict, rid: str) -> str:
-    for f in ("name", "display_name", "employee_id", "contract_id"):
-        if row.get(f):
-            return _value(row, f)
-    return f"{model} #{rid}"
+    own = next((_value(row, f) for f in ("name", "display_name", "code") if row.get(f)), "")
+    # Ligne rattachée à un contrat (rubrique, variable, règle) : « contrat - ligne »
+    parent = next((_value(row, f) for f in ("contract_id", "employee_id") if row.get(f)), "")
+    if parent and own and parent != own:
+        return f"{parent} - {own}"
+    return own or parent or f"{model} #{rid}"
+
+
+# Modèles du contrat qui ne sont pas des rubriques (types, historique)
+NOT_RUBRIQUE = {"hr.contract.type", "hr.contract.types", "hr.contract.history"}
+
+
+def is_rubrique(model: str) -> bool:
+    """Lignes du contrat (rubriques, variables, règles de paie) : signalées comme
+    modifications du contrat, pour le groupe qui suit les contrats."""
+    return model.startswith("hr.contract.") and model not in NOT_RUBRIQUE
 
 
 def diff_model(db, model, prev, cur, now) -> list[dict]:
     prev_rows, ids, changed = _merge(prev, cur)
     labels = {**(prev.get("labels") or {}), **(cur.get("labels") or {})}
     contract = model == "hr.contract"
+    rub = is_rubrique(model)
     events = []
     for i in sorted(ids - set(prev_rows), key=int):
         r = changed.get(i) or {}
-        events.append(_ev("contract_created" if contract else "record_created", db, now, model=model, res_id=i,
-                          record=_record_label(model, r, i), actor=(r.get("_names") or {}).get("create_uid"),
-                          ts=_epoch(r.get("create_date"), now),
-                          detail="" if contract else model))
+        detail = "" if contract else (f"ligne ajoutée ({model}) : " + " ; ".join(
+            f"{labels.get(f) or f} = {_value(r, f)}" for f in sorted(r) if f not in NOISE and f != "id"
+            and not f.startswith("message_") and r.get(f) not in (None, False, ""))[:600]) if rub else model
+        events.append(_ev("contract_created" if contract else "contract_changed" if rub else "record_created", db, now,
+                          model=model, res_id=i, record=_record_label(model, r, i),
+                          actor=(r.get("_names") or {}).get("create_uid"), ts=_epoch(r.get("create_date"), now),
+                          detail=detail))
     for i, p in prev_rows.items():
         r = changed.get(i)
         if r and p:
@@ -299,14 +315,17 @@ def diff_model(db, model, prev, cur, now) -> list[dict]:
             parts = [f"{labels.get(f) or f} : {_value(p, f)} → {_value(r, f)}" for f in fields[:12]]
             if len(fields) > 12:
                 parts.append(f"et {len(fields) - 12} autre(s) champ(s)")
-            kind = ("contract_wage" if "wage" in fields else "contract_changed") if contract else "record_changed"
+            kind = ("contract_wage" if "wage" in fields else "contract_changed") if contract else \
+                "contract_changed" if rub else "record_changed"
+            prefix = "" if contract else f"ligne modifiée ({model}) : " if rub else f"{model} : "
             events.append(_ev(kind, db, now, model=model, res_id=i, record=_record_label(model, r, i),
                               actor=(r.get("_names") or {}).get("write_uid"), ts=_epoch(r.get("write_date"), now),
-                              detail=("" if contract else f"{model} : ") + " ; ".join(parts)))
+                              detail=prefix + " ; ".join(parts)))
         elif not r and i not in ids:
-            events.append(_ev("contract_deleted" if contract else "record_deleted", db, now, model=model, res_id=i,
-                              record=_record_label(model, p, i), actor="", ts=now,
-                              detail=("" if contract else f"{model}, ") + "constaté au relevé"))
+            detail = ("" if contract else f"ligne supprimée ({model}), " if rub else f"{model}, ") + "constaté au relevé"
+            events.append(_ev("contract_deleted" if contract else "contract_changed" if rub else "record_deleted", db,
+                              now, model=model, res_id=i, record=_record_label(model, p, i), actor="", ts=now,
+                              detail=detail))
     return events
 
 

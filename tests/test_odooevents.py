@@ -82,22 +82,31 @@ def test_payslips_payments_employees(cfg):
 def test_contract_wage_and_custom_model(cfg):
     row = {"name": "CDI Ali", "wage": 80000, "state": "open", "employee_id": 1,
            "_names": {"employee_id": "Ali", "write_uid": "rh"}, "write_date": "2026-12-01T10:00:00"}
+    line = {"name": "Prime de panier", "amount": 1500, "contract_id": 1, "_names": {"contract_id": "CDI Ali"}}
     prev = {"model:hr.contract": {"rows": {"1": row}, "labels": {"wage": "Salaire", "state": "État"}},
-            "model:hr.contract.rubrique": {"rows": {"5": {"name": "Prime de panier", "amount": 1500,
-                                                          "contract_id": 1, "_names": {"contract_id": "CDI Ali"}}}}}
+            "model:hr.contract.line": {"rows": {"5": line, "7": {**line, "name": "Prime de transport"}}},
+            "model:fleet.vehicle": {"rows": {"1": {"name": "Ambulance 1", "state": "ok"}}}}
     cur = snap(**{"model:hr.contract": {"ids": "1", "rows": {"1": {**row, "wage": 95000,
                                                                    "write_date": "2026-12-09T08:00:00"}}},
-                  "model:hr.contract.rubrique": {"ids": "5-6", "rows": {
-                      "5": {"name": "Prime de panier", "amount": 2000, "contract_id": 1,
-                            "_names": {"contract_id": "CDI Ali", "write_uid": "rh"}},
-                      "6": {"name": "Prime de nuit", "amount": 900, "_names": {"create_uid": "rh"}}},
-                      "labels": {"amount": "Montant"}}})
+                  "model:hr.contract.line": {"ids": "5-6", "rows": {
+                      "5": {**line, "amount": 2000, "_names": {"contract_id": "CDI Ali", "write_uid": "rh"}},
+                      "6": {"name": "Prime de nuit", "amount": 900, "contract_id": 1,
+                            "_names": {"contract_id": "CDI Ali", "create_uid": "rh"}}},
+                      "labels": {"amount": "Montant"}},
+                  "model:fleet.vehicle": {"ids": "1-2", "rows": {"1": {"name": "Ambulance 1", "state": "panne"},
+                                                                 "2": {"name": "Ambulance 2"}}}})
     events, _ = oe.diff_db(cfg, "P", cur, prev, NOW)
-    by = {e["kind"]: e for e in events}
-    assert by["contract_wage"]["detail"] == "Salaire : 80000 → 95000" and by["contract_wage"]["actor"] == "rh"
-    assert by["contract_wage"]["record"] == "CDI Ali"
-    assert by["record_changed"]["detail"] == "hr.contract.rubrique : Montant : 1500 → 2000"
-    assert by["record_created"]["record"] == "Prime de nuit"
+    wage = next(e for e in events if e["kind"] == "contract_wage")
+    assert wage["detail"] == "Salaire : 80000 → 95000" and wage["actor"] == "rh" and wage["record"] == "Ali - CDI Ali"
+    # Rubriques (hr.contract.line) : signalées comme modifications du contrat
+    rub = {e["record"]: e for e in events if e["model"] == "hr.contract.line"}
+    assert {e["kind"] for e in rub.values()} == {"contract_changed"}
+    assert rub["CDI Ali - Prime de panier"]["detail"] == "ligne modifiée (hr.contract.line) : Montant : 1500 → 2000"
+    assert rub["CDI Ali - Prime de nuit"]["detail"].startswith("ligne ajoutée (hr.contract.line) : Montant = 900")
+    assert "ligne supprimée" in rub["CDI Ali - Prime de transport"]["detail"]
+    other = {e["kind"] for e in events if e["model"] == "fleet.vehicle"}
+    assert other == {"record_changed", "record_created"}
+    assert oe.is_rubrique("hr.contract.regle") and not oe.is_rubrique("hr.contract.type")
 
 
 def test_modules(cfg):
