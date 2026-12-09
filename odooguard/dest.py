@@ -122,6 +122,77 @@ def copy_restic(cfg: Config, dest: Destination) -> dict:
     return {"snapshots": len(remote_ids)}
 
 
+# ------------------------------------------------------------------ historique long de la base (NAS)
+# La copie pgBackRest du NAS est un miroir du dépôt local : elle suit sa rétention (les
+# sauvegardes expirées sur OdooGuard en sont retirées). Pour garder la base PLUS longtemps
+# sur le NAS, un état de cette copie (vérifiée, cohérente) est enregistré une fois par jour
+# dans le dépôt restic du NAS, sous une étiquette à part. Les fichiers de pgBackRest ne
+# changent jamais une fois écrits : restic les déduplique, chaque état ne coûte que les
+# nouvelles sauvegardes. Chaque état est un dépôt pgBackRest complet, restaurable sans
+# OdooGuard (restic restore, puis pgbackrest --repo1-path=...), jusqu'à n'importe quel instant
+# de la fenêtre de rétention d'OdooGuard qui précède sa date.
+ARCHIVE_TAG = "odooguard-pgarchive"
+ARCHIVE_HOST = "odooguard"
+ARCHIVE_EVERY = 20 * 3600  # un état par jour suffit (rétention par semaine et par mois)
+
+
+def nas_history_enabled(cfg: Config) -> bool:
+    return bool(cfg.nas_db_weeks or cfg.nas_db_months)
+
+
+def archive_snapshots(restic: Restic) -> list[dict]:
+    res = restic.exec("--no-lock", "snapshots", "--json", "--tag", ARCHIVE_TAG, timeout=600)
+    snaps = json.loads(res.stdout or "[]")
+    snaps.sort(key=lambda s: s["time"])
+    return snaps
+
+
+def archive_pgbackrest(cfg: Config, dest: Destination, now: float | None = None) -> dict:
+    """Enregistre (au plus une fois par jour) l'état de la copie pgBackRest du NAS."""
+    if not nas_history_enabled(cfg):
+        return {}
+    remote = restic_for(cfg, dest)
+    snaps = archive_snapshots(remote)
+    now = time.time() if now is None else now
+    if snaps:
+        import datetime as dt
+        last = dt.datetime.fromisoformat(snaps[-1]["time"].replace("Z", "+00:00")).timestamp()
+        if now - last < ARCHIVE_EVERY:
+            return {"history": len(snaps)}
+    target = os.path.join(dest.path, "pgbackrest")
+    # Partage SMB : numéros d'inode et ctime instables ; la taille et la date suffisent
+    # (fichiers de pgBackRest jamais réécrits, sauf les petits index *.info).
+    res = remote.exec("backup", "--json", "--host", ARCHIVE_HOST, "--tag", ARCHIVE_TAG,
+                      "--ignore-inode", "--ignore-ctime", target, timeout=12 * 3600)
+    summary = {}
+    for line in res.stdout.splitlines():
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if msg.get("message_type") == "summary":
+            summary = msg
+    if not summary.get("snapshot_id"):
+        raise OdooGuardError(f"destination {dest.name} : historique de la base non enregistré", "io")
+    return {"history": len(snaps) + 1, "history_added": summary.get("data_added")}
+
+
+def forget_archives(cfg: Config, restic: Restic) -> None:
+    """Rétention de l'historique long de la base sur un NAS (sans prune : fait ensuite)."""
+    if nas_history_enabled(cfg):
+        args = ["forget", "--tag", ARCHIVE_TAG, "--group-by", "host,tags"]
+        if cfg.nas_db_weeks:
+            args += ["--keep-weekly", str(cfg.nas_db_weeks)]
+        if cfg.nas_db_months:
+            args += ["--keep-monthly", str(cfg.nas_db_months)]
+        restic.exec(*args, timeout=3600)
+        return
+    # Historique long désactivé : les états enregistrés sont retirés.
+    ids = [s["id"] for s in archive_snapshots(restic)]
+    if ids:
+        restic.exec("forget", *ids, timeout=3600)
+
+
 MANIFEST = "MANIFEST.json"
 MANIFEST_FILES = "MANIFEST.files.tsv"
 

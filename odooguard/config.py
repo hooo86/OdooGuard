@@ -242,6 +242,12 @@ class Config:
     restic_password_file: str = "/etc/odooguard/restic.pass"
     mirror_dir: str = "/srv/odooguard/mirror"
     restic_keep: dict[str, str] = field(default_factory=dict)
+    # Rétention propre aux NAS ([retention_nas]) : instantanés restic conservés sur les NAS
+    # (au moins autant que sur OdooGuard) et historique long de la base sur les NAS
+    # (un état du dépôt pgBackRest par semaine / par mois ; 0 = pas d'historique long).
+    restic_keep_nas: dict[str, str] = field(default_factory=dict)
+    nas_db_weeks: int = 0
+    nas_db_months: int = 0
 
     # Seuils de supervision (secondes) : critique, et avertissement (None = 80 % du critique,
     # 0 = pas d'avertissement)
@@ -348,6 +354,13 @@ def check_permissions(path: str) -> None:
         )
 
 
+def _int0(v) -> int:
+    try:
+        return max(0, int(str(v).strip()))
+    except (TypeError, ValueError):
+        return 0
+
+
 def load(path: str | None = None, *, strict_perms: bool = True) -> Config:
     path = path or os.environ.get("ODOOGUARD_CONFIG", DEFAULT_CONFIG)
     if not Path(path).is_file():
@@ -402,6 +415,13 @@ def load(path: str | None = None, *, strict_perms: bool = True) -> Config:
         k: r.get("restic", f"keep_{k}", d)
         for k, d in (("hourly", "48"), ("daily", "14"), ("weekly", "8"), ("monthly", "12"))
     }
+    # Par défaut, le NAS garde la même chose qu'OdooGuard ; jamais moins (voir settings).
+    cfg.restic_keep_nas = {
+        k: str(max(_int0(r.get("retention_nas", f"keep_{k}", v)), _int0(v)))
+        for k, v in cfg.restic_keep.items()
+    }
+    cfg.nas_db_weeks = _int0(r.get("retention_nas", "db_weeks", "0"))
+    cfg.nas_db_months = _int0(r.get("retention_nas", "db_months", "0"))
 
     cfg.max_age = {
         "db_full": r.int("thresholds", "db_full_max_age", 8 * 86400),

@@ -605,6 +605,28 @@ PostgreSQL arrêté. Puis :
 sudo systemctl start odoo
 ```
 
+### A10. Revenir à une date plus ancienne que la rétention d'OdooGuard (historique du NAS)
+
+Si la page *Rétention* garde un historique long de la base sur le NAS (« un par semaine /
+un par mois »), le NAS conserve des états complets du dépôt de la base au-delà des
+semaines gardées sur OdooGuard. Chaque état permet de revenir à n'importe quel instant
+des semaines qui précèdent sa date. Sur OdooGuard, en root :
+
+```bash
+sudo odooguard nas-history --dest nas1
+```
+
+Choisir l'état dont la date suit juste l'instant voulu, puis l'extraire (remplacer
+`1a2b3c4d`). La commande affiche les sauvegardes qu'il contient et la commande de restauration :
+
+```bash
+sudo odooguard nas-history --dest nas1 --extract 1a2b3c4d
+```
+
+La restauration se fait **sur la VM de test**, jamais directement sur server01, avec
+`--repo1-path` sur le répertoire extrait (sous `/srv/odooguard/staging`), comme en B2.
+Supprimer le répertoire extrait ensuite.
+
 ---
 
 ## Partie B — SANS OdooGuard
@@ -892,12 +914,17 @@ opération.
 | Miroir clair des fichiers | `/srv/odooguard/mirror` | (dans restic) |
 | Paquet Odoo exact | `/srv/odooguard/mirror/_paquets` | (dans restic) |
 | Inventaire de server01 (versions, pip, paquets) | `/srv/odooguard/mirror/var/lib/odooguard-export` | (dans restic) |
+| Historique long des bases (si activé) | — | dans `odooguard/restic`, étiquette `odooguard-pgarchive` |
 | Sauvegarde d'OdooGuard lui-même (configuration, secrets sauf `restic.pass`, historique, clés) | instantanés restic marqués `odooguard-self` | (dans restic) |
 | Secret maître | `/etc/odooguard/restic.pass` | **jamais** : pli scellé |
 | Journal d'audit | `/var/log/odooguard/audit.log` | — |
 
-Rétention : bases, 4 semaines (restauration à la seconde près sur toute la période) ;
-fichiers, 48 instantanés horaires, 14 quotidiens, 8 hebdomadaires (page *Rétention*).
+Rétention (page *Rétention*), différente sur OdooGuard et sur le NAS :
+* OdooGuard : bases, 4 semaines (restauration à la seconde près sur toute la période) ;
+  fichiers, 48 instantanés horaires, 14 quotidiens, 8 hebdomadaires, 12 mensuels ;
+* NAS : la copie des bases suit OdooGuard, et l'historique long (A10) garde en plus un
+  état par semaine / par mois ; fichiers, au moins autant d'instantanés qu'OdooGuard
+  (valeurs propres au NAS).
 
 ## Annexe 2 — Commandes utiles
 

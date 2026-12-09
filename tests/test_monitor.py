@@ -539,6 +539,24 @@ def test_retention_page(web):
     assert r.status_code == 303 and hist.jobs_recent(1)[0]["kind"] == "retention-save"
 
 
+NAS_BASE = {"retention_full": "4", "retention_diff": "7", "keep_hourly": "48", "keep_daily": "14",
+            "keep_weekly": "8", "keep_monthly": "12"}
+
+
+def test_retention_page_shows_nas(web):
+    client, hist = web
+    ada = client("ada")
+    html = ada.get("/retention").text
+    assert 'name="nas_keep_monthly"' in html and 'name="nas_db_months"' in html
+    tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    r = ada.post("/retention/save", data={"csrf": tok, **NAS_BASE, "nas_keep_daily": "2"}, follow_redirects=False)
+    assert r.status_code == 200 and "au moins autant" in r.text
+    r = ada.post("/retention/save", data={"csrf": tok, **NAS_BASE, "nas_keep_monthly": "36", "nas_db_months": "24"},
+                 follow_redirects=False)
+    assert r.status_code == 303
+    assert hist.jobs_recent(1)[0]["kind"] == "retention-save"
+
+
 def test_externals_toggle(cfg, web):
     from odooguard import config as config_mod
     settings.job_externals_save(cfg, {"enabled": ["veeam"]})

@@ -304,6 +304,10 @@ def cmd_backup(ctx: Ctx) -> int:
                     with file_lock(cfg.lock_dir, "files", wait=6 * 3600,
                                    holder=f"copie restic vers {dest.name}"):
                         rr = dest_mod.copy_restic(cfg, dest)
+                        # Historique long de la base propre au NAS (rétention du NAS)
+                        if dest_mod.nas_history_enabled(cfg):
+                            prog.update(phase=f"historique de la base sur {dest.name}")
+                            rr.update(dest_mod.archive_pgbackrest(cfg, dest))
                     prog.update(phase="écriture du manifeste de vérification")
                     # Référence pour la copie hors ligne G:\ (phase 3 bis) : liste le contenu du
                     # NAS lui-même (modifié seulement par cette copie), donc sans verrou
@@ -563,12 +567,55 @@ def cmd_maintenance(ctx: Ctx) -> int:
                 if d.enabled:
                     try:
                         dest_mod.preflight(d)
-                        dest_mod.restic_for(cfg, d).forget(cfg.restic_keep, prune=True)
-                        selfbackup.forget(dest_mod.restic_for(cfg, d))
+                        # Rétention propre au NAS : instantanés fichiers et historique de la base
+                        remote = dest_mod.restic_for(cfg, d)
+                        dest_mod.forget_archives(cfg, remote)
+                        selfbackup.forget(remote)
+                        remote.forget(cfg.restic_keep_nas, prune=True)
                     except OdooGuardError as exc:
                         log.warning("maintenance %s : %s", d.name, exc)
         return {"message": "restic forget --prune effectué"}
     tracked(ctx, "maintenance", "weekly", job)
+    return 0
+
+
+def cmd_nas_history(ctx: Ctx) -> int:
+    """Historique long de la base sur un NAS : liste des états, ou extraction de l'un d'eux."""
+    cfg, a = ctx.cfg, ctx.args
+    names = [a.dest] if a.dest else [d.name for d in cfg.destinations.values() if d.enabled]
+    if a.extract and len(names) != 1:
+        raise OdooGuardError("--extract : préciser le NAS avec --dest", "usage")
+    for name in names:
+        d = cfg.destinations.get(name)
+        if not d:
+            raise OdooGuardError(f"destination inconnue : {name}", "usage")
+        dest_mod.preflight(d)
+        remote = dest_mod.restic_for(cfg, d)
+        if a.extract:
+            snaps = [s for s in dest_mod.archive_snapshots(remote)
+                     if s["id"].startswith(a.extract) or s.get("short_id") == a.extract]
+            if len(snaps) != 1:
+                raise OdooGuardError(f"état {a.extract} introuvable (ou ambigu) sur {name}", "usage")
+            out_dir = a.out or os.path.join(cfg.staging_dir, "historique-base-" + snaps[0]["id"][:8])
+            if os.path.exists(out_dir) and os.listdir(out_dir):
+                raise OdooGuardError(f"{out_dir} existe et n'est pas vide", "usage")
+            os.makedirs(out_dir, exist_ok=True)
+            src = os.path.join(d.path, "pgbackrest")
+            remote.exec("restore", f"{snaps[0]['id']}:{src}", "--target", out_dir, timeout=12 * 3600)
+            info = PgBackRest(cfg).info(repo_path=out_dir)
+            print(f"État du {snaps[0]['time'][:16].replace('T', ' ')} extrait dans {out_dir}")
+            print("Sauvegardes qu'il contient :")
+            for b in info.backups:
+                print(f"  {b.label}  ({b.type})")
+            print("Restauration (sur la VM de test, en tant que postgres) :\n"
+                  f"  pgbackrest --stanza={cfg.stanza} --repo1-path={out_dir} "
+                  "--type=time --target='AAAA-MM-JJ HH:MM:SS' --delta restore")
+            return 0
+        snaps = dest_mod.archive_snapshots(remote)
+        print(f"{name} : {len(snaps)} état(s) de la base conservé(s)"
+              f" (rétention NAS : {cfg.nas_db_weeks} semaine(s), {cfg.nas_db_months} mois)")
+        for s in snaps:
+            print(f"  {s['short_id']}  {s['time'][:16].replace('T', ' ')}")
     return 0
 
 
@@ -898,6 +945,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     m = sub.add_parser("maintenance", help="rétention restic (forget --prune)")
     m.set_defaults(func=cmd_maintenance)
+    nh = sub.add_parser("nas-history", help="historique long de la base sur les NAS (lister, extraire)")
+    nh.add_argument("--dest", help="NAS (par défaut : tous les NAS actifs)")
+    nh.add_argument("--extract", metavar="ÉTAT", help="extraire cet état (identifiant court)")
+    nh.add_argument("--out", help="répertoire d'extraction (vide)")
+    nh.set_defaults(func=cmd_nas_history)
     sb = sub.add_parser("self-backup", help="sauvegarder OdooGuard lui-même (configuration, historique)")
     sb.set_defaults(func=cmd_self_backup)
     rc = sub.add_parser("recover", help="reprendre une installation neuve depuis une sauvegarde (root)")

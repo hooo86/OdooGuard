@@ -64,6 +64,17 @@ keep_daily = 14
 keep_weekly = 8
 keep_monthly = 12
 
+# Rétention propre aux NAS (réglable depuis la page Rétention). Le NAS garde au moins
+# autant d'instantanés restic qu'OdooGuard (valeurs inférieures ignorées).
+# db_weeks / db_months : historique long de la base sur les NAS (un état de la copie
+# pgBackRest par semaine / par mois) ; 0 = le NAS garde la même chose qu'OdooGuard.
+#[retention_nas]
+#keep_daily = 30
+#keep_weekly = 26
+#keep_monthly = 36
+#db_weeks = 12
+#db_months = 24
+
 [thresholds]
 # Âge maximal (secondes) avant alerte critique
 wal_max_lag = 600

@@ -1339,7 +1339,9 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             full_plan = " ; ".join(schedule.current("odooguard-backup-db-full.timer")["specs"])
         except Exception:  # noqa: BLE001
             full_plan = ""
-        return {"full": eff["full"] or 4, "diff": eff["diff"] or 7, "keep": c.restic_keep, "full_plan": full_plan}
+        return {"full": eff["full"] or 4, "diff": eff["diff"] or 7, "keep": c.restic_keep, "full_plan": full_plan,
+                "keep_nas": c.restic_keep_nas, "db_weeks": c.nas_db_weeks, "db_months": c.nas_db_months,
+                "nas": [d.name for d in c.destinations.values() if d.enabled]}
 
     @app.get("/retention", response_class=HTMLResponse)
     def retention(request: Request):
@@ -1356,7 +1358,9 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             return err
         from odooguard import settings
         params = {k: form.get(k, "") for k in ("retention_full", "retention_diff", "keep_hourly", "keep_daily",
-                                               "keep_weekly", "keep_monthly")}
+                                               "keep_weekly", "keep_monthly", "nas_keep_hourly", "nas_keep_daily",
+                                               "nas_keep_weekly", "nas_keep_monthly", "nas_db_weeks",
+                                               "nas_db_months")}
         try:
             settings.validate_retention(params)
         except OdooGuardError as exc:

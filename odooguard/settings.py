@@ -728,6 +728,21 @@ def validate_retention(p: dict) -> dict:
         v[f"keep_{k}"] = num(f"keep_{k}", lo, hi, f"instantanés {lib}")
     if not any(v[f"keep_{k}"] for k in RESTIC_KEEP):
         raise OdooGuardError("fichiers : garder au moins un instantané (sinon tout serait supprimé)", "usage")
+    # Rétention des NAS (champs vides = même chose qu'OdooGuard). Le NAS garde AU MOINS autant
+    # qu'OdooGuard : la copie horaire y remettrait sinon les instantanés qu'il aurait supprimés.
+    for k, (lib, lo, hi) in RESTIC_KEEP.items():
+        key = f"nas_keep_{k}"
+        if str(p.get(key, "")).strip() == "":
+            v[key] = v[f"keep_{k}"]
+            continue
+        v[key] = num(key, lo, hi, f"NAS : instantanés {lib}")
+        if v[key] < v[f"keep_{k}"]:
+            raise OdooGuardError(
+                f"NAS : instantanés {lib} ({v[key]}) inférieurs à ceux d'OdooGuard ({v[f'keep_{k}']}) ; "
+                "le NAS doit garder au moins autant (la copie horaire y remettrait les autres)", "usage")
+    for key, lib, hi in (("nas_db_weeks", "NAS : historique de la base, semaines", 520),
+                         ("nas_db_months", "NAS : historique de la base, mois", 240)):
+        v[key] = 0 if str(p.get(key, "")).strip() == "" else num(key, 0, hi, lib)
     return v
 
 
@@ -737,10 +752,20 @@ def job_retention_save(cfg: Config, params: dict) -> dict:
     set_option(cfg.path, "pgbackrest", "retention_diff", str(v["retention_diff"]))
     for k in RESTIC_KEEP:
         set_option(cfg.path, "restic", f"keep_{k}", str(v[f"keep_{k}"]))
-    return {**v, "message": (f"rétention enregistrée : base {v['retention_full']} complète(s) et "
+    write_section(cfg.path, "retention_nas",
+                  {**{f"keep_{k}": v[f"nas_keep_{k}"] for k in RESTIC_KEEP},
+                   "db_weeks": v["nas_db_weeks"], "db_months": v["nas_db_months"]},
+                  "Rétention propre aux NAS (page Rétention du tableau de bord)")
+    if v["nas_db_weeks"] or v["nas_db_months"]:
+        hist = f"historique de la base {v['nas_db_weeks']} semaine(s) et {v['nas_db_months']} mois"
+    else:
+        hist = "pas d'historique long de la base"
+    return {**v, "message": (f"rétention enregistrée. OdooGuard : base {v['retention_full']} complète(s) et "
                              f"{v['retention_diff']} différentielle(s) ; fichiers {v['keep_hourly']} h / "
                              f"{v['keep_daily']} j / {v['keep_weekly']} sem. / {v['keep_monthly']} mois. "
-                             "Appliquée à la prochaine sauvegarde de la base et à la prochaine maintenance.")}
+                             f"NAS : fichiers {v['nas_keep_hourly']} h / {v['nas_keep_daily']} j / "
+                             f"{v['nas_keep_weekly']} sem. / {v['nas_keep_monthly']} mois ; {hist}. "
+                             "Appliquée à la prochaine sauvegarde, copie et maintenance.")}
 
 
 def job_externals_save(cfg: Config, params: dict) -> dict:
