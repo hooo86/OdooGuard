@@ -436,6 +436,20 @@ def test_apply_ignored_warnings_never_critical():
     assert res[1]["level"] == "critical" and not res[1]["checks"][0].get("ignored")  # un échec n'est jamais ignoré
 
 
+def test_reapply_ignored_on_saved_reports():
+    """« Ignorer à l'avenir » vaut aussi pour les rapports déjà enregistrés (et inversement)."""
+    rep = {"level": "warning", "databases": [{"level": "warning", "checks": [
+        {"name": "Règles d'interface orphelines", "level": "warning", "detail": "2 règles"},
+        {"name": "Restauration", "level": "ok", "detail": "ok"}]}]}
+    restoretest.reapply_ignored(rep, ["Règles d'interface orphelines"])
+    c = rep["databases"][0]["checks"][0]
+    assert c["ignored"] and c["level"] == "ok" and rep["level"] == "ok" and rep["databases"][0]["level"] == "ok"
+    restoretest.reapply_ignored(rep, ["Règles d'interface orphelines"])  # idempotent
+    assert c["detail"] == "(avertissement ignoré) 2 règles"
+    restoretest.reapply_ignored(rep, [])  # « Ne plus ignorer »
+    assert not c["ignored"] and c["level"] == "warning" and c["detail"] == "2 règles" and rep["level"] == "warning"
+
+
 def test_restoretest_ignore_setting(cfg):
     from odooguard import settings
     from odooguard import config as config_mod
@@ -456,3 +470,11 @@ def test_staging_logs_in_english(cfg, monkeypatch, tmp_path):
     st = restore.StagingCluster(cfg, str(tmp_path / "st"))
     st.restore("LNHC_Prod_2025", None)
     assert "lc_messages = 'C'" in open(os.path.join(st.pgdata, "postgresql.conf")).read()
+
+
+def test_stop_point_diagnostic_when_not_found():
+    import datetime as dt
+    when = dt.datetime(2026, 12, 4, 16, 0, tzinfo=dt.timezone.utc)
+    c = restoretest.check_stop_point("? LOG:  redo done at 0/5000060 | LOG:  selected new timeline ID: 2", when)
+    assert c.level == "warning" and "redo done" in c.detail
+    assert "vide" in restoretest.check_stop_point("", when).detail

@@ -71,9 +71,31 @@ def apply_ignored(results: list[dict], ignored: list[str]) -> None:
     for r in results:
         for c in r.get("checks", []):
             if c.get("level") == "warning" and c.get("name") in ignored:
-                c.update(level="ok", ignored=True, detail=f"(avertissement ignoré) {c.get('detail', '')}")
+                c.update(level="ok", ignored=True, detail=f"{IGNORED_PREFIX}{c.get('detail', '')}")
         if r.get("checks"):
             r["level"] = max((c["level"] for c in r["checks"]), key=LEVELS.get)
+
+
+IGNORED_PREFIX = "(avertissement ignoré) "
+
+
+def reapply_ignored(report: dict, ignored: list[str]) -> dict:
+    """Rapport ENREGISTRÉ relu avec le réglage ACTUEL : « Ignorer à l'avenir » (ou « Ne plus
+    ignorer ») vaut aussi pour les rapports déjà affichés, résultat global recalculé.
+    Un échec (critique) n'est jamais ignoré."""
+    for r in report.get("databases", []):
+        for c in r.get("checks", []):
+            if c.get("ignored") and c.get("name") not in ignored:
+                detail = c.get("detail", "")
+                c.update(level="warning", ignored=False,
+                         detail=detail[len(IGNORED_PREFIX):] if detail.startswith(IGNORED_PREFIX) else detail)
+    apply_ignored(report.get("databases", []), ignored)
+    for r in report.get("databases", []):
+        if r.get("checks"):
+            r["level"] = max((c["level"] for c in r["checks"]), key=LEVELS.get)
+    if report.get("databases"):
+        report["level"] = max((r.get("level", "ok") for r in report["databases"]), key=LEVELS.get)
+    return report
 
 
 def check_stop_point(line: str, when: dt.datetime) -> "Check":
@@ -88,7 +110,12 @@ def check_stop_point(line: str, when: dt.datetime) -> "Check":
     t = parse_recovery_time(line)
     name = "Arrêt au bon instant"
     if t is None:
-        return Check(name, "warning", "instant de fin de rejeu non trouvé dans le journal")
+        detail = "instant de fin de rejeu non trouvé dans le journal"
+        if (line or "").startswith("? "):
+            detail += f" ; lignes sur le rejeu : {line[2:]}"
+        elif not line:
+            detail += " (journal de l'instance temporaire vide ou illisible)"
+        return Check(name, "warning", detail)
     margin = dt.timedelta(seconds=1)
     if "stopping before" in line:
         if t + margin < when:

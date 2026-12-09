@@ -878,6 +878,8 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         return page(request, "_job.html", user=user, job=job_view(job_id))
 
     def reports(limit: int = 30) -> list[dict]:
+        from odooguard.restoretest import reapply_ignored
+        ignored = fresh_cfg().restore_test.ignore_warnings
         out = []
         for path in sorted(glob.glob(os.path.join(cfg.state_dir, "reports", "restore-test-*.json")),
                            reverse=True)[:limit]:
@@ -885,7 +887,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                 with open(path, encoding="utf-8") as fh:
                     r = json.load(fh)
                 r["id"] = os.path.basename(path)[len("restore-test-"):-len(".json")]
-                out.append(r)
+                out.append(reapply_ignored(r, ignored))
             except (OSError, ValueError):
                 continue
         return out

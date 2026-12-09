@@ -160,15 +160,31 @@ class StagingCluster:
             run([os.path.join(self.bin, "pg_ctl"), "-D", self.pgdata, "-m", "fast", "stop"],
                 check=False, timeout=600)
 
+    def _log_lines(self) -> list[str]:
+        """Journal de l'instance : fichier de pg_ctl -l, plus ceux du collecteur si la
+        configuration restaurée (postgresql.auto.conf) l'active (PGDATA/log)."""
+        import glob
+        lines: list[str] = []
+        paths = [os.path.join(self.root, "postgresql.log"),
+                 *sorted(glob.glob(os.path.join(self.pgdata, "log", "*")))]
+        for path in paths:
+            try:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    lines += fh.read().splitlines()
+            except OSError:
+                continue
+        return lines
+
     def recovery_point(self) -> str:
-        """Dernière transaction rejouée : preuve de l'instant réellement atteint."""
-        try:
-            log_path = os.path.join(self.root, "postgresql.log")
-            lines = open(log_path, encoding="utf-8", errors="replace").read().splitlines()
-            hits = [l for l in lines if "recovery stopping" in l or "last completed transaction" in l]
-            return hits[-1] if hits else ""
-        except OSError:
-            return ""
+        """Dernière transaction rejouée : preuve de l'instant réellement atteint.
+        À défaut, les lignes du journal sur la fin du rejeu (diagnostic), préfixées « ? »."""
+        lines = self._log_lines()
+        hits = [l for l in lines if "recovery stopping" in l or "last completed transaction" in l]
+        if hits:
+            return hits[-1]
+        keys = ("recovery", "redo", "consistent", "selected new timeline", "archive recovery complete")
+        ctx = [l.strip() for l in lines if any(k in l for k in keys)]
+        return ("? " + " | ".join(ctx[-4:]))[:600] if ctx else ""
 
 
 class Restorer:
