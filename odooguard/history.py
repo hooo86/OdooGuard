@@ -152,6 +152,11 @@ class History:
                 c.execute("ALTER TABLE jobs ADD COLUMN pid INTEGER")
             if "cancel_requested" not in jcols:
                 c.execute("ALTER TABLE jobs ADD COLUMN cancel_requested TEXT")
+            # Migration : acquittement d'une alerte (rappels suspendus)
+            acols = {r[1] for r in c.execute("PRAGMA table_info(alerts)")}
+            if "ack_at" not in acols:
+                c.execute("ALTER TABLE alerts ADD COLUMN ack_at REAL")
+                c.execute("ALTER TABLE alerts ADD COLUMN ack_by TEXT")
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -410,6 +415,26 @@ class History:
         with self._conn() as c:
             return [dict(r) for r in c.execute(
                 "SELECT * FROM alerts WHERE resolved_at IS NULL ORDER BY first_seen")]
+
+    def alert_ack(self, key: str, by: str | None) -> bool:
+        """Acquitte (by) ou désacquitte (None) une alerte en cours."""
+        with self._conn() as c:
+            return c.execute("UPDATE alerts SET ack_at=?, ack_by=? WHERE key=? AND resolved_at IS NULL",
+                             (time.time() if by else None, by, key)).rowcount > 0
+
+    def alert_clear(self, key: str, by: str) -> bool:
+        """Retire une alerte en cours de la liste (elle réapparaît si le problème persiste)."""
+        with self._conn() as c:
+            return c.execute("UPDATE alerts SET resolved_at=?, level='ok', ack_at=NULL, ack_by=NULL,"
+                             " message=? WHERE key=? AND resolved_at IS NULL",
+                             (time.time(), f"retirée de la liste par {by}", key)).rowcount > 0
+
+    def notifications_delete(self, ids: list[int]) -> int:
+        if not ids:
+            return 0
+        with self._conn() as c:
+            return c.execute(f"DELETE FROM notifications WHERE id IN ({','.join('?' * len(ids))})",
+                             [int(i) for i in ids]).rowcount
 
     def notification_log(self, key: str, level: str, title: str, channels: dict, body: str) -> None:
         with self._conn() as c:

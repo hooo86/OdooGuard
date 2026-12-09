@@ -29,53 +29,52 @@
   {% if window[0] %}du <strong>{{ fmt_time(window[0]) }}</strong> jusqu'au dernier WAL reçu ({{ window[1] }}){% else %}: aucune sauvegarde{% endif %}.
   Commande : <code>odooguard restore db --db LNHC_Prod_2025 --as COPIE --time "AAAA-MM-JJ HH:MM" --target testvm</code></p>
 {% from "_pager.html" import pager %}
-<h2 id="base">Base de données (pgBackRest)</h2>
-<form method="get" action="/backups#base" class="table-tools">
-  <input type="hidden" name="fs_page" value="{{ st.fs_page }}"><input type="hidden" name="fs_size" value="{{ st.fs_size }}">
+<h2 id="liste">Historique des sauvegardes</h2>
+{% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+<form method="get" action="/backups#liste" class="card filters history-filters" aria-label="Filtres">
   <label>Type
-    <select name="db_type">
-      <option value="">Tous ({{ db_counts.values()|sum }})</option>
-      {% for k, lab in (('full', 'Complètes'), ('diff', 'Différentielles'), ('incr', 'Incrémentales')) %}
-      <option value="{{ k }}" {% if st.db_type == k %}selected{% endif %}>{{ lab }} ({{ db_counts.get(k, 0) }})</option>{% endfor %}
-    </select>
+    <select name="kind"><option value="">Tous ({{ counts.values()|sum }})</option>
+      {% for k, lab in kinds.items() %}<option value="{{ k }}" {% if k == f.kind %}selected{% endif %}>{{ lab }} ({{ counts[k] }})</option>{% endfor %}</select>
   </label>
+  <label>Période
+    <select name="period"><option value="">Toutes</option>
+      {% for k, v in periods.items() %}<option value="{{ k }}" {% if k == f.period %}selected{% endif %}>{{ v[0] }}</option>{% endfor %}</select>
+  </label>
+  <label>Du <input type="date" name="date_from" value="{{ f.date_from }}"></label>
+  <label>Au <input type="date" name="date_to" value="{{ f.date_to }}"></label>
   <label>Par page
-    <select name="db_size">{% for n in sizes %}<option value="{{ n }}" {% if n == st.db_size %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+    <select name="size">{% for n in sizes %}<option value="{{ n }}" {% if n == f.size %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
   </label>
-  <button type="submit">Afficher</button>
-  <span class="small muted">{% if db_total %}{{ db_first }}–{{ db_last }} sur {{ db_total }}{% endif %}</span>
+  <div class="filter-actions">
+    <button type="submit" class="primary">Filtrer</button>
+    <a href="/backups#liste" class="button">Effacer</a>
+  </div>
 </form>
+<p class="small muted history-count" aria-live="polite">
+  {% if total %}{{ first }}–{{ last }} sur {{ total }} sauvegarde{{ 's' if total > 1 }}{% else %}Aucune sauvegarde ne correspond à ces filtres.{% endif %}
+</p>
 <div class="table-wrap"><table>
-  <thead><tr><th>Étiquette</th><th>Type</th><th>Début</th><th>Fin</th><th class="num">Durée</th><th class="num">Taille base</th><th class="num">Taille dépôt</th><th class="num">Ajouté</th></tr></thead>
+  <thead><tr><th>Date</th><th>Type</th><th>Étiquette</th><th class="num">Durée</th><th class="num">Taille</th><th class="num">Ajouté</th>
+    <th class="actions-col"><span class="visually-hidden">Restaurer</span></th></tr></thead>
   <tbody>
-  {% for b in db %}
-    <tr><td><code>{{ b.label }}</code></td><td>{{ {'full': 'complète', 'diff': 'différentielle', 'incr': 'incrémentale'}[b.type] }}</td>
-      <td>{{ fmt_time(b.start) }}</td><td>{{ fmt_time(b.stop) }}</td><td class="num">{{ fmt_age(b.duration) }}</td>
-      <td class="num">{{ fmt_size(b.size) }}</td><td class="num">{{ fmt_size(b.repo_size) }}</td><td class="num">{{ fmt_size(b.repo_delta) }}</td></tr>
-  {% else %}<tr><td colspan="8" class="muted">Aucune sauvegarde.</td></tr>{% endfor %}
+  {% for r in rows %}
+    <tr>
+      <td class="nowrap">{{ fmt_time(r.ts) if r.ts else '—' }}</td>
+      <td>{% if r.kind == 'files' %}<span class="kind kind-files">Fichiers</span>{% else %}<span class="kind kind-{{ r.kind }}">Base : {{ {'full': 'complète', 'diff': 'différentielle', 'incr': 'incrémentale'}[r.kind] }}</span>{% endif %}</td>
+      <td><code>{{ r.label }}</code></td>
+      <td class="num">{{ fmt_age(r.duration) if r.duration else '—' }}</td>
+      <td class="num">{{ fmt_size(r.size) if r.size is not none else '—' }}</td>
+      <td class="num">{{ fmt_size(r.added) if r.added is not none else '—' }}</td>
+      <td class="row-actions">
+        {% if role in ('operateur', 'admin') and r.restorable %}
+        <a class="button btn-compact" href="/restore?moment=instant&amp;when={{ r.restore_when }}" title="Restaurer la base (et ses pièces jointes) à l'état de cette sauvegarde">{{ icon('settings_backup_restore') }}Restaurer</a>
+        {% endif %}
+      </td>
+    </tr>
+  {% else %}<tr><td colspan="7" class="muted">Aucune sauvegarde.</td></tr>{% endfor %}
   </tbody>
 </table></div>
-{{ pager(st.db_page, db_pages, url_db, "Pages des sauvegardes de la base", "#base") }}
-
-<h2 id="fichiers">Fichiers (restic)</h2>
-<form method="get" action="/backups#fichiers" class="table-tools">
-  <input type="hidden" name="db_type" value="{{ st.db_type }}"><input type="hidden" name="db_page" value="{{ st.db_page }}">
-  <input type="hidden" name="db_size" value="{{ st.db_size }}">
-  <label>Par page
-    <select name="fs_size">{% for n in sizes %}<option value="{{ n }}" {% if n == st.fs_size %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
-  </label>
-  <button type="submit">Afficher</button>
-  <span class="small muted">{% if fs_total %}{{ fs_first }}–{{ fs_last }} sur {{ fs_total }} instantanés{% endif %}</span>
-</form>
-<div class="table-wrap"><table>
-  <thead><tr><th>Instantané</th><th>Date</th><th class="num">Taille traitée</th><th class="num">Ajouté</th></tr></thead>
-  <tbody>
-  {% for s in files %}
-    <tr><td><code>{{ s.short_id }}</code></td><td class="nowrap">{{ fmt_time(s.ts) if s.ts else s.time[:19].replace('T', ' ') }}</td>
-      <td class="num">{{ fmt_size(s.size) if s.size is not none else '—' }}</td>
-      <td class="num">{{ fmt_size(s.added) if s.added is not none else '—' }}</td></tr>
-  {% else %}<tr><td colspan="4" class="muted">Aucun instantané.</td></tr>{% endfor %}
-  </tbody>
-</table></div>
-{{ pager(st.fs_page, fs_pages, url_fs, "Pages des instantanés de fichiers", "#fichiers") }}
+{{ pager(page_no, pages, page_url, "Pages des sauvegardes", "") }}
+<p class="small muted">« Restaurer » ouvre l'assistant de restauration à l'instant de cette sauvegarde : base et
+  pièces jointes de ce moment (copie neutralisée sur la VM de test par défaut, modifiable).</p>
 {% endblock %}

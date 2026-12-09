@@ -1000,7 +1000,8 @@ def test_audit_page_filters_and_pagination(web):
     assert "51–70 sur 70" in lea.get(base + "&page_no=3").text
     assert "51–70 sur 70" in lea.get(base + "&page_no=99").text  # au-delà de la fin : dernière page
     assert "1–14 sur 14" in lea.get("/audit?outcome=refus-essai").text
-    assert "1–35 sur 35" in lea.get("/audit?action=essai-a").text
+    assert "1–25 sur 35" in lea.get("/audit?action=essai-a").text  # 25 par page : choix mémorisé
+    assert "1–35 sur 35" in lea.get("/audit?action=essai-a&size=50").text
     assert "1–10 sur 10" in lea.get("/audit?q=LNHC_Prod").text
     assert "Aucune entrée" in lea.get("/audit?period=24h&q=introuvable").text
     assert "date invalide" in lea.get("/audit?date_to=2026/12/01").text
@@ -1025,7 +1026,9 @@ def test_alerts_page_filters_and_pagination(web):
     assert "1–10 sur 10" in lea.get("/alerts?delivery=none").text and "journal seulement" in lea.get("/alerts?delivery=none").text
     errors = lea.get("/alerts?delivery=error").text  # i % 4 == 0 et pas i % 6 == 0
     assert "1–10 sur 10" in errors
-    assert "1–40 sur 40" in lea.get("/alerts?delivery=ok").text
+    assert "1–25 sur 40" in lea.get("/alerts?delivery=ok").text  # 25 par page : choix mémorisé
+    r = lea.get("/alerts?delivery=ok&size=50")
+    assert "1–40 sur 40" in r.text and "pp_alerts=50" in r.headers.get("set-cookie", "")
     assert "1–12 sur 12" in lea.get("/alerts?q=copie%20vers").text
     assert "date invalide" in lea.get("/alerts?date_from=hier").text
     assert "Problèmes en cours" in html
@@ -1128,3 +1131,39 @@ def test_multiple_test_vms(web, cfg):
     assert settings.test_vms(config_mod.load(cfg.path)) == ["vm2"]
     # actions sur une VM inconnue refusées
     assert "inconnue" in ada.post("/vm-test/test", data={"csrf": tok, "vm": "fantome"}).text
+
+
+def test_vm_test_single_row_delete_form(web):
+    from odooguard.testvm import kv_copies
+    client, hist = web
+    hist.kv_put(kv_copies("testvm"), {"ts": 1, "databases": [
+        {"name": "COPIE_A", "kind": "copie (assistant)", "size": 1, "filestore": 1, "neutralized": True, "closed": False},
+        {"name": "COPIE_B", "kind": "copie (assistant)", "size": 1, "filestore": 1, "neutralized": True, "closed": False}],
+        "orphans": []})
+    html = client("ada").get("/vm-test").text
+    # chaque ligne a son formulaire, qui ne contient QUE sa base (rien d'autre coché n'est envoyé)
+    m = re.search(r'<form id="drop-db-2"[^>]*>(.*?)</form>', html, re.S)
+    assert m and 'name="names" value="COPIE_B"' in m.group(1) and "COPIE_A" not in m.group(1)
+    assert 'form="drop-db-1"' in html and "hx-confirm" in m.group(0)
+
+
+def test_alerts_page_ack_clear_delete(web):
+    client, hist = web
+    hist.alert_put("copy:nas1", level="warning", message="copie en retard", last_sent=1, sent_count=1, first_seen=1)
+    for i in range(3):
+        hist.notification_log("k", "warning", f"note {i}", {"email": "ok"}, "b")
+    ada, lea = client("ada"), client("lea")
+    html = ada.get("/alerts").text
+    tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    assert ">Acquitter</button>" in html and "Supprimer la sélection" in html and 'form="del-note-' in html
+    assert ">Acquitter</button>" not in lea.get("/alerts").text  # lecteur : pas de bouton
+    ada.post("/alerts/ack", data={"csrf": tok, "key": "copy:nas1"})
+    assert hist.alert_get("copy:nas1")["ack_by"] == "ada"
+    assert "acquittée par ada" in ada.get("/alerts").text and ">Désacquitter</button>" in ada.get("/alerts").text
+    assert lea.post("/alerts/ack", data={"csrf": tok, "key": "copy:nas1"}).status_code == 403
+    ids = [str(n["id"]) for n in hist.notifications(10)]
+    ada.post("/alerts/delete", data={"csrf": tok, "ids": ids[:2]})
+    assert len(hist.notifications(10)) == 1
+    ada.post("/alerts/clear", data={"csrf": tok, "key": "copy:nas1"})
+    assert not hist.alerts_active()
+    assert any(a["action"] == "web-alert-ack" for a in hist.audit_recent(20))

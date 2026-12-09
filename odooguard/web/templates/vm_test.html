@@ -74,26 +74,42 @@
         hx-confirm="Supprimer définitivement les bases cochées de la VM de test (base et pièces jointes) ? La production n'est pas concernée.">
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vm" value="{{ v.name }}">
     <div class="table-wrap"><table>
-      <thead><tr><th><span class="visually-hidden">Choisir</span></th><th>Base</th><th>Type</th><th class="num">Base</th><th class="num">Pièces jointes</th><th>Neutralisée</th></tr></thead>
+      <thead><tr><th><span class="visually-hidden">Choisir</span></th><th>Base</th><th>Type</th><th class="num">Base</th><th class="num">Pièces jointes</th><th>Neutralisée</th><th class="actions-col"><span class="visually-hidden">Supprimer</span></th></tr></thead>
       <tbody>
       {% for d in copies.databases %}
         <tr><td><input type="checkbox" name="names" value="{{ d.name }}" aria-label="Choisir {{ d.name }}"></td>
           <td><code>{{ d.name }}</code></td><td class="small">{{ d.kind }}{% if d.closed %} — fermée à Odoo{% endif %}</td>
           <td class="num">{{ fmt_size(d.size) }}</td><td class="num">{{ fmt_size(d.filestore) if d.filestore is not none else '?' }}</td>
-          <td>{% if d.neutralized %}<span class="badge badge-ok">oui</span>{% else %}<span class="badge badge-warning">non</span>{% endif %}</td></tr>
+          <td>{% if d.neutralized %}<span class="badge badge-ok">oui</span>{% else %}<span class="badge badge-warning">non</span>{% endif %}</td>
+          <td class="row-actions"><button type="submit" form="drop-db-{{ loop.index }}" class="icon-btn stop"
+              title="Supprimer cette base" aria-label="Supprimer {{ d.name }}">{{ icon('delete') }}</button></td></tr>
       {% endfor %}
       {% for o in copies.orphans %}
         <tr><td><input type="checkbox" name="names" value="{{ o.name }}" aria-label="Choisir {{ o.name }}"></td>
           <td><code>{{ o.name }}</code></td><td class="small">pièces jointes orphelines (base absente)</td>
-          <td class="num">—</td><td class="num">{{ fmt_size(o.filestore) if o.filestore is not none else '?' }}</td><td>—</td></tr>
+          <td class="num">—</td><td class="num">{{ fmt_size(o.filestore) if o.filestore is not none else '?' }}</td><td>—</td>
+          <td class="row-actions"><button type="submit" form="drop-or-{{ loop.index }}" class="icon-btn stop"
+              title="Supprimer ce dossier" aria-label="Supprimer {{ o.name }}">{{ icon('delete') }}</button></td></tr>
       {% endfor %}
-      {% if not copies.databases and not copies.orphans %}<tr><td colspan="6" class="muted">Aucune base sur la VM de test.</td></tr>{% endif %}
+      {% if not copies.databases and not copies.orphans %}<tr><td colspan="7" class="muted">Aucune base sur la VM de test.</td></tr>{% endif %}
       </tbody>
     </table></div>
     {% if copies.databases or copies.orphans %}
     <div class="actions"><button type="submit" class="danger">Supprimer la sélection</button></div>
     {% endif %}
   </form>
+  {% for d in copies.databases %}
+  <form id="drop-db-{{ loop.index }}" method="post" action="/vm-test/drop" hx-post="/vm-test/drop" class="hidden-form"
+        hx-confirm="Supprimer définitivement la base « {{ d.name }} » et ses pièces jointes de la VM de test ?">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vm" value="{{ v.name }}">
+    <input type="hidden" name="names" value="{{ d.name }}"></form>
+  {% endfor %}
+  {% for o in copies.orphans %}
+  <form id="drop-or-{{ loop.index }}" method="post" action="/vm-test/drop" hx-post="/vm-test/drop" class="hidden-form"
+        hx-confirm="Supprimer le dossier de pièces jointes orphelin « {{ o.name }} » ?">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vm" value="{{ v.name }}">
+    <input type="hidden" name="names" value="{{ o.name }}"></form>
+  {% endfor %}
   <p class="small muted">Une base « neutralisée : non » sur la VM de test peut envoyer de vrais courriels si Odoo y tourne : à supprimer si elle ne sert plus.</p>
   {% endif %}
 </section>

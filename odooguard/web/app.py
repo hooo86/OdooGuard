@@ -129,9 +129,22 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                                                          "alerts_count": len(history.alerts_active()) if user else 0,
                             "csrf": auth.csrf_token(secret, session) if session else "", **ctx})
 
+    def per_page(request: Request, key: str, param: str, default: int) -> int:
+        """Nombre de lignes par page : choisi dans l'URL (et mémorisé un an dans un cookie
+        propre à la liste), sinon le dernier choix mémorisé, sinon la valeur par défaut."""
+        raw = request.query_params.get(param, "")
+        if raw.isdigit() and int(raw) in PAGE_SIZES:
+            request.state.per_page = {**getattr(request.state, "per_page", {}), key: int(raw)}
+            return int(raw)
+        saved = request.cookies.get(f"pp_{key}", "")
+        return int(saved) if saved.isdigit() and int(saved) in PAGE_SIZES else default
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
         resp: Response = await call_next(request)
+        for key, val in (getattr(request.state, "per_page", None) or {}).items():
+            resp.set_cookie(f"pp_{key}", str(val), max_age=365 * 86400, httponly=True, secure=True,
+                            samesite="strict")
         resp.headers["Content-Security-Policy"] = (
             "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
             "frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
@@ -248,7 +261,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         if redirect:
             return redirect
         import datetime as _dt
-        size = size if size in PAGE_SIZES else 50
+        size = per_page(request, "history", "size", 50)
         page_no = max(1, page_no)
         since = until = None
         error = None
@@ -349,63 +362,82 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         page_no = min(max(1, page_no), pages)
         return items[(page_no - 1) * size: page_no * size], page_no, pages
 
+    BACKUP_KINDS = {"full": "Base : complète", "diff": "Base : différentielle", "incr": "Base : incrémentale",
+                    "files": "Fichiers (filestore, modules, configuration)"}
+
     @app.get("/backups", response_class=HTMLResponse)
-    def backups(request: Request, db_type: str = "", db_page: int = 1, db_size: int = 25,
-                fs_page: int = 1, fs_size: int = 25):
+    def backups(request: Request, kind: str = "", period: str = "", date_from: str = "", date_to: str = "",
+                page_no: int = 1):
+        """Sauvegardes disponibles : base (pgBackRest) et fichiers (restic) dans UNE liste."""
         user, redirect = login_required(request)
         if redirect:
             return redirect
         from urllib.parse import urlencode
-        db_size = db_size if db_size in PAGE_SIZES else 25
-        fs_size = fs_size if fs_size in PAGE_SIZES else 25
-        db_type = db_type if db_type in ("full", "diff", "incr") else ""
-        db, files, errors = [], [], []
-        db_total = fs_total = 0
-        from odooguard.files import Restic
+        size = per_page(request, "backups", "size", 25)
+        kind = kind if kind in BACKUP_KINDS else ""
+        since = until = None
+        error = None
+        if period in PERIODS:
+            since = time.time() - PERIODS[period][1]
+        try:
+            if date_from:
+                since = dt.datetime.strptime(date_from, "%Y-%m-%d").timestamp()
+            if date_to:
+                until = (dt.datetime.strptime(date_to, "%Y-%m-%d") + dt.timedelta(days=1)).timestamp()
+        except ValueError:
+            error = "date invalide (format attendu : AAAA-MM-JJ)"
+        rows, errors = [], []
+        from odooguard.files import Restic, restic_time, snapshot_figures
         from odooguard.pg import PgBackRest
-        db_counts = {}
         try:
             info = PgBackRest(cfg).info()
-            all_db = list(reversed(info.backups))
-            for b in all_db:
-                db_counts[b.type] = db_counts.get(b.type, 0) + 1
-            if db_type:
-                all_db = [b for b in all_db if b.type == db_type]
-            db_total = len(all_db)
-            db, db_page, db_pages = paginate(all_db, db_page, db_size)
+            for b in info.backups:
+                rows.append({"kind": b.type, "ts": b.stop, "start": b.start, "label": b.label,
+                             "duration": b.duration, "size": b.size, "repo_size": b.repo_size,
+                             "added": b.repo_delta, "error": b.error})
             window = (info.backups[0].stop if info.backups else None, info.wal_max)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"pgBackRest : {exc}")
             window = (None, None)
-            db_pages = 1
+        snaps = []
         try:
-            from odooguard.files import snapshot_figures
-            all_fs = list(reversed(Restic(cfg).snapshots()))
-            fs_total = len(all_fs)
-            page_fs, fs_page, fs_pages = paginate(all_fs, fs_page, fs_size)
-            files = snapshot_figures(history, page_fs)  # tailles : seulement pour la page affichée
+            snaps = Restic(cfg).snapshots()
+            for sn in snaps:
+                rows.append({"kind": "files", "ts": restic_time(sn.get("time", "")), "label": sn.get("short_id", ""),
+                             "snap": sn})
         except Exception as exc:  # noqa: BLE001
             errors.append(f"restic : {exc}")
-            fs_pages = 1
-        state = {"db_type": db_type, "db_page": db_page, "db_size": db_size, "fs_page": fs_page, "fs_size": fs_size}
+        counts = {k: sum(1 for r in rows if r["kind"] == k) for k in BACKUP_KINDS}
+        sel = [r for r in rows if (not kind or r["kind"] == kind)
+               and (since is None or (r["ts"] or 0) >= since) and (until is None or (r["ts"] or 0) < until)]
+        sel.sort(key=lambda r: r["ts"] or 0, reverse=True)
+        total = len(sel)
+        page_rows, page_no, pages = paginate(sel, page_no, size)
+        # tailles des instantanés de fichiers : seulement pour la page affichée
+        figs = {f["short_id"]: f for f in snapshot_figures(history, [r["snap"] for r in page_rows if r["kind"] == "files"])}
+        for r in page_rows:
+            if r["kind"] == "files":
+                f = figs.get(r["label"], {})
+                r.update(size=f.get("size"), added=f.get("added"))
+        restorable_from = window[0]
+        for r in page_rows:  # restaurable : dans la fenêtre de restauration de la base
+            r["restorable"] = bool(restorable_from and r["ts"] and r["ts"] >= restorable_from)
+            r["restore_when"] = (dt.datetime.fromtimestamp(r["ts"]).strftime("%Y-%m-%dT%H:%M:%S")
+                                 if r["ts"] else "")
+        f = {"kind": kind, "period": period, "date_from": date_from, "date_to": date_to, "size": size}
 
-        def url_with(**changes) -> str:
-            q = {**state, **changes}
-            q = {k: v for k, v in q.items() if v not in ("", None) and not (k.endswith("_page") and v == 1)
-                 and not (k.endswith("_size") and v == 25)}
-            return "/backups" + ("?" + urlencode(q) if q else "")
+        def page_url(n: int) -> str:
+            return "/backups?" + urlencode({**{k: v for k, v in f.items() if v not in ("", None) and k != "size"},
+                                            "page_no": n}) + "#liste"
         launched = request.query_params.get("lancee")
         job_id = request.query_params.get("travail", "")
         launched_job = history.job_get(int(job_id)) if job_id.isdigit() else None
-        first = lambda p, n, t: (p - 1) * n + 1 if t else 0  # noqa: E731
-        return page(request, "backups.html", user=user, db=db, files=files, errors=errors,
+        return page(request, "backups.html", user=user, rows=page_rows, errors=errors, error=error,
                     window=window, progress=progress_list(), units=jobs.BACKUP_UNITS,
                     launched=jobs.BACKUP_UNITS.get(launched, (None, None))[1], launched_job=launched_job,
-                    st=state, db_total=db_total, db_pages=db_pages, db_counts=db_counts,
-                    url_db=lambda n: url_with(db_page=n), url_fs=lambda n: url_with(fs_page=n),
-                    fs_total=fs_total, fs_pages=fs_pages, sizes=PAGE_SIZES, url_with=url_with,
-                    db_first=first(db_page, db_size, db_total), db_last=min(db_total, db_page * db_size),
-                    fs_first=first(fs_page, fs_size, fs_total), fs_last=min(fs_total, fs_page * fs_size))
+                    f=f, kinds=BACKUP_KINDS, counts=counts, total=total, page_no=page_no, pages=pages,
+                    page_url=page_url, sizes=PAGE_SIZES, periods=PERIODS,
+                    first=(page_no - 1) * size + 1 if total else 0, last=min(total, page_no * size))
 
     DELIVERY = {"ok": "Envoyée sur tous les canaux", "error": "Au moins un canal en échec",
                 "none": "Journal seulement (aucun canal)"}
@@ -417,7 +449,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         if redirect:
             return redirect
         from urllib.parse import urlencode
-        size = size if size in PAGE_SIZES else 50
+        size = per_page(request, "alerts", "size", 50)
         level = level if level in LEVEL_FR else ""
         delivery = delivery if delivery in DELIVERY else ""
         since = until = None
@@ -453,6 +485,28 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                     f=f, periods=PERIODS, sizes=PAGE_SIZES, deliveries=DELIVERY, error=error,
                     first=(page_no - 1) * size + 1 if total else 0, last=min(total, page_no * size))
 
+    @app.post("/alerts/{action}")
+    async def alerts_action(request: Request, action: str):
+        raw = await request.form()
+        if action not in ("ack", "unack", "clear", "delete"):
+            return page(request, "error.html", user=None, status_code=404, message="action inconnue")
+        needed = "operateur" if action in ("ack", "unack") else "admin"
+        user, role, err = require(request, needed, raw.get("csrf", ""))
+        if err:
+            return err
+        back = str(raw.get("back") or "/alerts")
+        back = back if back.startswith("/alerts") else "/alerts"
+        if action == "delete":
+            ids = [int(i) for i in raw.getlist("ids") if str(i).isdigit()][:500]
+            n = history.notifications_delete(ids)
+            history.audit("web-notifications-delete", f"{n} notification(s)", "success", {"ip": client_ip(request)})
+            return go(request, back)
+        key = str(raw.get("key") or "")[:120]
+        done = {"ack": lambda: history.alert_ack(key, user), "unack": lambda: history.alert_ack(key, None),
+                "clear": lambda: history.alert_clear(key, user)}[action]()
+        history.audit(f"web-alert-{action}", key, "success" if done else "absent", {"ip": client_ip(request)})
+        return go(request, back)
+
     @app.get("/audit", response_class=HTMLResponse)
     def audit(request: Request, actor: str = "", action: str = "", outcome: str = "", period: str = "",
               date_from: str = "", date_to: str = "", q: str = "", page_no: int = 1, size: int = 50):
@@ -460,7 +514,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         if redirect:
             return redirect
         from urllib.parse import urlencode
-        size = size if size in PAGE_SIZES else 50
+        size = per_page(request, "audit", "size", 50)
         since = until = None
         error = None
         if period in PERIODS:
@@ -583,15 +637,27 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                 "with_filestore": form.get("with_filestore") == "on",
                 "confirm": (form.get("confirm") or "").strip() or None}
 
+    def when_bounds(start: float | None) -> dict:
+        """Bornes du calendrier : de la plus ancienne sauvegarde restaurable à maintenant (les
+        autres dates sont grisées par le navigateur ; contrôle refait côté serveur)."""
+        fmt = "%Y-%m-%dT%H:%M"
+        return {"when_min": dt.datetime.fromtimestamp(start).strftime(fmt) if start else "",
+                "when_max": dt.datetime.now().strftime(fmt)}
+
     @app.get("/restore", response_class=HTMLResponse)
     def restore_form(request: Request):
         user, role, err = require(request, "operateur")
         if err:
             return err
         start, werr = pitr_window()
+        # Pré-remplissage depuis l'historique des sauvegardes (bouton « Restaurer »)
+        qp = request.query_params
+        form = {k: qp.get(k) for k in ("db", "moment", "when", "target") if qp.get(k)}
+        if form.get("when") and not form.get("moment"):
+            form["moment"] = "instant"
         return page(request, "restore.html", user=user, databases=cfg.databases, targets=targets(),
-                    window_start=start, window_error=werr, form={}, error=None,
-                    recent=history.jobs_recent(10))
+                    window_start=start, window_error=werr, form=form, error=None,
+                    recent=history.jobs_recent(10), **when_bounds(start))
 
     @app.post("/restore/preview", response_class=HTMLResponse)
     async def restore_preview(request: Request):
@@ -614,7 +680,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         except (OdooGuardError, ValueError) as exc:
             return page(request, "restore.html", user=user, databases=cfg.databases, targets=targets(),
                         window_start=start, window_error=werr, form=form, error=str(exc),
-                        recent=history.jobs_recent(10))
+                        recent=history.jobs_recent(10), **when_bounds(start))
         target = cfg.target(v["target"])
         neutral = v["neutralize"] if v["neutralize"] is not None else not (target.is_production and v["as_name"] == v["db"])
         return page(request, "restore_preview.html", user=user, v=v, target=target, exists=exists,
@@ -704,7 +770,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         if err:
             return err
         from urllib.parse import urlencode
-        size = size if size in PAGE_SIZES else 25
+        size = per_page(request, "restore_tests", "size", 25)
         level = level if level in ("ok", "warning", "critical") else ""
         since = until = None
         error = None
@@ -1427,8 +1493,8 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             return err
         from urllib.parse import urlencode
         days = days if days in (1, 7, 30, 90) else 7
-        fs = fs if fs in PAGE_SIZES else 25
-        asz = asz if asz in PAGE_SIZES else 25
+        fs = per_page(request, "securite_echecs", "fs", 25)
+        asz = per_page(request, "securite_comptes", "asz", 25)
         kind = kind if kind in ACCOUNT_KINDS else ""
         ip, q, fdb = ip.strip()[:64], q.strip()[:100], fdb.strip()[:63]
         now = time.time()

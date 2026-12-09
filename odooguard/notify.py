@@ -242,9 +242,11 @@ class Alerter:
                     g["new"].append(f"{ICON[level]} {key} [{LEVEL_FR[level]}, {verb}] : {msg}")
                     self.history.alert_put(key, level=level, message=msg, last_sent=self.now,
                                            sent_count=(cur["sent_count"] + 1 if active else 1),
-                                           resolved_at=None,
+                                           resolved_at=None, ack_at=None, ack_by=None,  # changement : à revoir
                                            **({} if active else {"first_seen": self.now}))
                     g["worst"] = max(g["worst"], level, key=LEVELS.get)
+                elif cur.get("ack_at"):
+                    pass  # acquittée : pas de rappel tant que le niveau ne change pas
                 elif self.now - (cur["last_sent"] or 0) >= a.repeat_hours * 3600:
                     since = fmt_age(self.now - cur["first_seen"])
                     g["rem"].append(f"{ICON[level]} {key} [{LEVEL_FR[level]}, depuis {since}] : {msg}")
@@ -254,7 +256,7 @@ class Alerter:
             elif active:
                 since = fmt_age(self.now - cur["first_seen"])
                 g["ok"].append(f"{ICON['ok']} {key} : résolu (problème apparu il y a {since})")
-                self.history.alert_put(key, level="ok", resolved_at=self.now, message=msg)
+                self.history.alert_put(key, level="ok", resolved_at=self.now, message=msg, ack_at=None, ack_by=None)
         # Composant qui n'est plus surveillé (NAS suspendu ou retiré...) : son alerte est close
         present = {c["name"] for c in status.get("components", [])}
         for al in self.history.alerts_active():

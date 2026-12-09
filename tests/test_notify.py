@@ -183,3 +183,35 @@ def test_nas_rate_drop_is_a_separate_notification(cfg, hist, rec):
     assert any("baisse(s) de débit vers les NAS" in t for t in titles)
     debit_body = next(b for _, t, b in rec.sent if "débit" in t)
     assert "debit:nas1" in debit_body and "copy:nas1" not in debit_body
+
+
+def test_ack_stops_reminders_until_level_changes(cfg, hist, rec):
+    cfg.alerts.repeat_hours = 1
+    t = 2_000_000
+    notify.Alerter(cfg, hist, now=t).process(status(db="warning"))
+    assert hist.alert_ack("db", "ada") is True
+    rec.sent.clear()
+    assert notify.Alerter(cfg, hist, now=t + 2 * 3600).process(status(db="warning")) is None  # pas de rappel
+    notify.Alerter(cfg, hist, now=t + 3 * 3600).process(status(db="critical"))  # aggravation : signalée
+    assert rec.sent and "aggravé" in rec.sent[-1][2]
+    assert hist.alert_get("db")["ack_at"] is None  # acquittement levé par le changement
+    hist.alert_ack("db", "ada")
+    notify.Alerter(cfg, hist, now=t + 4 * 3600).process(status(db="ok"))
+    al = hist.alert_get("db")
+    assert al["resolved_at"] and al["ack_at"] is None
+
+
+def test_clear_alert_reappears_if_still_present(cfg, hist, rec):
+    t = 3_000_000
+    notify.Alerter(cfg, hist, now=t).process(status(files="critical"))
+    assert hist.alert_clear("files", "ada") and not hist.alerts_active()
+    rec.sent.clear()
+    notify.Alerter(cfg, hist, now=t + 300).process(status(files="critical"))
+    assert hist.alerts_active() and "nouveau" in rec.sent[-1][2]
+
+
+def test_delete_notifications(hist):
+    for i in range(3):
+        hist.notification_log("k", "warning", f"t{i}", {}, "b")
+    ids = [n["id"] for n in hist.notifications(10)]
+    assert hist.notifications_delete(ids[:2]) == 2 and len(hist.notifications(10)) == 1

@@ -17,8 +17,11 @@
     <legend>Instant</legend>
     <label class="radio"><input type="radio" name="moment" value="latest" {% if form.moment != 'instant' %}checked{% endif %}> État le plus récent (dernières secondes)</label>
     <label class="radio"><input type="radio" name="moment" value="instant" {% if form.moment == 'instant' %}checked{% endif %}> Instant précis :
-      <input type="datetime-local" name="when" step="1" value="{{ form.when or '' }}"></label>
-    <p class="small muted">Possible depuis le {{ fmt_time(window_start) if window_start else '—' }} jusqu'à maintenant (heure locale du serveur).</p>
+      <input type="datetime-local" name="when" step="1" value="{{ form.when or '' }}"
+             {% if when_min %}min="{{ when_min }}"{% endif %} max="{{ when_max }}"></label>
+    <p class="small muted">Possible depuis le {{ fmt_time(window_start) if window_start else '—' }} jusqu'à maintenant
+      (heure locale du serveur) : les autres dates sont grisées dans le calendrier. Choisir une sauvegarde précise :
+      <a href="/backups#liste">historique des sauvegardes</a>, bouton « Restaurer ».</p>
   </fieldset>
   <fieldset>
     <legend>Destination</legend>
