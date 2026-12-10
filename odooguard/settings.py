@@ -801,6 +801,7 @@ def job_externals_save(cfg: Config, params: dict) -> dict:
 
 # ------------------------------------------------------------------ activité Odoo
 MODEL_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
+MODULE_RE = re.compile(r"^[a-z0-9][a-z0-9_]{0,63}$")
 GROUP_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
 
 
@@ -872,12 +873,22 @@ def validate_group(cfg: Config, p: dict) -> dict:
         if bad:
             raise OdooGuardError(f"type de notification inconnu : {', '.join(bad)}", "usage")
         notify_types = [t for t in cats if t in notify_types]
-    if not events and not notify_types:
-        raise OdooGuardError("cocher au moins une notification d'OdooGuard ou un événement de l'activité Odoo",
-                             "usage")
+    modules = []
+    for m in [*(p.get("modules") or []), *_split(p.get("modules_extra"))]:
+        m = str(m).strip()
+        if not MODULE_RE.match(m):
+            raise OdooGuardError(f"nom technique de module Odoo invalide : {m!r} (ex. hr_payroll)", "usage")
+        if m not in modules:
+            modules.append(m)
+    if len(modules) > 50:
+        raise OdooGuardError("au plus 50 modules par groupe", "usage")
+    if not events and not notify_types and not modules:
+        raise OdooGuardError("cocher au moins une notification d'OdooGuard, un module Odoo ou un événement de "
+                             "l'activité Odoo", "usage")
     dbs = [d for d in (p.get("databases") or []) if d in cfg.databases]
     return {"name": name, "label": label, "emails": emails, "telegram_chat_ids": chats, "channels": channels,
-            "events": events, "databases": dbs, "enabled": bool(p.get("enabled")), "notify_types": notify_types}
+            "events": events, "modules": modules, "databases": dbs, "enabled": bool(p.get("enabled")),
+            "notify_types": notify_types}
 
 
 def set_group_notify_types(cfg: Config, name: str, types: list[str]) -> None:
@@ -898,15 +909,16 @@ def job_group_save(cfg: Config, params: dict) -> dict:
     write_section(cfg.path, f"groupe:{v['name']}", {
         "label": v["label"], "emails": ", ".join(v["emails"]), "telegram_chat_ids": ", ".join(v["telegram_chat_ids"]),
         "channels": ", ".join(v["channels"]), "events": ", ".join(v["events"]),
-        "databases": ", ".join(v["databases"]), "enabled": "yes" if v["enabled"] else "no"},
+        "modules": ", ".join(v["modules"]), "databases": ", ".join(v["databases"]), "enabled": "yes" if v["enabled"] else "no"},
         comment="Groupe de destinataires - modifié depuis le tableau de bord")
     if v["notify_types"] is not None:
         if not _has_section(cfg.path, "alerts"):
             write_section(cfg.path, "alerts", {})
         set_group_notify_types(cfg, v["name"], v["notify_types"])
     nt = "" if v["notify_types"] is None else f"{len(v['notify_types'])} type(s) de notification d'OdooGuard, "
-    return {**v, "message": f"groupe « {v['label']} » enregistré : {nt}{len(v['events'])} type(s) d'événement "
-                            f"de l'activité Odoo, canaux {', '.join(v['channels'])}"}
+    mods = f"modules Odoo {', '.join(v['modules'])}, " if v["modules"] else ""
+    return {**v, "message": f"groupe « {v['label']} » enregistré : {nt}{mods}{len(v['events'])} type(s) "
+                            f"d'événement de l'activité Odoo, canaux {', '.join(v['channels'])}"}
 
 
 def job_group_delete(cfg: Config, params: dict) -> dict:

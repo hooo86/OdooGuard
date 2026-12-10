@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS odoo_events (
     record      TEXT,                   -- libellé de l'enregistrement (facture, employé...)
     actor       TEXT,                   -- compte Odoo auteur (s'il est connu)
     detail      TEXT,
-    notified    TEXT                    -- groupes prévenus
+    notified    TEXT,                   -- groupes prévenus
+    module      TEXT                    -- module Odoo (paie, comptabilité...)
 );
 CREATE INDEX IF NOT EXISTS odoo_events_ts ON odoo_events(ts);
 CREATE INDEX IF NOT EXISTS odoo_events_kind ON odoo_events(kind, ts);
@@ -170,6 +171,9 @@ class History:
                 c.execute("ALTER TABLE jobs ADD COLUMN pid INTEGER")
             if "cancel_requested" not in jcols:
                 c.execute("ALTER TABLE jobs ADD COLUMN cancel_requested TEXT")
+            # Migration : module Odoo des événements d'activité
+            if "module" not in {r[1] for r in c.execute("PRAGMA table_info(odoo_events)")}:
+                c.execute("ALTER TABLE odoo_events ADD COLUMN module TEXT")
             # Migration : acquittement d'une alerte (rappels suspendus)
             acols = {r[1] for r in c.execute("PRAGMA table_info(alerts)")}
             if "ack_at" not in acols:
@@ -378,14 +382,15 @@ class History:
     def odoo_events_add(self, events: list[dict]) -> int:
         if not events:
             return 0
-        keys = ("ts", "db", "kind", "family", "level", "model", "res_id", "record", "actor", "detail", "notified")
+        keys = ("ts", "db", "kind", "family", "level", "model", "res_id", "record", "actor", "detail", "notified",
+                "module")
         with self._conn() as c:
             c.executemany(f"INSERT INTO odoo_events({', '.join(keys)}) VALUES ({', '.join(':' + k for k in keys)})",
                           [{k: e.get(k) for k in keys} for e in events])
         return len(events)
 
     def odoo_events_search(self, since: float, *, until: float | None = None, kinds: tuple[str, ...] = (),
-                           db: str = "", level: str = "", text: str = "", limit: int = 50,
+                           db: str = "", level: str = "", text: str = "", module: str = "", limit: int = 50,
                            offset: int = 0) -> tuple[list[dict], int]:
         where, args = ["ts >= ?"], [since]
         if until:
@@ -400,6 +405,9 @@ class History:
         if level:
             where.append("level = ?")
             args.append(level)
+        if module:
+            where.append("module = ?")
+            args.append(module)
         if text:
             like = "%" + text.replace("%", "") + "%"
             where.append("(record LIKE ? OR actor LIKE ? OR detail LIKE ? OR model LIKE ?)")
@@ -415,6 +423,11 @@ class History:
         with self._conn() as c:
             return {r[0]: r[1] for r in c.execute(
                 "SELECT kind, count(*) FROM odoo_events WHERE ts >= ? GROUP BY kind", (since,))}
+
+    def odoo_events_modules(self) -> list[str]:
+        with self._conn() as c:
+            return [r[0] for r in c.execute(
+                "SELECT DISTINCT module FROM odoo_events WHERE module IS NOT NULL AND module <> '' ORDER BY 1")]
 
     def odoo_events_purge(self, older_than: float) -> None:
         with self._conn() as c:

@@ -389,6 +389,8 @@ def test_notifications_page_groups_per_type(web, cfg):
     assert 'href="/activite/groupe?name=compta&amp;from=notifications"' in html
     form = ada.get("/activite/groupe?name=compta&from=notifications").text
     assert 'name="notify_types" value="echec"' in form and 'href="/notifications">Annuler' in form
+    assert 'name="modules" value="hr_payroll"' in form and 'name="modules_extra"' in form
+    assert "module" in ada.get("/activite?module=account").text
     tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
     r = ada.post("/notifications/save", data={"csrf": tok, "min_level": "warning", "repeat_hours": "4",
                                                "smtp_security": "starttls", "routes_present": "1",

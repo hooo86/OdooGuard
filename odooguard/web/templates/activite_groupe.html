@@ -30,7 +30,16 @@
     <p class="small muted">Envoyées au groupe EN PLUS des destinataires généraux cochés dans <a href="/notifications">Réglages → Notifications</a> (même réglage que la colonne « Groupes » de cette page) ; niveau minimal commun.</p>
   </fieldset>
   <fieldset>
-    <legend>Événements de l'activité Odoo reçus (facultatif)</legend>
+    <legend>Modules Odoo : tous leurs événements</legend>
+    <p class="small muted">Le groupe reçoit TOUS les événements des modules cochés (modèles de ces modules : factures, bulletins, contrats, rubriques..., et leur installation / désinstallation), en plus des types cochés plus bas. Ex. : groupe Paie → <code>hr_payroll</code> ; groupe Comptabilité → <code>account</code>.</p>
+    {% for m, lib in odoo_modules.items() %}
+    <label class="choice"><input type="checkbox" name="modules" value="{{ m }}" {% if m in v.modules %}checked{% endif %}><span>{{ lib }}{% if lib != m %} <span class="muted">({{ m }})</span>{% endif %}</span></label>
+    {% endfor %}
+    <label>Autres modules (noms techniques, séparés par des virgules) <input name="modules_extra" value="{{ v.modules_extra or '' }}" placeholder="ex. lnhc_paie, hr_holidays"></label>
+    <p class="small muted">Liste établie d'après le dernier relevé : modules qui définissent les modèles surveillés (ajouter des modèles dans <a href="/activite/reglages">Activité Odoo → Réglages</a>, « Modèles supplémentaires »).</p>
+  </fieldset>
+  <fieldset>
+    <legend>Événements de l'activité Odoo reçus, tous modules (facultatif)</legend>
     {% for fam, lib in families.items() %}
     <p class="small"><strong>{{ lib }}</strong></p>
     {% for k, ev in events.items() if ev[2] == fam %}

@@ -18,7 +18,7 @@
       <tr {% if not g.enabled %}class="acked"{% endif %}><td><strong>{{ g.label }}</strong>{% if not g.enabled %} <span class="small muted">(suspendu)</span>{% endif %}<div class="small muted">{{ g.name }}</div></td>
         <td>{{ g.channels|join(', ') }}</td>
         <td class="small">{{ g.emails|join(', ') or ('e-mail par défaut' if 'email' in g.channels else '') }}{% if 'telegram' in g.channels %}<div>Telegram : {{ g.telegram_chat_ids|join(', ') or 'conversations par défaut' }}</div>{% endif %}</td>
-        <td class="small">{% for k in g.events %}{{ events[k][0] if k in events else k }}{{ ', ' if not loop.last }}{% endfor %}</td>
+        <td class="small">{% if g.modules %}<strong>modules {{ g.modules|join(', ') }}</strong>{% if g.events %} ; {% endif %}{% endif %}{% for k in g.events %}{{ events[k][0] if k in events else k }}{{ ', ' if not loop.last }}{% endfor %}</td>
         <td class="small">{{ g.databases|join(', ') or 'toutes' }}</td>
         <td class="row-actions"><a class="button btn-compact" href="/activite/groupe?name={{ g.name }}">Modifier</a></td></tr>
     {% else %}<tr><td colspan="6" class="muted">Aucun groupe : les événements vont aux destinataires par défaut (si coché ci-dessous).</td></tr>{% endfor %}

@@ -378,6 +378,18 @@ def events(db, since_arg, models):
     for model in ["hr.contract"] + [m for m in models if m != "hr.contract"]:
         guard("model:" + model, lambda model=model: generic_snapshot(cur, model, since))
 
+    # Module Odoo qui définit chaque modèle relevé (le premier qui l'a déclaré) : sert à
+    # répartir les notifications par module (paie, comptabilité, RH...)
+    def model_modules():
+        if not (table_exists(cur, "ir_model") and table_exists(cur, "ir_model_data")):
+            return None
+        names = ["account.move", "account.payment", "hr.payslip", "hr.employee", "hr.contract", *models]
+        cur.execute("select m.model, (array_agg(d.module order by d.id))[1] from ir_model m "
+                    "join ir_model_data d on d.model = 'ir.model' and d.res_id = m.id "
+                    "where m.model = any(%s) group by m.model", (names,))
+        return dict(cur.fetchall())
+    guard("model_modules", model_modules)
+
     # Remises en brouillon de factures vues dans le suivi des modifications (même si la
     # facture a été revalidée entre deux relevés)
     def resets():

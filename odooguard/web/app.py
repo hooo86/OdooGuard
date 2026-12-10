@@ -552,7 +552,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
     # ------------------------------------------------------------ activité Odoo
     @app.get("/activite", response_class=HTMLResponse)
     def activite(request: Request, family: str = "", kind: str = "", fdb: str = "", level: str = "",
-                 period: str = "7j", date_from: str = "", date_to: str = "", q: str = "", page_no: int = 1):
+                 module: str = "", period: str = "7j", date_from: str = "", date_to: str = "", q: str = "", page_no: int = 1):
         user, role, err = require(request, "lecteur")
         if err:
             return err
@@ -578,12 +578,15 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         level = level if level in ("info", "warning", "critical") else ""
         fdb = fdb if fdb in c.databases else ""
         q = q.strip()[:100]
-        filt = dict(until=until, kinds=kinds, db=fdb, level=level, text=q)
+        modules = history.odoo_events_modules()
+        module = module if module in modules else ""
+        filt = dict(until=until, kinds=kinds, db=fdb, level=level, text=q, module=module)
         _, total = history.odoo_events_search(since, **filt, limit=1)
         pages = max(1, -(-total // size))
         page_no = min(max(1, page_no), pages)
         rows, total = history.odoo_events_search(since, **filt, limit=size, offset=(page_no - 1) * size)
-        f = {"family": family, "kind": kind, "fdb": fdb, "level": level, "period": period, "date_from": date_from,
+        f = {"family": family, "kind": kind, "fdb": fdb, "level": level, "module": module, "period": period,
+             "date_from": date_from,
              "date_to": date_to, "q": q, "size": size}
 
         def page_url(n: int) -> str:
@@ -594,7 +597,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         status = history.kv_get("odoo_events_since") or {}
         return page(request, "activite.html", user=user, rows=rows, total=total, page_no=page_no, pages=pages,
                     page_url=page_url, f=f, periods=PERIODS, sizes=PAGE_SIZES, error=error, events=EVENTS,
-                    families=FAMILIES, fam24=fam24, databases=c.databases, oe=c.odoo_events,
+                    families=FAMILIES, fam24=fam24, databases=c.databases, oe=c.odoo_events, modules=modules,
                     last_read=max(status.values()) + 120 if status else None,
                     first=(page_no - 1) * size + 1 if total else 0, last=min(total, page_no * size))
 
@@ -628,6 +631,14 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                         families=FAMILIES, alerts=c.alerts, form=params, error=str(exc))
         return queue(request, user, role, "odooevents-save", params, target="activite")
 
+    def group_modules(c: Config, chosen: list[str]) -> dict[str, str]:
+        """Modules Odoo proposés : ceux des modèles relevés (et leurs libellés), plus ceux déjà choisis."""
+        from odooguard.odooevents import known_modules
+        mods = known_modules(history, c.databases)
+        for m in chosen:
+            mods.setdefault(m, m)
+        return mods
+
     @app.get("/activite/groupe", response_class=HTMLResponse)
     def activite_groupe(request: Request, name: str = ""):
         user, role, err = require(request, "admin")
@@ -638,13 +649,14 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         g = c.odoo_events.groups.get(name[:31])
         v = ({"name": g.name, "label": g.label, "emails": ", ".join(g.emails),
               "telegram_chat_ids": ", ".join(g.telegram_chat_ids), "channels": g.channels, "events": g.events,
-              "databases": g.databases, "enabled": g.enabled, "new": False,
+              "modules": g.modules, "databases": g.databases, "enabled": g.enabled, "new": False,
               "notify_types": [k for k, names in c.alerts.route_groups.items() if g.name in names]} if g else
              {"name": "", "label": "", "emails": "", "telegram_chat_ids": "", "channels": ["email"], "events": [],
-              "databases": [], "enabled": True, "new": True, "notify_types": []})
+              "modules": [], "databases": [], "enabled": True, "new": True, "notify_types": []})
         from odooguard.config import notify_categories
         return page(request, "activite_groupe.html", user=user, v=v, events=EVENTS, families=FAMILIES,
                     databases=c.databases, alerts=c.alerts, categories=notify_categories(c),
+                    odoo_modules=group_modules(c, v["modules"]),
                     back="/notifications" if request.query_params.get("from") == "notifications"
                     else "/activite/reglages")
 
@@ -668,6 +680,8 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                   "telegram_chat_ids": str(raw.get("telegram_chat_ids") or "")[:500],
                   "channels": [str(x) for x in raw.getlist("channels")][:2],
                   "events": [str(x) for x in raw.getlist("events")][:50],
+                  "modules": [str(x)[:64] for x in raw.getlist("modules")][:50],
+                  "modules_extra": str(raw.get("modules_extra") or "")[:1000],
                   "databases": [str(x) for x in raw.getlist("databases")][:20],
                   "enabled": raw.get("enabled") == "1"}
         if raw.get("notify_present") == "1":
@@ -678,6 +692,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             from odooguard.config import notify_categories
             return page(request, "activite_groupe.html", user=user, v={"notify_types": [], **params},
                         events=EVENTS, families=FAMILIES, databases=c.databases, alerts=c.alerts,
+                        odoo_modules=group_modules(c, params["modules"]),
                         categories=notify_categories(c), back=str(raw.get("back") or "/activite/reglages"),
                         error=str(exc))
         return queue(request, user, role, "group-save", params, target=f"groupe:{name}")

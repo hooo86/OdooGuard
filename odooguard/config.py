@@ -190,6 +190,7 @@ class RecipientGroup:
     telegram_chat_ids: list[str] = field(default_factory=list)  # vide = conversations par défaut
     channels: list[str] = field(default_factory=lambda: ["email"])  # email, telegram
     events: list[str] = field(default_factory=list)  # types d'événements reçus
+    modules: list[str] = field(default_factory=list)  # modules Odoo dont il reçoit TOUS les événements
     databases: list[str] = field(default_factory=list)  # vide = toutes les bases
     enabled: bool = True
 
@@ -513,6 +514,7 @@ def load(path: str | None = None, *, strict_perms: bool = True) -> Config:
                 telegram_chat_ids=_split(r.get(section, "telegram_chat_ids", "") or ""),
                 channels=[c for c in _split(r.get(section, "channels", "email") or "") if c in ("email", "telegram")],
                 events=_split(r.get(section, "events", "") or ""),
+                modules=_split(r.get(section, "modules", "") or ""),
                 databases=_split(r.get(section, "databases", "") or ""),
                 enabled=r.bool(section, "enabled", True))
         elif section.startswith("target:"):

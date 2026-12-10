@@ -33,6 +33,12 @@
     <select name="level"><option value="">Tous</option>
       {% for k, v in (('critical', 'Critique'), ('warning', 'Avertissement'), ('info', 'Information')) %}<option value="{{ k }}" {% if k == f.level %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
   </label>
+  {% if modules %}
+  <label>Module Odoo
+    <select name="module"><option value="">Tous</option>
+      {% for m in modules %}<option value="{{ m }}" {% if m == f.module %}selected{% endif %}>{{ m }}</option>{% endfor %}</select>
+  </label>
+  {% endif %}
   {% if databases|length > 1 %}
   <label>Base
     <select name="fdb"><option value="">Toutes</option>
@@ -64,7 +70,7 @@
   <tbody>
   {% for r in rows %}
     <tr><td class="nowrap">{{ fmt_time(r.ts) }}{% if databases|length > 1 %}<div class="small muted">{{ r.db }}</div>{% endif %}</td>
-      <td>{{ badge(r.level) }}<div class="small">{{ events[r.kind][0] if r.kind in events else r.kind }}</div></td>
+      <td>{{ badge(r.level) }}<div class="small">{{ events[r.kind][0] if r.kind in events else r.kind }}</div>{% if r.module %}<div class="small muted">module {{ r.module }}</div>{% endif %}</td>
       <td>{{ r.record }}</td><td>{{ r.actor or '—' }}</td><td class="msg small">{{ r.detail }}</td>
       <td class="small">{{ r.notified or '—' }}</td></tr>
   {% else %}<tr><td colspan="6" class="muted">Aucun événement.</td></tr>{% endfor %}

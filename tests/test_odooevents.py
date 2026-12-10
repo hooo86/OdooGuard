@@ -5,6 +5,7 @@ import pytest
 from odooguard import odooevents as oe
 from odooguard.config import RecipientGroup
 from odooguard.history import History
+from odooguard.util import OdooGuardError
 
 NOW = 1_765_000_000.0
 
@@ -202,3 +203,36 @@ def test_translated_values_do_not_break_events():
                detail={"en_US": "x"}, actor={"en_US": "admin"})
     assert e["record"] == "Paie" and e["detail"] == "x" and e["actor"] == "admin"
     assert oe._ev("module_installed", "P", NOW, record=None)["record"] == ""
+
+
+def test_events_carry_odoo_module_and_route_by_module(cfg):
+    prev = {"modules": {"hr_payroll": ["uninstalled", "", "Paie", None, None]},
+            "model_modules": {"hr.contract.line": "lnhc_paie"}}
+    data = {"snap": {"modules": {"hr_payroll": ["installed", "17.0.1", {"fr_FR": "Paie"}, None, "admin"]}}}
+    events, state = oe.diff_db(cfg, "P", data, prev, NOW)
+    assert events[0]["kind"] == "module_installed" and events[0]["module"] == "hr_payroll"
+    assert state["model_modules"] == {"hr.contract.line": "lnhc_paie"}  # gardé d'un relevé à l'autre
+    assert oe.module_of("hr.contract.line", state["model_modules"]) == "lnhc_paie"
+    assert oe.module_of("hr.payslip", {}) == "hr_payroll" and oe.module_of("hr.contract.var", {}) == "hr_contract"
+    cfg.odoo_events.groups = {
+        "paie": RecipientGroup("paie", "Paie", channels=["email"], modules=["hr_payroll", "lnhc_paie"]),
+        "compta": RecipientGroup("compta", "Comptabilité", channels=["email"], modules=["account"]),
+    }
+    evs = [{**oe._ev("payslip_deleted", "P", NOW, model="hr.payslip"), "module": "hr_payroll"},
+           {**oe._ev("contract_changed", "P", NOW, model="hr.contract.line"), "module": "lnhc_paie"},
+           {**oe._ev("invoice_reset", "P", NOW, model="account.move"), "module": "account"},
+           {**oe._ev("employee_created", "P", NOW, model="hr.employee"), "module": "hr"}]
+    by, orphans = oe.route(cfg, evs)
+    assert [e["kind"] for e in by["paie"]] == ["payslip_deleted", "contract_changed"]
+    assert [e["kind"] for e in by["compta"]] == ["invoice_reset"]
+    assert [e["kind"] for e in orphans] == ["employee_created"]
+
+
+def test_group_modules_validation(cfg):
+    from odooguard import settings
+    base = {"name": "paie", "new": True, "label": "Paie", "channels": ["email"], "enabled": True}
+    cfg.alerts.mail_to = ["it@lnhc.dz"]
+    v = settings.validate_group(cfg, {**base, "modules": ["hr_payroll"], "modules_extra": "lnhc_paie, hr_payroll"})
+    assert v["modules"] == ["hr_payroll", "lnhc_paie"]
+    with pytest.raises(OdooGuardError, match="module"):
+        settings.validate_group(cfg, {**base, "modules_extra": "Bad Name"})

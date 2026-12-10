@@ -141,6 +141,11 @@ def odoo_schema(db):
         shortdesc jsonb, write_date timestamp, write_uid int);
     create table ir_model_fields (id serial primary key, model varchar, name varchar, relation varchar,
         field_description jsonb, ttype varchar);
+    create table ir_model (id serial primary key, model varchar);
+    create table ir_model_data (id serial primary key, module varchar, model varchar, res_id int);
+    insert into ir_model (model) values ('hr.contract'), ('account.move');
+    insert into ir_model_data (module, model, res_id) values ('hr_contract', 'ir.model', 1),
+        ('lnhc_paie', 'ir.model', 1), ('account', 'ir.model', 2);
     create table hr_department (id serial primary key, name jsonb);
     create table hr_employee (id serial primary key, name varchar, active boolean, job_title varchar,
         department_id int, create_date timestamp, write_date timestamp, create_uid int, write_uid int);
@@ -193,6 +198,7 @@ def test_events_snapshot_and_changes(db, capsys):
     assert code == 0 and first["errors"] == []
     snap = first["snap"]
     assert snap["modules"]["hr_payroll"][:3] == ["installed", "17.0.1.0", "Paie"]
+    assert snap["model_modules"] == {"hr.contract": "hr_contract", "account.move": "account"}
     assert snap["invoices"]["ids"] == "1-2" and snap["invoices"]["rows"]["1"]["partner"] == "Client A"
     assert snap["payslips"]["ids"] == "1-2"
     assert snap["payments"]["ids"] == "1" and snap["payments"]["rows"]["1"]["journal"] == "Banque"

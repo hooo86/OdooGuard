@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
 import time
 
 from odooguard.config import Config
@@ -54,6 +55,9 @@ EVENTS: dict[str, tuple[str, str, str]] = {
 FAMILIES = {"modules": "Modules", "rh": "Employés et contrats", "paie": "Paie",
             "compta": "Factures et paiements", "autres": "Modèles surveillés"}
 LEVEL_RANK = {"info": 0, "warning": 1, "critical": 2}
+# Module Odoo par défaut des modèles relevés (si la base ne l'indique pas)
+DEFAULT_MODULES = {"account.move": "account", "account.payment": "account", "hr.payslip": "hr_payroll",
+                   "hr.employee": "hr", "hr.contract": "hr_contract"}
 KV_SINCE = "odoo_events_since"
 NOISE = {"write_date", "write_uid", "create_date", "create_uid", "message_main_attachment_id", "_names",
          "__last_update", "activity_date_deadline", "message_needaction", "message_has_error"}
@@ -148,6 +152,11 @@ def diff_modules(db, prev, cur, now) -> list[dict]:
         if name not in cur and old[0] == "installed":
             events.append(_ev("module_uninstalled", db, now, model="ir.module.module",
                               record=f"{old[2] or name} ({name})", detail="module retiré", actor="", ts=now))
+            events[-1]["module"] = name
+    for e in events:  # installation / désinstallation d'un module : rattachée à ce module
+        if not e.get("module"):
+            m = re.search(r"\(([\w.]+)\)$", e["record"])
+            e["module"] = m.group(1) if m else ""
     return events
 
 
@@ -352,8 +361,10 @@ def diff_db(cfg: Config, db: str, data: dict, prev: dict | None, now: float) -> 
     done = set(prev.get("_tracked") or [])
     tracked = [t for t, k in zip(changes, keys) if k not in done]
     state["_tracked"] = keys
+    mods = snap.get("model_modules") if isinstance(snap.get("model_modules"), dict) else None
+    state["model_modules"] = mods or prev.get("model_modules") or {}
     for key, cur in snap.items():
-        if key == "invoice_state_changes":
+        if key in ("invoice_state_changes", "model_modules"):
             continue
         if key == "modules":
             if key in prev:
@@ -382,8 +393,42 @@ def diff_db(cfg: Config, db: str, data: dict, prev: dict | None, now: float) -> 
             events += diff_employees(db, p, cur, now)
         elif key.startswith("model:"):
             events += diff_model(db, key[6:], p, cur, now)
+    for e in events:
+        if not e.get("module"):
+            e["module"] = module_of(e.get("model") or "", state["model_modules"])
     events.sort(key=lambda e: e["ts"])
     return events, state
+
+
+def module_of(model: str, model_modules: dict) -> str:
+    """Module Odoo d'un modèle : celui indiqué par la base, sinon le préfixe du modèle
+    (hr.contract.line -> hr_contract)."""
+    if model_modules.get(model):
+        return model_modules[model]
+    if model in DEFAULT_MODULES:
+        return DEFAULT_MODULES[model]
+    parts = model.split(".")
+    return "_".join(parts[:2]) if len(parts) > 2 else model.replace(".", "_")
+
+
+def known_modules(history, databases: list[str]) -> dict[str, str]:
+    """Modules Odoo proposés aux groupes : ceux des modèles relevés et ceux installés
+    (nom technique -> libellé), d'après le dernier relevé de chaque base."""
+    owners: set[str] = set(DEFAULT_MODULES.values())
+    labels: dict[str, str] = {}
+    installed: dict[str, str] = {}
+    for db in databases:
+        st = history.kv_get(kv_snap(db)) or {}
+        owners.update(v for v in (st.get("model_modules") or {}).values() if v)
+        for name, row in (st.get("modules") or {}).items():
+            if row and row[0] == "installed":
+                desc = row[2]
+                if isinstance(desc, dict):
+                    desc = desc.get("fr_FR") or desc.get("en_US") or ""
+                installed[name] = desc or name
+    for m in sorted(owners):
+        labels[m] = installed.get(m, m)
+    return labels
 
 
 # ------------------------------------------------------------------ envoi
@@ -396,7 +441,8 @@ def route(cfg: Config, events: list[dict]) -> tuple[dict[str, list[dict]], list[
     for e in wanted:
         hit = False
         for g in oe.groups.values():
-            if g.enabled and e["kind"] in g.events and (not g.databases or e["db"] in g.databases):
+            subscribed = e["kind"] in g.events or (e.get("module") and e["module"] in g.modules)
+            if g.enabled and subscribed and (not g.databases or e["db"] in g.databases):
                 by_group.setdefault(g.name, []).append(e)
                 hit = True
         if not hit:
@@ -408,7 +454,8 @@ def fmt_event(e: dict) -> str:
     when = dt.datetime.fromtimestamp(e["ts"]).strftime("%d/%m %H:%M")
     who = f" par {e['actor']}" if e.get("actor") else ""
     detail = f" - {e['detail']}" if e.get("detail") else ""
-    return f"- [{when}] {EVENTS[e['kind']][0]} : {e.get('record') or '?'} (base {e['db']}{who}){detail}"
+    mod = f", module {e['module']}" if e.get("module") else ""
+    return f"- [{when}] {EVENTS[e['kind']][0]} : {e.get('record') or '?'} (base {e['db']}{mod}{who}){detail}"
 
 
 def message(events: list[dict]) -> tuple[str, str, str]:
