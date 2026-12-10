@@ -194,3 +194,11 @@ def test_collect_old_agent(cfg):
             raise CommandError(["ssh"], 1, "odooguard-agent: verbe inconnu : odoo-events")
     with pytest.raises(Exception, match="install-server01.sh"):
         oe.collect(cfg, History(cfg.history_db), NOW, agent=Old())
+
+
+def test_translated_values_do_not_break_events():
+    """Odoo 17 : champ traduisible = dictionnaire ; ne doit pas faire échouer le relevé."""
+    e = oe._ev("module_installed", "P", NOW, record={"fr_FR": "Paie", "en_US": "Payroll"},
+               detail={"en_US": "x"}, actor={"en_US": "admin"})
+    assert e["record"] == "Paie" and e["detail"] == "x" and e["actor"] == "admin"
+    assert oe._ev("module_installed", "P", NOW, record=None)["record"] == ""

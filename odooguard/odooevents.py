@@ -101,14 +101,25 @@ def _money(v) -> str:
         return str(v)
 
 
+def _plain(v) -> str:
+    """Texte affichable : un champ traduisible d'Odoo 17 arrive en dictionnaire
+    ({"fr_FR": ..., "en_US": ...}) ; None / False = vide."""
+    if isinstance(v, dict):
+        v = v.get("fr_FR") or v.get("en_US") or next(iter(v.values()), "")
+    if v is None or v is False:
+        return ""
+    return str(v)
+
+
 def _ev(kind: str, db: str, now: float, *, row: dict | None = None, model: str = "", res_id=None,
         record: str = "", detail: str = "", actor: str | None = None, ts: float | None = None) -> dict:
     label, level, family = EVENTS[kind]
     row = row or {}
     return {"ts": ts if ts is not None else _epoch(row.get("ts"), now), "db": db, "kind": kind, "family": family,
             "level": level, "model": model, "res_id": int(res_id) if str(res_id or "").isdigit() else None,
-            "record": (record or "")[:200], "actor": actor if actor is not None else row.get("by"),
-            "detail": (detail or "")[:1000]}
+            "record": _plain(record)[:200],
+            "actor": _plain(actor if actor is not None else row.get("by"))[:120] or None,
+            "detail": _plain(detail)[:1000]}
 
 
 # ------------------------------------------------------------------ comparaisons
@@ -449,7 +460,12 @@ def collect(cfg: Config, history, now: float | None = None, agent=None) -> dict:
         if d.get("error"):
             errors.append(f"{db} : {d['error']}")
             continue
-        events, state = diff_db(cfg, db, d, history.kv_get(kv_snap(db)), now)
+        try:
+            events, state = diff_db(cfg, db, d, history.kv_get(kv_snap(db)), now)
+        except Exception as exc:  # noqa: BLE001 - une base illisible n'empêche pas les autres
+            log.exception("activité Odoo : comparaison impossible pour %s", db)
+            errors.append(f"{db} : comparaison impossible ({type(exc).__name__} : {exc})")
+            continue
         errors += [f"{db} : {e}" for e in d.get("errors") or []]
         history.kv_put(kv_snap(db), state)
         # Marge de 2 min : une transaction longue validée après le relevé reste vue au suivant
