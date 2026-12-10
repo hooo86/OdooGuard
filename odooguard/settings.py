@@ -126,6 +126,11 @@ def _section_lines(text: str, header: str) -> list[str]:
     return out
 
 
+def _has_section(cfg_path: str, header: str) -> bool:
+    with open(cfg_path, encoding="utf-8") as fh:
+        return any((m := SECTION_RE.match(line)) and m.group(1).strip() == header for line in fh)
+
+
 def set_option(cfg_path: str, header: str, key: str, value: str) -> None:
     """Change UNE clé d'une section existante, sans toucher au reste de la section."""
     if "\n" in str(value):
@@ -859,11 +864,33 @@ def validate_group(cfg: Config, p: dict) -> dict:
     if "telegram" in channels and not (chats or cfg.alerts.telegram_chat_ids):
         raise OdooGuardError("Telegram choisi sans conversation (ni conversation par défaut)", "usage")
     events = [e for e in (p.get("events") or []) if e in EVENTS]
-    if not events:
-        raise OdooGuardError("cocher au moins un type d'événement", "usage")
+    from odooguard.config import notify_categories
+    cats = notify_categories(cfg)
+    notify_types = p.get("notify_types")
+    if notify_types is not None:
+        bad = [t for t in notify_types if t not in cats]
+        if bad:
+            raise OdooGuardError(f"type de notification inconnu : {', '.join(bad)}", "usage")
+        notify_types = [t for t in cats if t in notify_types]
+    if not events and not notify_types:
+        raise OdooGuardError("cocher au moins une notification d'OdooGuard ou un événement de l'activité Odoo",
+                             "usage")
     dbs = [d for d in (p.get("databases") or []) if d in cfg.databases]
     return {"name": name, "label": label, "emails": emails, "telegram_chat_ids": chats, "channels": channels,
-            "events": events, "databases": dbs, "enabled": bool(p.get("enabled"))}
+            "events": events, "databases": dbs, "enabled": bool(p.get("enabled")), "notify_types": notify_types}
+
+
+def set_group_notify_types(cfg: Config, name: str, types: list[str]) -> None:
+    """Types de notification d'OdooGuard envoyés au groupe ([alerts] groups_<type>)."""
+    from odooguard.config import notify_categories
+    current = cfg.alerts.route_groups
+    for cat in notify_categories(cfg):
+        names = list(current.get(cat, []))
+        want = cat in types
+        if want == (name in names):
+            continue
+        names = names + [name] if want else [n for n in names if n != name]
+        set_option(cfg.path, "alerts", f"groups_{cat}", ", ".join(names))
 
 
 def job_group_save(cfg: Config, params: dict) -> dict:
@@ -872,9 +899,14 @@ def job_group_save(cfg: Config, params: dict) -> dict:
         "label": v["label"], "emails": ", ".join(v["emails"]), "telegram_chat_ids": ", ".join(v["telegram_chat_ids"]),
         "channels": ", ".join(v["channels"]), "events": ", ".join(v["events"]),
         "databases": ", ".join(v["databases"]), "enabled": "yes" if v["enabled"] else "no"},
-        comment="Groupe de destinataires de l'activité Odoo - modifié depuis le tableau de bord")
-    return {**v, "message": f"groupe « {v['label']} » enregistré : {len(v['events'])} type(s) d'événement, "
-                            f"canaux {', '.join(v['channels'])}"}
+        comment="Groupe de destinataires - modifié depuis le tableau de bord")
+    if v["notify_types"] is not None:
+        if not _has_section(cfg.path, "alerts"):
+            write_section(cfg.path, "alerts", {})
+        set_group_notify_types(cfg, v["name"], v["notify_types"])
+    nt = "" if v["notify_types"] is None else f"{len(v['notify_types'])} type(s) de notification d'OdooGuard, "
+    return {**v, "message": f"groupe « {v['label']} » enregistré : {nt}{len(v['events'])} type(s) d'événement "
+                            f"de l'activité Odoo, canaux {', '.join(v['channels'])}"}
 
 
 def job_group_delete(cfg: Config, params: dict) -> dict:

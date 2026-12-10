@@ -59,11 +59,29 @@
       </tbody>
     </table></div>
     <p class="small muted">S'applique seulement aux canaux activés ci-dessus. Décocher les deux : le message ne va que dans le journal système (et le tableau de bord). Le niveau minimal ci-dessus s'applique à tous les types.</p>
-    <p class="small muted">{% if groups %}Groupes cochés : ils reçoivent AUSSI ce type, sur leurs propres canaux et à leurs propres adresses (réglés dans <a href="/activite/reglages">Activité Odoo</a>). Pour qu'un type n'aille qu'à un groupe, décocher E-mail et Telegram et cocher le groupe. Un destinataire présent à la fois dans les réglages et dans un groupe ne reçoit le message qu'une fois.{% else %}Pour envoyer un type de notification à un groupe d'utilisateurs précis (comptabilité, RH, informatique...), créer d'abord des groupes de destinataires dans <a href="/activite/reglages">Activité Odoo</a>.{% endif %}</p>
+    <p class="small muted">{% if groups %}Groupes cochés : ils reçoivent AUSSI ce type, sur leurs propres canaux et à leurs propres adresses (fiches des groupes, plus bas). Pour qu'un type n'aille qu'à un groupe, décocher E-mail et Telegram et cocher le groupe. Un destinataire présent à la fois dans les réglages et dans un groupe ne reçoit le message qu'une fois.{% else %}Pour envoyer un type de notification à un groupe d'utilisateurs précis (informatique, direction, comptabilité...), créer d'abord un groupe (« Nouveau groupe », plus bas) : une colonne « Groupes » apparaîtra ici.{% endif %}</p>
   </fieldset>
   <div class="actions"><span></span><button type="submit" class="primary">Enregistrer</button></div>
   <p class="small muted">Les mots de passe et jetons ne sont jamais réaffichés ni enregistrés dans l'historique.</p>
 </form>
+<section class="card wizard">
+  <h2>Groupes de destinataires</h2>
+  <p class="small muted">Un groupe = des adresses e-mail et/ou des conversations Telegram (ex. Informatique, Direction, Comptabilité). Il reçoit les types de notification cochés pour lui (colonne « Groupes » ci-dessus, ou depuis sa fiche) et, au choix, des événements de l'activité Odoo.</p>
+  {% if groups %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Groupe</th><th>Canaux</th><th>Notifications d'OdooGuard</th><th><span class="visually-hidden">Action</span></th></tr></thead>
+    <tbody>
+    {% for gname, g in groups.items() %}
+    <tr><th scope="row">{{ g.label or gname }}{% if not g.enabled %} <span class="muted">(suspendu)</span>{% endif %}</th>
+      <td>{{ g.channels|join(', ') }}</td>
+      <td class="small">{{ (group_types.get(gname) or ['aucune'])|join(' ; ') }}</td>
+      <td class="row-actions"><a class="button btn-compact" href="/activite/groupe?name={{ gname }}&amp;from=notifications">Modifier</a></td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+  <div class="actions"><span></span><a class="button primary" href="/activite/groupe?from=notifications">{{ icon('person_add') }}Nouveau groupe</a></div>
+</section>
 <section class="card wizard">
   <h2>Vérifier</h2>
   <p class="small muted">Enregistrer d'abord les réglages : le test utilise la configuration enregistrée.</p>

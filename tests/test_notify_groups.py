@@ -73,3 +73,24 @@ def test_dispatch_to_groups_without_duplicates(cfg, monkeypatch):
     c.alerts.min_level = "critical"
     notify.dispatch(c, "warning", "retard", "x", category="echec")
     assert sent == []
+
+
+def test_group_form_sets_notify_types(cfg):
+    c = _groups(cfg)
+    base = {"name": "direction", "new": True, "label": "Direction", "emails": "dg@lnhc.dz",
+            "channels": ["email"], "events": [], "enabled": True}
+    with pytest.raises(OdooGuardError, match="au moins"):
+        settings.job_group_save(c, {**base, "notify_types": []})
+    with pytest.raises(OdooGuardError, match="inconnu"):
+        settings.job_group_save(c, {**base, "notify_types": ["fantome"]})
+    r = settings.job_group_save(c, {**base, "notify_types": ["test", "intrusion"]})
+    assert "2 type(s) de notification" in r["message"]
+    c = config_mod.load(cfg.path)
+    assert c.alerts.route_groups == {"intrusion": ["direction"], "test": ["direction"]}
+    assert c.odoo_events.groups["direction"].events == []
+    # Modification : retiré de « test », ajouté à « echec » ; les autres groupes conservés
+    c.alerts.route_groups["echec"] = ["info"]
+    settings.set_option(cfg.path, "alerts", "groups_echec", "info")
+    settings.job_group_save(c, {**base, "new": False, "notify_types": ["intrusion", "echec"]})
+    c = config_mod.load(cfg.path)
+    assert c.alerts.route_groups == {"echec": ["info", "direction"], "intrusion": ["direction"]}

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Groupe de destinataires{% endblock %}
 {% block page_title %}{{ 'Nouveau groupe de destinataires' if v.new else 'Groupe « ' ~ v.label ~ ' »' }}{% endblock %}
-{% block page_subtitle %}Qui prévenir, de quels événements de l'activité Odoo, par quel canal.{% endblock %}
+{% block page_subtitle %}Qui prévenir, de quelles notifications d'OdooGuard et de quels événements de l'activité Odoo, par quel canal.{% endblock %}
 {% block content %}
 {% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
 <form method="post" action="/activite/groupe" class="card wizard wizard-wide" autocomplete="off">
@@ -22,7 +22,15 @@
     <p class="small muted">SMTP et bot Telegram : <a href="/notifications">Réglages → Notifications</a> (communs à tous les groupes).</p>
   </fieldset>
   <fieldset>
-    <legend>Événements reçus</legend>
+    <legend>Notifications d'OdooGuard reçues</legend>
+    <input type="hidden" name="notify_present" value="1">
+    {% for k, lib in categories.items() %}
+    <label class="choice"><input type="checkbox" name="notify_types" value="{{ k }}" {% if k in v.notify_types %}checked{% endif %}><span>{{ lib }}</span></label>
+    {% endfor %}
+    <p class="small muted">Envoyées au groupe EN PLUS des destinataires généraux cochés dans <a href="/notifications">Réglages → Notifications</a> (même réglage que la colonne « Groupes » de cette page) ; niveau minimal commun.</p>
+  </fieldset>
+  <fieldset>
+    <legend>Événements de l'activité Odoo reçus (facultatif)</legend>
     {% for fam, lib in families.items() %}
     <p class="small"><strong>{{ lib }}</strong></p>
     {% for k, ev in events.items() if ev[2] == fam %}
@@ -36,7 +44,8 @@
     {% for d in databases %}<label class="choice"><input type="checkbox" name="databases" value="{{ d }}" {% if d in v.databases %}checked{% endif %}><span>{{ d }}</span></label>{% endfor %}
   </fieldset>
   {% endif %}
-  <div class="actions"><a class="button" href="/activite/reglages">Annuler</a>
+  <input type="hidden" name="back" value="{{ back }}">
+  <div class="actions"><a class="button" href="{{ back }}">Annuler</a>
     <button type="submit" name="action" value="save" class="primary">Enregistrer</button></div>
 </form>
 {% if not v.new %}

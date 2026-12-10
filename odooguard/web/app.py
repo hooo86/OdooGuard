@@ -638,11 +638,15 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         g = c.odoo_events.groups.get(name[:31])
         v = ({"name": g.name, "label": g.label, "emails": ", ".join(g.emails),
               "telegram_chat_ids": ", ".join(g.telegram_chat_ids), "channels": g.channels, "events": g.events,
-              "databases": g.databases, "enabled": g.enabled, "new": False} if g else
+              "databases": g.databases, "enabled": g.enabled, "new": False,
+              "notify_types": [k for k, names in c.alerts.route_groups.items() if g.name in names]} if g else
              {"name": "", "label": "", "emails": "", "telegram_chat_ids": "", "channels": ["email"], "events": [],
-              "databases": [], "enabled": True, "new": True})
+              "databases": [], "enabled": True, "new": True, "notify_types": []})
+        from odooguard.config import notify_categories
         return page(request, "activite_groupe.html", user=user, v=v, events=EVENTS, families=FAMILIES,
-                    databases=c.databases, alerts=c.alerts)
+                    databases=c.databases, alerts=c.alerts, categories=notify_categories(c),
+                    back="/notifications" if request.query_params.get("from") == "notifications"
+                    else "/activite/reglages")
 
     @app.post("/activite/groupe")
     async def activite_groupe_post(request: Request):
@@ -666,11 +670,16 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                   "events": [str(x) for x in raw.getlist("events")][:50],
                   "databases": [str(x) for x in raw.getlist("databases")][:20],
                   "enabled": raw.get("enabled") == "1"}
+        if raw.get("notify_present") == "1":
+            params["notify_types"] = [str(x)[:40] for x in raw.getlist("notify_types")][:60]
         try:
             settings.validate_group(c, params)
         except OdooGuardError as exc:
-            return page(request, "activite_groupe.html", user=user, v=params, events=EVENTS, families=FAMILIES,
-                        databases=c.databases, alerts=c.alerts, error=str(exc))
+            from odooguard.config import notify_categories
+            return page(request, "activite_groupe.html", user=user, v={"notify_types": [], **params},
+                        events=EVENTS, families=FAMILIES, databases=c.databases, alerts=c.alerts,
+                        categories=notify_categories(c), back=str(raw.get("back") or "/activite/reglages"),
+                        error=str(exc))
         return queue(request, user, role, "group-save", params, target=f"groupe:{name}")
 
     # ------------------------------------------------------------ API
@@ -1238,6 +1247,8 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         from odooguard.config import notify_categories
         return page(request, "notifications.html", user=user, a=a, error=None, form=None,
                     categories=notify_categories(c), groups=c.odoo_events.groups,
+                    group_types={g: [lib for k, lib in notify_categories(c).items()
+                                     if g in a.route_groups.get(k, [])] for g in c.odoo_events.groups},
                     smtp_pw_set=secret_set(a.smtp_password_file),
                     tg_token_set=secret_set(a.telegram_token_file))
 
@@ -1272,7 +1283,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
                 params["telegram_token_token"] = settings.stash_secret(cfg, form["telegram_token"].strip())
         except OdooGuardError as exc:
             return page(request, "notifications.html", user=user, a=a, error=str(exc), form=form,
-                        categories=cats, groups=groups,
+                        categories=cats, groups=groups, group_types={},
                         smtp_pw_set=secret_set(a.smtp_password_file),
                         tg_token_set=secret_set(a.telegram_token_file))
         return queue(request, user, role, "notify-save", params, target="notifications")
