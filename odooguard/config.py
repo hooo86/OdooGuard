@@ -129,6 +129,9 @@ class AlertSettings:
     # Envoi par type de notification : catégorie -> canaux (sous-ensemble de « channels »).
     # Absent = tous les canaux activés. Liste vide = journal système seulement.
     routes: dict[str, list[str]] = field(default_factory=dict)
+    # Groupes de destinataires ([groupe:<nom>]) recevant AUSSI un type de notification,
+    # chacun sur ses canaux et à ses adresses : catégorie -> noms de groupes.
+    route_groups: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -543,4 +546,9 @@ def load(path: str | None = None, *, strict_perms: bool = True) -> Config:
         raw = r.get("alerts", f"route_nas-{name}")
         if raw is not None:
             a.routes[f"nas-{name}"] = [c for c in _split(raw) if c in ("email", "telegram")]
+    # Groupes par type (connus après les sections [groupe:*]) ; groupe supprimé : ignoré
+    for cat in notify_categories(cfg):
+        names = [g for g in _split(r.get("alerts", f"groups_{cat}", "") or "") if g in cfg.odoo_events.groups]
+        if names:
+            a.route_groups[cat] = names
     return cfg

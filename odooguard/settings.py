@@ -241,10 +241,17 @@ def validate_notifications(p: dict) -> dict:
     if "telegram" in channels and not chats:
         raise OdooGuardError("Telegram activé : au moins un identifiant de conversation", "usage")
     routes = {}
+    route_groups = {}
+    known_groups = p.get("known_groups") or []
     if p.get("routes_present"):
         for cat in p.get("route_categories") or []:
             routes[cat] = [c for c in ("email", "telegram") if p.get(f"route_{cat}_{c}")]
-    return {"routes": routes, "channels": channels, "min_level": min_level, "repeat_hours": repeat,
+            chosen = p.get(f"groups_{cat}") or []
+            unknown = [g for g in chosen if g not in known_groups]
+            if unknown:
+                raise OdooGuardError(f"groupe de destinataires inconnu : {', '.join(unknown)}", "usage")
+            route_groups[cat] = [g for g in known_groups if g in chosen]
+    return {"routes": routes, "route_groups": route_groups, "channels": channels, "min_level": min_level, "repeat_hours": repeat,
             "send_resolved": bool(p.get("send_resolved")), "smtp_host": host, "smtp_port": port,
             "smtp_security": security, "smtp_user": user, "mail_from": mail_from, "mail_to": mail_to,
             "telegram_chat_ids": chats, "https_proxy": proxy}
@@ -252,7 +259,8 @@ def validate_notifications(p: dict) -> dict:
 
 def job_notify_save(cfg: Config, params: dict) -> dict:
     from odooguard.config import notify_categories
-    v = validate_notifications({**params, "route_categories": list(notify_categories(cfg))})
+    v = validate_notifications({**params, "route_categories": list(notify_categories(cfg)),
+                                "known_groups": list(cfg.odoo_events.groups)})
     a = cfg.alerts
     smtp_pw_file = a.smtp_password_file or os.path.join(os.path.dirname(cfg.path), "smtp.pass")
     tg_file = a.telegram_token_file or os.path.join(os.path.dirname(cfg.path), "telegram.token")
@@ -271,6 +279,10 @@ def job_notify_save(cfg: Config, params: dict) -> dict:
     routes = {**a.routes, **v["routes"]}  # formulaire sans le tableau : réglage par type conservé
     for cat, chans in routes.items():
         alerts[f"route_{cat}"] = ", ".join(chans) if chans else "aucun"
+    route_groups = {**a.route_groups, **v["route_groups"]} if v["routes"] else dict(a.route_groups)
+    for cat, names in route_groups.items():
+        if names:
+            alerts[f"groups_{cat}"] = ", ".join(names)
     write_section(cfg.path, "alerts", alerts)
     write_section(cfg.path, "smtp", {
         "host": v["smtp_host"], "port": v["smtp_port"], "security": v["smtp_security"],
@@ -871,6 +883,10 @@ def job_group_delete(cfg: Config, params: dict) -> dict:
     if g is None:
         raise OdooGuardError(f"groupe inconnu : {name!r}", "usage")
     write_section(cfg.path, f"groupe:{name}", None)
+    # Retiré aussi des types de notification qui lui étaient envoyés
+    for cat, names in cfg.alerts.route_groups.items():
+        if name in names:
+            set_option(cfg.path, "alerts", f"groups_{cat}", ", ".join(n for n in names if n != name))
     return {"name": name, "message": f"groupe « {g.label} » supprimé"}
 
 

@@ -487,3 +487,6 @@ tr.acked td { opacity: .75; }
 button.btn-compact, a.button.btn-compact { padding: 4px 10px; font-size: 12px; min-height: 0; height: auto; width: auto; gap: 6px; }
 a.button.btn-compact .icon { width: 16px; height: 16px; }
 .wizard form, .wizard fieldset { min-width: 0; }
+/* Groupes de destinataires par type de notification */
+.group-picks { display: flex; flex-wrap: wrap; gap: 4px 14px; min-width: 160px; }
+.group-picks label.choice { margin: 0; white-space: nowrap; }

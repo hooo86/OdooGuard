@@ -379,6 +379,22 @@ def test_notifications_page_routes(web):
     assert params["route_intrusion_telegram"] is True and params["route_intrusion_email"] is False
 
 
+def test_notifications_page_groups_per_type(web, cfg):
+    client, hist = web
+    settings.write_section(cfg.path, "groupe:compta", {"label": "Comptabilité", "emails": "compta@lnhc.dz",
+                                                         "channels": "email", "enabled": "yes"})
+    ada = client("ada")
+    html = ada.get("/notifications").text
+    assert 'name="grp_echec__compta"' in html and "Comptabilité" in html
+    tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    r = ada.post("/notifications/save", data={"csrf": tok, "min_level": "warning", "repeat_hours": "4",
+                                               "smtp_security": "starttls", "routes_present": "1",
+                                               "grp_echec__compta": "on"}, follow_redirects=False)
+    assert r.status_code == 303, re.findall(r'role="alert">([^<]*)', r.text)
+    params = json.loads(hist.jobs_recent(1)[0]["params"])
+    assert params["groups_echec"] == ["compta"] and params["groups_stockage"] == []
+
+
 # ------------------------------------------------------------------ NAS séparés, suspension
 def test_nas_categories_and_routes(cfg, monkeypatch):
     from odooguard import config as config_mod

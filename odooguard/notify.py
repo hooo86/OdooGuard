@@ -163,19 +163,44 @@ def dispatch(cfg, level: str, title: str, body: str, *, key: str = "event",
         # Réglage par type : seuls les canaux choisis pour ce type (le journal reçoit tout)
         names = ["journal"] + [c for c in names if c != "journal" and c in cfg.alerts.routes[category]]
     min_level = LEVELS.get(cfg.alerts.min_level, 1)
+    below = not force_all and LEVELS.get(level, 2) < min_level and level != "ok"
+    sent: set[tuple] = set()  # (canal, destinataires) : un même destinataire ne reçoit qu'un message
+
+    def who(ch, inst) -> tuple:
+        return (ch, tuple(inst.to) if ch == "email" else tuple(inst.chats) if ch == "telegram" else ())
     for name in names:
         cls = CHANNELS.get(name)
         if cls is None:
             results[name] = "erreur : canal inconnu"
             continue
-        if name != "journal" and not force_all and LEVELS.get(level, 2) < min_level and level != "ok":
+        if name != "journal" and below:
             continue
         try:
-            cls(cfg).send(level, title, body)
+            inst = cls(cfg)
+            inst.send(level, title, body)
+            sent.add(who(name, inst))
             results[name] = "ok"
         except Exception as exc:  # noqa: BLE001 - un canal ne doit jamais faire tomber l'appelant
             results[name] = f"erreur : {exc}"[:300]
             log.error("alerte %s non envoyée : %s", name, exc)
+    # Groupes de destinataires choisis pour ce type : leurs canaux, leurs adresses
+    groups = getattr(cfg, "odoo_events", None)
+    groups = groups.groups if groups is not None else {}
+    for gname in ([] if only or not category or below else getattr(cfg.alerts, "route_groups", {}).get(category, [])):
+        g = groups.get(gname)
+        if g is None or not g.enabled:
+            continue
+        for ch in [c for c in g.channels if c in ("email", "telegram")]:
+            inst = CHANNELS[ch](cfg, to=g.emails, chats=g.telegram_chat_ids)
+            if who(ch, inst) in sent:
+                continue
+            try:
+                inst.send(level, title, body)
+                sent.add(who(ch, inst))
+                results[f"{ch} ({g.label or g.name})"] = "ok"
+            except Exception as exc:  # noqa: BLE001
+                results[f"{ch} ({g.label or g.name})"] = f"erreur : {exc}"[:300]
+                log.error("alerte %s au groupe %s non envoyée : %s", ch, gname, exc)
     if history is not None:
         try:
             history.notification_log(key, level, title, results, body)

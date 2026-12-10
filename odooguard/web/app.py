@@ -1237,7 +1237,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         a = c.alerts
         from odooguard.config import notify_categories
         return page(request, "notifications.html", user=user, a=a, error=None, form=None,
-                    categories=notify_categories(c),
+                    categories=notify_categories(c), groups=c.odoo_events.groups,
                     smtp_pw_set=secret_set(a.smtp_password_file),
                     tg_token_set=secret_set(a.telegram_token_file))
 
@@ -1254,21 +1254,25 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         for flag in ("use_email", "use_telegram", "send_resolved"):
             params[flag] = form.get(flag) == "on"
         from odooguard.config import notify_categories
-        cats = notify_categories(fresh_cfg())
+        cnow = fresh_cfg()
+        cats = notify_categories(cnow)
+        groups = cnow.odoo_events.groups
         params["routes_present"] = form.get("routes_present") == "1"
         for cat in cats:
             for ch in ("email", "telegram"):
                 params[f"route_{cat}_{ch}"] = form.get(f"route_{cat}_{ch}") == "on"
-        a = fresh_cfg().alerts
+            params[f"groups_{cat}"] = [g for g in groups if form.get(f"grp_{cat}__{g}") == "on"]
+        a = cnow.alerts
         try:
-            settings.validate_notifications({**params, "route_categories": list(cats)})
+            settings.validate_notifications({**params, "route_categories": list(cats),
+                                             "known_groups": list(groups)})
             if form.get("smtp_password"):
                 params["smtp_password_token"] = settings.stash_secret(cfg, form["smtp_password"])
             if form.get("telegram_token"):
                 params["telegram_token_token"] = settings.stash_secret(cfg, form["telegram_token"].strip())
         except OdooGuardError as exc:
             return page(request, "notifications.html", user=user, a=a, error=str(exc), form=form,
-                        categories=cats,
+                        categories=cats, groups=groups,
                         smtp_pw_set=secret_set(a.smtp_password_file),
                         tg_token_set=secret_set(a.telegram_token_file))
         return queue(request, user, role, "notify-save", params, target="notifications")

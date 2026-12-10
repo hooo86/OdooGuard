@@ -40,7 +40,7 @@
     <legend>Quoi envoyer, et par quel canal</legend>
     <input type="hidden" name="routes_present" value="1">
     <div class="table-wrap"><table class="routes">
-      <thead><tr><th>Type de notification</th><th class="center">E-mail</th><th class="center">Telegram</th></tr></thead>
+      <thead><tr><th>Type de notification</th><th class="center">E-mail</th><th class="center">Telegram</th>{% if groups %}<th>Groupes de destinataires</th>{% endif %}</tr></thead>
       <tbody>
       {% for cat, lib in categories.items() %}
         {% set r = a.routes.get(cat) %}
@@ -49,11 +49,17 @@
           {% set name = 'route_' ~ cat ~ '_' ~ ch %}
           <td class="center"><input type="checkbox" name="{{ name }}" aria-label="{{ lib }} : {{ ch }}"
             {% if (form and f.get(name)) or (not form and (r is none or ch in r)) %}checked{% endif %}></td>
-        {% endfor %}</tr>
+        {% endfor %}
+        {% if groups %}<td class="group-picks">
+          {% for gname, g in groups.items() %}{% set gn = 'grp_' ~ cat ~ '__' ~ gname %}
+          <label class="choice"><input type="checkbox" name="{{ gn }}"
+            {% if (form and f.get(gn)) or (not form and gname in a.route_groups.get(cat, [])) %}checked{% endif %}><span>{{ g.label or gname }}{% if not g.enabled %} <span class="muted">(suspendu)</span>{% endif %}</span></label>
+          {% endfor %}</td>{% endif %}</tr>
       {% endfor %}
       </tbody>
     </table></div>
     <p class="small muted">S'applique seulement aux canaux activés ci-dessus. Décocher les deux : le message ne va que dans le journal système (et le tableau de bord). Le niveau minimal ci-dessus s'applique à tous les types.</p>
+    <p class="small muted">{% if groups %}Groupes cochés : ils reçoivent AUSSI ce type, sur leurs propres canaux et à leurs propres adresses (réglés dans <a href="/activite/reglages">Activité Odoo</a>). Pour qu'un type n'aille qu'à un groupe, décocher E-mail et Telegram et cocher le groupe. Un destinataire présent à la fois dans les réglages et dans un groupe ne reçoit le message qu'une fois.{% else %}Pour envoyer un type de notification à un groupe d'utilisateurs précis (comptabilité, RH, informatique...), créer d'abord des groupes de destinataires dans <a href="/activite/reglages">Activité Odoo</a>.{% endif %}</p>
   </fieldset>
   <div class="actions"><span></span><button type="submit" class="primary">Enregistrer</button></div>
   <p class="small muted">Les mots de passe et jetons ne sont jamais réaffichés ni enregistrés dans l'historique.</p>
