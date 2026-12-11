@@ -490,3 +490,22 @@ a.button.btn-compact .icon { width: 16px; height: 16px; }
 /* Groupes de destinataires par type de notification */
 .group-picks { display: flex; flex-wrap: wrap; gap: 4px 14px; min-width: 160px; }
 .group-picks label.choice { margin: 0; white-space: nowrap; }
+/* Documentation (fragments pandoc) */
+.doc { padding: 20px 24px; max-width: 980px; overflow-wrap: anywhere; line-height: 1.6; }
+.doc h1 { font: 600 24px/30px var(--font-head); margin: 8px 0 12px; }
+.doc h2 { font: 600 19px/26px var(--font-head); margin: 28px 0 10px; padding-top: 10px; border-top: 1px solid var(--surface-highest); }
+.doc h3 { font: 600 16px/22px var(--font-head); margin: 20px 0 8px; }
+.doc p, .doc ul, .doc ol { margin: 8px 0; }
+.doc ul, .doc ol { padding-left: 22px; }
+.doc pre { background: var(--surface-container); padding: 10px 12px; border-radius: 6px; overflow-x: auto; white-space: pre; }
+.doc pre code { background: none; padding: 0; }
+.doc table { display: block; overflow-x: auto; margin: 10px 0; border: 1px solid var(--surface-highest); border-radius: 6px; }
+.doc th, .doc td { padding: 6px 10px; }
+.doc thead th { background: var(--surface-low); }
+.doc img { max-width: 100%; height: auto; border: 1px solid var(--outline-variant); border-radius: 6px; }
+.doc blockquote { margin: 10px 0; padding: 6px 14px; border-left: 3px solid var(--primary); color: var(--on-surface-variant); }
+.doc-toc { background: var(--surface-low); border-radius: 8px; padding: 10px 16px; margin-bottom: 16px; font-size: 13px; }
+.doc-toc-title { font-weight: 600; margin: 0 0 4px; }
+.doc-toc ul { margin: 2px 0; padding-left: 18px; }
+.doc a[href^="#"] { text-decoration: none; }
+@media (max-width: 640px) { .doc { padding: 14px 12px; } }

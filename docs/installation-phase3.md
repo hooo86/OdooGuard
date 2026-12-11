@@ -399,6 +399,30 @@ cd ~/odooguard-src && git pull && sudo install -m 755 server/odooguard-agent /us
 Tant que l'agent n'est pas à jour, le tableau de bord affiche « agent du serveur Odoo trop
 ancien » ; les sauvegardes ne sont pas concernées.
 
+## 5 quinquies. VM de test (neutralisation, bascule), activité Odoo, groupes, rétention des NAS
+
+Le détail d'utilisation est dans le **guide du tableau de bord** (`docs/guide-utilisation.md`,
+menu **Documentation**). Résumé de ce qui est livré :
+
+| Brique | Rôle |
+|---|---|
+| **Neutralisation réversible** | bouton « bouclier » sur une copie de la VM de test : neutralisation d'Odoo + compléments d'OdooGuard, avec instantané des changements (table `odooguard_neutralization`) |
+| **Bascule de la production** | bouton « globe » (admin) : arrêt d'Odoo sur server01, neutralisation annulée (tâches, courrier, paiements, bandeau rouge, `web.base.url`), base renommée, VM passée en rôle production, bandeau « Production basculée » (procédure G6) |
+| **Activité Odoo** | relevé en lecture seule toutes les 5 min : modules, employés, contrats et rubriques, paie, factures validées, paiements, modèles supplémentaires ; chaque événement porte son module Odoo |
+| **Groupes de destinataires** | adresses e-mail / conversations Telegram par groupe ; types de notification d'OdooGuard, modules Odoo et types d'événements reçus |
+| **Rétention des NAS** | instantanés fichiers propres aux NAS et historique long de la base sur les NAS (`odooguard nas-history`, procédure A10) |
+
+**Mise à jour du script de relevé et de l'agent sur server01** (nécessaire pour l'activité
+Odoo et la segmentation par module) :
+
+```bash
+cd /root/odooguard-src && sudo git pull && sudo install -m 755 server/odooguard-agent server/odooguard-odoo /usr/local/sbin/
+```
+
+`odooguard-odoo` s'exécute en tant que `postgres`, en lecture seule (`readonly`) pour le
+relevé. Sans lui, la page Activité Odoo affiche « agent de server01 trop ancien » ; les
+sauvegardes ne sont pas concernées.
+
 ## 6. Retour arrière
 
 ```bash

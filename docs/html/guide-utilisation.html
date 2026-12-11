@@ -1,0 +1,465 @@
+<nav class="doc-toc" aria-label="Sommaire"><p class="doc-toc-title">Sommaire</p>
+<ul>
+<li><a href="#guide-dutilisation-du-tableau-de-bord"
+id="toc-guide-dutilisation-du-tableau-de-bord">Guide d'utilisation du
+tableau de bord</a>
+<ul>
+<li><a href="#1-rôles" id="toc-1-rôles">1. Rôles</a></li>
+<li><a href="#2-menus" id="toc-2-menus">2. Menus</a></li>
+<li><a href="#3-alertes" id="toc-3-alertes">3. Alertes</a></li>
+<li><a href="#4-tests-de-restauration"
+id="toc-4-tests-de-restauration">4. Tests de restauration</a></li>
+<li><a href="#5-vm-de-test" id="toc-5-vm-de-test">5. VM de test</a>
+<ul>
+<li><a href="#51-neutraliser-une-copie"
+id="toc-51-neutraliser-une-copie">5.1 Neutraliser une copie</a></li>
+<li><a href="#52-basculer-la-production-sur-la-vm-de-test"
+id="toc-52-basculer-la-production-sur-la-vm-de-test">5.2 Basculer la
+production sur la VM de test</a></li>
+</ul></li>
+<li><a href="#6-activité-odoo" id="toc-6-activité-odoo">6. Activité
+Odoo</a></li>
+<li><a href="#7-notifications-et-groupes-de-destinataires"
+id="toc-7-notifications-et-groupes-de-destinataires">7. Notifications et
+groupes de destinataires</a>
+<ul>
+<li><a href="#71-canaux-et-types" id="toc-71-canaux-et-types">7.1 Canaux
+et types</a></li>
+<li><a href="#72-groupes" id="toc-72-groupes">7.2 Groupes</a></li>
+</ul></li>
+<li><a href="#8-rétention" id="toc-8-rétention">8. Rétention</a></li>
+<li><a href="#9-surveillance-sécurité-stockage"
+id="toc-9-surveillance-sécurité-stockage">9. Surveillance, sécurité,
+stockage</a></li>
+<li><a href="#10-autres-réglages" id="toc-10-autres-réglages">10. Autres
+réglages</a></li>
+<li><a href="#11-mettre-odooguard-à-jour"
+id="toc-11-mettre-odooguard-à-jour">11. Mettre OdooGuard à jour</a></li>
+</ul></li>
+</ul>
+</nav>
+
+<div class="doc-body">
+<h1 id="guide-dutilisation-du-tableau-de-bord">Guide d'utilisation du
+tableau de bord</h1>
+<p>Ce guide décrit le tableau de bord d'OdooGuard
+(<code>https://192.168.8.81</code>) page par page : ce qu'on y voit, ce
+qu'on peut y faire et qui peut le faire. Les procédures d'urgence sont
+dans la <strong>procédure de restauration</strong> ; l'installation,
+dans les guides des phases 1 à 3.</p>
+<h2 id="1-rôles">1. Rôles</h2>
+<table>
+<thead>
+<tr class="header">
+<th>Rôle</th>
+<th>Peut</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>lecteur</strong></td>
+<td>tout consulter (état, sauvegardes, historique, tests, alertes,
+sécurité, activité, audit, réglages)</td>
+</tr>
+<tr class="even">
+<td><strong>operateur</strong></td>
+<td>en plus : lancer une sauvegarde ou un test, restaurer une
+<strong>copie</strong> (sans écraser), neutraliser une copie sur la VM
+de test, acquitter une alerte</td>
+</tr>
+<tr class="odd">
+<td><strong>admin</strong></td>
+<td>en plus : remplacer une base (y compris en production), basculer la
+production, modifier tous les réglages, gérer les comptes, retirer une
+alerte, supprimer des notifications</td>
+</tr>
+</tbody>
+</table>
+<p>Chaque action est exécutée par le service
+<code>odooguard-jobs</code>, qui revérifie les droits et les paramètres,
+puis tracée dans l'<strong>Audit</strong>. Les opérations destructives
+demandent de saisir le nom exact de la base visée.</p>
+<h2 id="2-menus">2. Menus</h2>
+<table>
+<thead>
+<tr class="header">
+<th>Menu</th>
+<th>Contenu</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>État</strong></td>
+<td>état global, composants (base, WAL, fichiers, copies NAS,
+vérifications, test de restauration, sauvegarde d'OdooGuard), stockage,
+services ; perte de données possible en ce moment (RPO)</td>
+</tr>
+<tr class="even">
+<td><strong>Sauvegardes</strong></td>
+<td>liste des sauvegardes de la base et des fichiers ; lancer une
+sauvegarde à la demande</td>
+</tr>
+<tr class="odd">
+<td><strong>Historique</strong></td>
+<td>toutes les exécutions, filtrables (type, état, période), avec leur
+journal</td>
+</tr>
+<tr class="even">
+<td><strong>Planification</strong></td>
+<td>horaires de chaque sauvegarde, copie, vérification et test ; fuseau
+horaire</td>
+</tr>
+<tr class="odd">
+<td><strong>Tests de restauration</strong></td>
+<td>rapports hebdomadaires ; lancer un test ; ignorer un
+avertissement</td>
+</tr>
+<tr class="even">
+<td><strong>Restaurer</strong></td>
+<td>assistant de restauration d'une base à un instant précis</td>
+</tr>
+<tr class="odd">
+<td><strong>Alertes</strong></td>
+<td>problèmes en cours (acquitter, retirer) et notifications
+envoyées</td>
+</tr>
+<tr class="even">
+<td><strong>Sécurité Odoo</strong></td>
+<td>connexions échouées et réussies, adresses IP, comptes Odoo créés ou
+supprimés</td>
+</tr>
+<tr class="odd">
+<td><strong>Activité Odoo</strong></td>
+<td>événements métier : modules, employés, contrats, paie, factures,
+paiements</td>
+</tr>
+<tr class="even">
+<td><strong>Audit</strong></td>
+<td>qui a fait quoi, quand, depuis quelle adresse</td>
+</tr>
+<tr class="odd">
+<td><strong>Documentation</strong></td>
+<td>ce guide et les autres documents, consultables et imprimables</td>
+</tr>
+<tr class="even">
+<td><strong>Réglages</strong></td>
+<td>bases, rétention, VM de test, surveillance, activité Odoo,
+notifications, reprise, utilisateurs, NAS</td>
+</tr>
+</tbody>
+</table>
+<h2 id="3-alertes">3. Alertes</h2>
+<p>Une alerte est un <strong>problème en cours</strong> (sauvegarde en
+retard, NAS absent, service arrêté, relevé impossible...). Elle est
+envoyée à son apparition, rappelée tant qu'elle dure (réglage « rappel »
+des notifications), et un message « retour à la normale » part quand
+elle disparaît.</p>
+<ul>
+<li><strong>Acquitter</strong> (opérateur) : « je m'en occupe ». Plus de
+rappel tant que le niveau ne change pas ; une aggravation, puis la
+résolution, sont toujours signalées. <strong>Désacquitter</strong>
+reprend les rappels.</li>
+<li><strong>Retirer</strong> (corbeille, admin) : efface l'alerte de la
+liste. <strong>Si le problème persiste, elle réapparaît au contrôle
+suivant (5 min)</strong> : retirer ne corrige rien.</li>
+</ul>
+<p>Sous la liste, <strong>Notifications envoyées</strong> : chaque
+message, ses canaux et leur résultat (ok / erreur), avec filtres et
+suppression.</p>
+<h2 id="4-tests-de-restauration">4. Tests de restauration</h2>
+<p>Chaque samedi, la base de production est restaurée sur la VM de test
+à « hier 16:00 », neutralisée, Odoo est démarré et la copie est
+contrôlée (voir la phase 3 pour le détail des contrôles). Le rapport
+part par e-mail / Telegram et reste consultable.</p>
+<p><strong>Ignorer à l'avenir</strong> (admin), sur un contrôle en
+avertissement : il est affiché « ignoré » et ne compte plus dans le
+résultat, <strong>y compris dans les rapports déjà enregistrés</strong>.
+<strong>Ne plus ignorer</strong> le rétablit partout. Un échec
+(critique) n'est jamais ignoré.</p>
+<p>« Arrêt au bon instant » en avertissement : le journal de PostgreSQL
+ne contenait pas la fin du rejeu ; le détail montre alors les lignes du
+journal sur le rejeu, à examiner avant de l'ignorer.</p>
+<h2 id="5-vm-de-test">5. VM de test</h2>
+<p><strong>Réglages → VM de test</strong> : une ou plusieurs VM (nom,
+adresse, VM par défaut), test de connexion, préparation automatique
+(même version d'Odoo et mêmes modules que server01), liste des bases
+présentes sur chaque VM.</p>
+<h3 id="51-neutraliser-une-copie">5.1 Neutraliser une copie</h3>
+<p>Bouton <strong>bouclier</strong> sur une base de la VM (opérateur).
+La neutralisation est celle d'Odoo (tâches planifiées, serveurs de
+courrier, paiements, etc. désactivés, bandeau rouge « base de test »),
+complétée par OdooGuard. Elle est <strong>réversible</strong> :
+OdooGuard garde un instantané de ce qu'il a changé (table
+<code>odooguard_neutralization</code> de la copie).</p>
+<h3 id="52-basculer-la-production-sur-la-vm-de-test">5.2 Basculer la
+production sur la VM de test</h3>
+<p>À n'utiliser que si server01 est durablement indisponible. Bouton
+<strong>globe</strong> sur une base de la VM (admin), puis page de
+confirmation (saisir le nom exact de la base).</p>
+<p>Étapes exécutées :</p>
+<ol type="1">
+<li>Odoo est arrêté sur server01 (si joignable et si demandé), pour
+éviter deux productions ;</li>
+<li>la neutralisation est <strong>annulée</strong> : tâches planifiées,
+serveurs de courrier et paiements réactivés à l'identique, bandeau rouge
+supprimé, adresse du site (<code>web.base.url</code>) mise à jour ;</li>
+<li>la base est renommée (nom de production par défaut) et ouverte aux
+connexions ;</li>
+<li>la VM passe en rôle « production » : elle n'accepte plus de
+suppression de base ;</li>
+<li>OdooGuard la traite comme la production (surveillance,
+notifications) et un bandeau « Production basculée » apparaît en haut de
+toutes les pages.</li>
+</ol>
+<p>La page <strong>Bascule effectuée</strong> liste ce qu'il reste à
+faire à la main (redirection des utilisateurs, DNS, sauvegardes de la
+nouvelle production, retour sur server01). Procédure complète :
+<em>restauration</em>, section G6.</p>
+<h2 id="6-activité-odoo">6. Activité Odoo</h2>
+<p>Relevé toutes les 5 minutes, <strong>en lecture seule</strong>, de
+chaque base suivie : installation, désinstallation et mise à jour de
+modules ; employés ajoutés, archivés, supprimés ; contrats créés,
+supprimés, salaire de base et rubriques modifiés ; bulletins de paie
+validés remis en brouillon ou supprimés ; factures validées modifiées,
+remises en brouillon, supprimées ; encaissements et décaissements ;
+modèles supplémentaires choisis.</p>
+<p>Chaque événement indique la base, l'enregistrement, l'auteur (compte
+Odoo), le détail du changement, le <strong>module Odoo</strong> concerné
+et les groupes prévenus. La page <strong>Activité Odoo</strong> filtre
+par famille, type, module, niveau, base, période et texte.</p>
+<p><strong>Réglages → Activité Odoo</strong> :</p>
+<ul>
+<li>activer ou suspendre le relevé ;</li>
+<li>types d'événements notifiés (aucun coché = tous) ;</li>
+<li>montant minimal des encaissements / décaissements notifiés ;</li>
+<li><strong>modèles supplémentaires</strong> (noms techniques, ex.
+<code>hr.contract.line</code>, <code>hr.contract.var</code>,
+<code>hr.contract.regle</code>) : leurs créations, modifications et
+suppressions sont suivies. Les lignes du contrat
+(<code>hr.contract.*</code>) sont signalées comme modifications du
+contrat (« rubrique ») ;</li>
+<li>envoi aux destinataires par défaut des événements qu'aucun groupe ne
+reçoit.</li>
+</ul>
+<h2 id="7-notifications-et-groupes-de-destinataires">7. Notifications et
+groupes de destinataires</h2>
+<h3 id="71-canaux-et-types">7.1 Canaux et types</h3>
+<p><strong>Réglages → Notifications</strong> (admin) : serveur SMTP, bot
+Telegram, niveau minimal (avertissement ou critique), rappel, message «
+résolu », boutons de test.</p>
+<p>Tableau <strong>Quoi envoyer, et par quel canal</strong> : une ligne
+par type de notification d'OdooGuard (échec de sauvegarde, service
+OdooGuard en échec, état des sauvegardes, espace disque, service arrêté,
+connexions Odoo échouées, débit des NAS, comptes Odoo, activité Odoo
+sans groupe, rapport du test de restauration, une ligne par NAS) :</p>
+<ul>
+<li><strong>E-mail / Telegram</strong> : envoi aux destinataires
+généraux ; décocher les deux = journal système seulement ;</li>
+<li><strong>Groupes de destinataires</strong> : les groupes cochés
+reçoivent <strong>aussi</strong> ce type, sur leurs propres canaux et
+adresses. Pour réserver un type à un groupe : décocher E-mail et
+Telegram, cocher le groupe.</li>
+</ul>
+<p>Un destinataire présent dans les réglages généraux et dans un groupe
+ne reçoit le message qu'une fois. Le niveau minimal s'applique aussi aux
+groupes.</p>
+<h3 id="72-groupes">7.2 Groupes</h3>
+<p>Créés depuis <strong>Réglages → Notifications → Nouveau
+groupe</strong> (ou Activité Odoo → Réglages). Un groupe a :</p>
+<table>
+<thead>
+<tr class="header">
+<th>Champ</th>
+<th>Rôle</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Identifiant, nom affiché, actif</td>
+<td><code>info</code> / « Informatique » ; un groupe suspendu ne reçoit
+rien</td>
+</tr>
+<tr class="even">
+<td>Canaux, adresses e-mail, conversations Telegram</td>
+<td>vides = adresses générales</td>
+</tr>
+<tr class="odd">
+<td><strong>Notifications d'OdooGuard reçues</strong></td>
+<td>types de la section 7.1 (même réglage que la colonne « Groupes
+»)</td>
+</tr>
+<tr class="even">
+<td><strong>Modules Odoo</strong></td>
+<td>le groupe reçoit <strong>tous</strong> les événements d'activité de
+ces modules (factures, bulletins, contrats, rubriques..., et
+l'installation / désinstallation du module) ; champ libre pour d'autres
+noms techniques</td>
+</tr>
+<tr class="odd">
+<td>Événements de l'activité Odoo</td>
+<td>types reçus quel que soit le module</td>
+</tr>
+<tr class="even">
+<td>Bases</td>
+<td>aucune = toutes</td>
+</tr>
+</tbody>
+</table>
+<p>Exemple :</p>
+<table>
+<thead>
+<tr class="header">
+<th>Groupe</th>
+<th>Notifications d'OdooGuard</th>
+<th>Modules Odoo</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Informatique</td>
+<td>échecs, services, espace disque, NAS, test de restauration</td>
+<td>— (types « module installé / désinstallé »)</td>
+</tr>
+<tr class="even">
+<td>Paie</td>
+<td>—</td>
+<td><code>hr_payroll</code> et le module de paie spécifique</td>
+</tr>
+<tr class="odd">
+<td>Comptabilité</td>
+<td>—</td>
+<td><code>account</code></td>
+</tr>
+<tr class="even">
+<td>RH</td>
+<td>—</td>
+<td><code>hr</code>, <code>hr_contract</code></td>
+</tr>
+<tr class="odd">
+<td>Direction</td>
+<td>connexions échouées, comptes Odoo</td>
+<td>— (types « facture validée modifiée », « bulletin validé supprimé
+»)</td>
+</tr>
+</tbody>
+</table>
+<p>Bouton <strong>Envoyer un message de test</strong> sur la fiche du
+groupe. Un groupe supprimé est retiré de tous les types.</p>
+<h2 id="8-rétention">8. Rétention</h2>
+<p><strong>Réglages → Rétention</strong> (admin). Deux parties
+indépendantes :</p>
+<p><strong>Sur OdooGuard</strong></p>
+<ul>
+<li>base de données : nombre de sauvegardes complètes (une par semaine)
+et différentielles conservées. Restauration à la seconde près depuis la
+plus ancienne complète : avec 3 complètes, 14 à 21 jours selon le jour
+de la semaine ;</li>
+<li>fichiers : instantanés horaires, journaliers, hebdomadaires,
+mensuels.</li>
+</ul>
+<p><strong>Sur les NAS</strong></p>
+<ul>
+<li>base de données : la copie sur le NAS est un <strong>miroir</strong>
+du dépôt d'OdooGuard (même rétention, restaurable directement). Pour
+remonter plus loin, un état de cette copie est enregistré <strong>une
+fois par jour</strong> et conservé « un par semaine pendant N semaines »
+et « un par mois pendant N mois ». Chaque état permet de revenir à
+n'importe quel instant des 2 à 3 semaines qui le précèdent ; des états
+hebdomadaires se chevauchent, donc la couverture est continue. 0 et 0 =
+pas d'historique long ;</li>
+<li>fichiers : instantanés conservés sur le NAS, <strong>au moins
+autant</strong> qu'OdooGuard pour chaque ligne (sinon la copie horaire y
+remettrait ceux supprimés).</li>
+</ul>
+<p>Exemple « 15 jours sur OdooGuard, 3 mois sur le NAS » :</p>
+<table>
+<thead>
+<tr class="header">
+<th>Partie</th>
+<th>Valeurs</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>OdooGuard, base</td>
+<td>3 complètes / 7 différentielles</td>
+</tr>
+<tr class="even">
+<td>OdooGuard, fichiers</td>
+<td>48 / 15 / 0 / 0</td>
+</tr>
+<tr class="odd">
+<td>NAS, base</td>
+<td>12 semaines / 0 mois</td>
+</tr>
+<tr class="even">
+<td>NAS, fichiers</td>
+<td>48 / 31 / 13 / 0</td>
+</tr>
+</tbody>
+</table>
+<p>Les fichiers de sauvegarde ne changent jamais une fois écrits et sont
+dédupliqués : un état ou un instantané ne coûte que ce qui a changé. Une
+rétention réduite supprime définitivement les sauvegardes au-delà (à la
+prochaine sauvegarde, copie ou maintenance hebdomadaire).</p>
+<p>Historique de la base sur le NAS, en ligne de commande sur OdooGuard
+:</p>
+<pre class="bash"><code>sudo odooguard nas-history --dest nas1</code></pre>
+<pre class="bash"><code>sudo odooguard nas-history --dest nas1 --extract 1a2b3c4d</code></pre>
+<p>La seconde commande extrait un état et affiche la commande de
+restauration (procédure de restauration, section A10).</p>
+<h2 id="9-surveillance-sécurité-stockage">9. Surveillance, sécurité,
+stockage</h2>
+<p><strong>Réglages → Surveillance</strong> : seuils d'espace disque
+(OdooGuard, serveur Odoo, NAS), services surveillés, seuil de connexions
+Odoo échouées, alerte sur les changements de comptes Odoo. Le menu
+<strong>Sécurité Odoo</strong> montre les connexions et les comptes ;
+les alertes correspondantes ont leurs propres types de notification.</p>
+<h2 id="10-autres-réglages">10. Autres réglages</h2>
+<table>
+<thead>
+<tr class="header">
+<th>Page</th>
+<th>Contenu</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Bases Odoo</strong></td>
+<td>bases sauvegardées, restaurables, testées et surveillées</td>
+</tr>
+<tr class="even">
+<td><strong>NAS</strong></td>
+<td>destinations des copies : partage, identifiants, test d'accès,
+suspension</td>
+</tr>
+<tr class="odd">
+<td><strong>Planification</strong></td>
+<td>horaires, suspension, retour à la planification d'origine</td>
+</tr>
+<tr class="even">
+<td><strong>Reprise et sauvegarde d'OdooGuard</strong></td>
+<td>sauvegarde quotidienne d'OdooGuard lui-même ; reprise d'une
+installation neuve depuis un NAS ou un disque</td>
+</tr>
+<tr class="odd">
+<td><strong>Utilisateurs</strong></td>
+<td>comptes du tableau de bord et rôles</td>
+</tr>
+</tbody>
+</table>
+<p>Toute modification est vérifiée après écriture : si la configuration
+devient illisible, l'ancienne est rétablie (copie
+<code>odooguard.conf.avant-tableau-de-bord</code>). Les secrets ne sont
+jamais réaffichés.</p>
+<h2 id="11-mettre-odooguard-à-jour">11. Mettre OdooGuard à jour</h2>
+<p>Sur la VM OdooGuard :</p>
+<pre class="bash"><code>cd /root/odooguard-src &amp;&amp; sudo git pull &amp;&amp; sudo ./install/install-phase3.sh</code></pre>
+<p>Sur server01, quand une version touche l'agent ou le script de relevé
+(supervision, activité Odoo, neutralisation) :</p>
+<pre class="bash"><code>cd /root/odooguard-src &amp;&amp; sudo git pull &amp;&amp; sudo install -m 755 server/odooguard-agent server/odooguard-odoo /usr/local/sbin/</code></pre>
+<p>L'agent de la VM de test est mis à jour automatiquement par OdooGuard
+lors de la préparation de la VM (<strong>Réglages → VM de test →
+Préparer la VM</strong>) et, si nécessaire, avant une neutralisation ou
+une bascule.</p>
+</div>

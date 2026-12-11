@@ -1308,3 +1308,17 @@ def test_odoo_events_and_group_settings_roundtrip(cfg):
         settings.validate_group(fresh, {"name": "x", "channels": ["telegram"], "events": ["contract_wage"]})
     settings.job_group_delete(fresh, {"name": "rh"})
     assert "rh" not in config_mod.load(cfg.path).odoo_events.groups
+
+
+def test_documentation_pages(web):
+    client, hist = web
+    lea = client("ada")
+    html = lea.get("/documentation").text
+    assert 'href="/documentation/guide-utilisation"' in html and "restauration.pdf" in html
+    doc = lea.get("/documentation/guide-utilisation")
+    assert doc.status_code == 200 and "Groupes de destinataires" in doc.text and "doc-toc" in doc.text
+    assert "<script" not in doc.text.split('class="card doc"')[1].split("</article>")[0]
+    assert lea.get("/documentation/restauration.pdf").headers["content-type"] == "application/pdf"
+    assert lea.get("/documentation/img/tableau-de-bord.png").status_code == 200
+    assert lea.get("/documentation/..%2Fconf").status_code == 404
+    assert lea.get("/documentation/img/..%2F..%2FREADME.md").status_code == 404

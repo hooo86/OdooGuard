@@ -27,7 +27,8 @@ odooguard list [db|files|runs|all] [--json]
 odooguard verify [--level quick|full] [--dest nas1]
 odooguard status [--json] [--check] [--record] [--rpo-report 7d]
 odooguard wal-ingest [--once|--refresh-shadow|--finalize-partial]
-odooguard init | maintenance
+odooguard init | maintenance                      maintenance : rétention restic sur OdooGuard et sur chaque NAS
+odooguard nas-history [--dest nas1] [--extract ID [--out DIR]]   historique long de la base sur un NAS
 odooguard web | web-user add|remove|list <nom>     tableau de bord (phase 2)
 odooguard alert-test [--level critical]            message de test sur tous les canaux
 odooguard restore-test [--db X] [--time T]         test de restauration complet + rapport (phase 3)
@@ -43,15 +44,19 @@ exige `--force` et la saisie du nom exact (ou `--confirm`). Elle est journalisé
 
 ## Documentation
 
+Tous ces documents sont aussi consultables dans le tableau de bord, menu **Documentation**
+(la procédure de restauration y est téléchargeable en PDF).
+
 | Document | Contenu |
 |---|---|
+| [docs/guide-utilisation.md](docs/guide-utilisation.md) | **guide du tableau de bord** : menus, rôles, alertes, VM de test (neutralisation, bascule), activité Odoo, notifications et groupes de destinataires, rétention OdooGuard / NAS |
 | [docs/architecture.md](docs/architecture.md) | flux, modèle pull, choix du disque local vs NFS, planification, dimensionnement |
 | [docs/installation-phase1.md](docs/installation-phase1.md) | installation pas à pas, **modifications exactes de `postgresql.conf`**, redémarrage |
 | [docs/restauration.md](docs/restauration.md) | procédures avec **et sans** OdooGuard, à imprimer |
 | [docs/retour-arriere-phase1.md](docs/retour-arriere-phase1.md) | retour arrière |
 | [docs/tests-et-recette.md](docs/tests-et-recette.md) | tests automatisés et recette des critères d'acceptation |
 | [docs/installation-phase3bis.md](docs/installation-phase3bis.md) | copie hors ligne vers G:\, rotation des disques |
-| [docs/installation-phase3.md](docs/installation-phase3.md) | VM de test isolée, test de restauration hebdomadaire, assistant de restauration web, rôles, réglages et surveillance (stockage, services, sécurité Odoo) |
+| [docs/installation-phase3.md](docs/installation-phase3.md) | VM de test isolée, test de restauration hebdomadaire, assistant de restauration web, rôles, réglages et surveillance (stockage, services, sécurité Odoo, activité Odoo), bascule, rétention des NAS |
 | [docs/installation-phase2.md](docs/installation-phase2.md) | tableau de bord, alertes e-mail et Telegram, Zabbix, Veeam et copie G:\, retour arrière |
 
 ## Arborescence

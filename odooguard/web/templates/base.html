@@ -36,6 +36,7 @@
         <a href="/securite" {% if section == 'securite' %}aria-current="page"{% endif %}><span>{{ icon('security') }}Sécurité Odoo</span></a>
         <a href="/activite" {% if section == 'activite' %}aria-current="page"{% endif %}><span>{{ icon('monitoring') }}Activité Odoo</span></a>
         <a href="/audit" {% if section == 'audit' %}aria-current="page"{% endif %}><span>{{ icon('receipt_long') }}Audit</span></a>
+        <a href="/documentation" {% if section == 'documentation' %}aria-current="page"{% endif %}><span>{{ icon('menu_book') }}Documentation</span></a>
         <a href="/reglages" {% if section in ('reglages', 'nas', 'notifications', 'utilisateurs', 'surveillance', 'bases', 'vm-test', 'retention') %}aria-current="page"{% endif %}><span>{{ icon('settings') }}Réglages</span></a>
       </nav>
     </div>

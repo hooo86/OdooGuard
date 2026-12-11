@@ -47,4 +47,4 @@
 <symbol id="i-info" viewBox="0 0 24 24"><path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/></symbol>
 <symbol id="i-delete" viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></symbol>
 <symbol id="i-check" viewBox="0 0 24 24"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></symbol>
-</svg>
+<symbol id="i-menu_book" viewBox="0 -960 960 960"><path fill-rule="evenodd" d="M120-200v-520q60-40 150-40t170 40v520q-80-40-170-40t-150 40Zm400 0v-520q80-40 170-40t150 40v520q-60-40-150-40t-170 40ZM200-320q40-12 70-12t90 12v-350q-40-16-90-16t-70 10v356Zm400 0q60-12 90-12t70 12v-356q-20-10-70-10t-90 16v350Z"/></symbol></svg>

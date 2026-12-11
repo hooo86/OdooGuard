@@ -132,11 +132,11 @@ point de défaillance.
 | `odooguard-backup-db-diff.timer` | lundi–samedi 01:00 | différentielle |
 | `odooguard-backup-db-incr.timer` | lundi–samedi 08:05 → 18:05, toutes les heures | incrémentale |
 | `odooguard-backup-files.timer` | toutes les 30 min (:20, :50) | filestore, modules, config |
-| `odooguard-copy.timer` | toutes les heures (:40) | copie vérifiée vers les NAS |
+| `odooguard-copy.timer` | toutes les heures (:40) | copie vérifiée vers les NAS ; une fois par jour, état de la copie de la base dans l'historique long du NAS (si activé) |
 | `odooguard-verify-quick.timer` | tous les jours 06:10 | `pgbackrest check` + `restic check` (2 %) + NAS |
 | `odooguard-verify-full.timer` | samedi 13:00 | relecture intégrale (`pgbackrest verify`, restic 100 %) |
-| `odooguard-maintenance.timer` | dimanche 05:00 | rétention restic (`forget --prune`) |
-| `odooguard-status.timer` | toutes les 5 min | état, mesure du RPO, alertes |
+| `odooguard-maintenance.timer` | dimanche 05:00 | rétention restic (`forget --prune`) sur OdooGuard, puis sur chaque NAS avec sa propre rétention (historique long de la base compris) |
+| `odooguard-status.timer` | toutes les 5 min | état, mesure du RPO, alertes ; surveillance du stockage, des services, de la sécurité et de l'activité Odoo |
 | `odooguard-restore-test.timer` | samedi 06:30 | test de restauration complet sur la VM de test, rapport (phase 3) |
 | `odooguard-web.service` / `odooguard-jobs.service` | permanents | tableau de bord ; exécution des demandes de l'assistant (phases 2 et 3) |
 
@@ -144,6 +144,17 @@ Toute unité en échec déclenche `odooguard-notify@<unité>` (`OnFailure=`) : l
 immédiatement. Le contrôle toutes les 5 min détecte en plus un NAS absent, un montage
 figé (test d'écriture réel avec relecture), un retard des WAL ou un disque plein. Le délai
 d'alerte est donc toujours inférieur à 15 min.
+
+### Rétention : OdooGuard et NAS
+
+| | Base (pgBackRest) | Fichiers (restic) |
+|---|---|---|
+| OdooGuard | `[pgbackrest] retention_full / retention_diff`, appliquées à chaque sauvegarde | `[restic] keep_*`, appliquées à la maintenance |
+| NAS | miroir du dépôt (même rétention, rsync `--delete-after`) **+ historique long** : un état quotidien de la copie vérifiée, sauvegardé dans le restic du NAS (étiquette `odooguard-pgarchive`), conservé selon `[retention_nas] db_weeks / db_months` | `[retention_nas] keep_*`, jamais inférieurs à ceux d'OdooGuard |
+
+L'historique long ne touche pas au miroir : la copie G:\ et la restauration directe
+depuis le NAS restent identiques. Chaque état est un dépôt pgBackRest complet,
+restaurable sans OdooGuard (`restic restore`, puis `pgbackrest --repo1-path=...`).
 
 ## 5. Ce qui garantit qu'une sauvegarde partielle n'est jamais « valide »
 

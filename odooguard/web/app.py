@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
@@ -34,6 +34,23 @@ from odooguard.web.charts import line_chart
 
 log = logging.getLogger("odooguard.web")
 HERE = Path(__file__).parent
+# Documentation (dépôt copié dans /opt/odooguard) : fragments HTML de docs/html, générés
+# par docs/generer-docs.sh
+DOCS_DIR = HERE.parent.parent / "docs"
+DOCS = {
+    "guide-utilisation": ("Guide du tableau de bord", "Menus, rôles, alertes, VM de test (neutralisation, bascule), "
+                          "activité Odoo, notifications et groupes, rétention OdooGuard / NAS."),
+    "restauration": ("Procédure de restauration", "Avec et sans OdooGuard : base, instance, fichiers, sinistre, "
+                     "historique du NAS. À imprimer."),
+    "architecture": ("Architecture", "Flux, modèle pull, planification, rétention, garanties, objectifs de reprise."),
+    "installation-phase1": ("Installation — phase 1", "Sauvegardes : server01, OdooGuard, NAS, PostgreSQL."),
+    "installation-phase2": ("Installation — phase 2", "Tableau de bord, alertes, Zabbix, Veeam, copie G:\\."),
+    "installation-phase3": ("Installation — phase 3", "VM de test, test hebdomadaire, assistant, réglages, "
+                            "surveillance, activité Odoo, bascule."),
+    "installation-phase3bis": ("Installation — copie hors ligne", "Copie vers G:\\, rotation des disques."),
+    "tests-et-recette": ("Tests et recette", "Tests automatisés et critères d'acceptation."),
+    "retour-arriere-phase1": ("Retour arrière", "Revenir à l'ancienne sauvegarde."),
+}
 STALE_AFTER = 15 * 60
 PAGE_SIZES = (25, 50, 100, 200)
 PERIODS = {"24h": ("Dernières 24 h", 86400), "7j": ("7 derniers jours", 7 * 86400),
@@ -548,6 +565,57 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         return page(request, "audit.html", user=user, rows=rows, total=total, page_no=page_no, pages=pages,
                     page_url=page_url, f=f, facets=history.audit_facets(), periods=PERIODS, sizes=PAGE_SIZES,
                     error=error, first=(page_no - 1) * size + 1 if total else 0, last=min(total, page_no * size))
+
+    # ------------------------------------------------------------ documentation
+    def doc_path(*parts: str) -> Path:
+        return DOCS_DIR.joinpath(*parts)
+
+    def doc_list() -> list[dict]:
+        out = []
+        for name, (title, desc) in DOCS.items():
+            if doc_path("html", f"{name}.html").is_file():
+                out.append({"name": name, "title": title, "desc": desc})
+        return out
+
+    @app.get("/documentation", response_class=HTMLResponse)
+    def documentation(request: Request):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        return page(request, "documentation.html", user=user, docs=doc_list(),
+                    pdf=doc_path("restauration.pdf").is_file())
+
+    @app.get("/documentation/restauration.pdf")
+    def documentation_pdf(request: Request):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        path = doc_path("restauration.pdf")
+        if not path.is_file():
+            return page(request, "error.html", user=user, status_code=404, message="PDF absent")
+        return FileResponse(str(path), media_type="application/pdf", filename="OdooGuard-restauration.pdf")
+
+    @app.get("/documentation/img/{name}")
+    def documentation_img(request: Request, name: str):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        if not re.fullmatch(r"[a-z0-9-]{1,80}\.png", name) or not doc_path("img", name).is_file():
+            return page(request, "error.html", user=user, status_code=404, message="image introuvable")
+        return FileResponse(str(doc_path("img", name)), media_type="image/png")
+
+    @app.get("/documentation/{name}", response_class=HTMLResponse)
+    def documentation_doc(request: Request, name: str):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        path = doc_path("html", f"{name}.html")
+        if name not in DOCS or not path.is_file():
+            return page(request, "error.html", user=user, status_code=404, message="document introuvable")
+        # Fragment produit par docs/generer-docs.sh (pandoc) depuis le dépôt : ni script ni style
+        body = Markup(path.read_text(encoding="utf-8"))
+        return page(request, "documentation_doc.html", user=user, doc={"name": name, "title": DOCS[name][0]},
+                    body=body, docs=doc_list())
 
     # ------------------------------------------------------------ activité Odoo
     @app.get("/activite", response_class=HTMLResponse)
