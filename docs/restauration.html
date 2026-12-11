@@ -109,6 +109,9 @@ href="#g5-reprendre-les-sauvegardes-sur-une-installation-odooguard-neuve-disque-
 id="toc-g5-reprendre-les-sauvegardes-sur-une-installation-odooguard-neuve-disque-externe-ou-nas">G5.
 Reprendre les sauvegardes sur une installation OdooGuard neuve (disque
 externe ou NAS)</a></li>
+<li><a href="#g6-bascule-sur-la-vm-de-test-server01-en-panne"
+id="toc-g6-bascule-sur-la-vm-de-test-server01-en-panne">G6. Bascule sur
+la VM de test (server01 en panne)</a></li>
 <li><a href="#ce-qui-reste-en-ligne-de-commande"
 id="toc-ce-qui-reste-en-ligne-de-commande">Ce qui reste en ligne de
 commande</a></li>
@@ -147,6 +150,11 @@ from addon »</a></li>
 <li><a href="#a9-annuler-une-restauration-faite-par-erreur"
 id="toc-a9-annuler-une-restauration-faite-par-erreur">A9. Annuler une
 restauration faite par erreur</a></li>
+<li><a
+href="#a10-revenir-à-une-date-plus-ancienne-que-la-rétention-dodooguard-historique-du-nas"
+id="toc-a10-revenir-à-une-date-plus-ancienne-que-la-rétention-dodooguard-historique-du-nas">A10.
+Revenir à une date plus ancienne que la rétention d'OdooGuard
+(historique du NAS)</a></li>
 </ul></li>
 <li><a href="#partie-b--sans-odooguard"
 id="toc-partie-b--sans-odooguard">Partie B — SANS OdooGuard</a>
@@ -189,7 +197,7 @@ d'incident</a></li>
 <main>
 <header class="doc">
 <h1>Procédure de restauration — Odoo du LNHC</h1>
-<p>Version du 03/12/2026 · document à imprimer et à ranger avec le pli scellé des secrets.</p>
+<p>Version du 11/12/2026 · document à imprimer et à ranger avec le pli scellé des secrets.</p>
 <div class="toolbar">
 <button type="button" onclick="window.print()">Imprimer / PDF</button>
 <button type="button" id="reset-checks">Décocher toutes les cases</button>
@@ -701,6 +709,35 @@ disque (page <em>Reprise</em>) avant de le débrancher.</li>
 <p>En cas d'échec, le journal s'affiche sur la page ; la configuration
 remplacée est conservée dans
 <code>/etc/odooguard.avant-reprise-&lt;date&gt;</code>.</p>
+<h3 id="g6-bascule-sur-la-vm-de-test-server01-en-panne">G6. Bascule sur
+la VM de test (server01 en panne)</h3>
+<p>Plan de secours le plus rapide quand server01 est hors service : la
+VM de test devient la production, avec une copie récente de la base.</p>
+<ol type="1">
+<li><strong>Restaurer</strong> la base la plus récente sur la VM :
+<em>Restaurer</em> → instant « le plus récent », destination la VM de
+test, copie neutralisée (par défaut). La neutralisation est
+<strong>réversible</strong> : ce qu'elle change est noté dans la
+base.</li>
+<li><em>VM de test</em> → <em>Actualiser la liste</em> → bouton 🌐 de la
+copie → <em>Basculer la production</em>. Choisir le nom de production
+(ex. <code>LNHC_Prod_2025</code>), l'adresse publique, puis saisir le
+nom de la base pour confirmer.</li>
+<li>OdooGuard, automatiquement : arrête Odoo sur server01 s'il répond,
+met fin à la neutralisation (tâches planifiées, serveurs de messagerie,
+paiements comme en production, bandeau rouge retiré), renomme la base,
+protège la VM (plus aucune suppression de base), la déclare comme cible
+de production, envoie une notification critique.</li>
+<li>Ensuite (page <em>Bascule de la production</em>, lien du bandeau) :
+rediriger les utilisateurs (DNS, pare-feu, proxy), vérifier les serveurs
+de messagerie dans Odoo, empêcher Odoo de redémarrer sur server01
+(<code>systemctl disable --now odoo</code>), et reconfigurer les
+sauvegardes sur la VM (agent <code>install-server01.sh</code>,
+<code>[odoo] host</code>, <code>install-phase2.sh</code>).</li>
+</ol>
+<p>Une copie neutralisée par une ancienne version d'OdooGuard (sans
+instantané) ne peut être rétablie que de façon générique (toutes les
+tâches planifiées réactivées) : préférer une nouvelle restauration.</p>
 <h3 id="ce-qui-reste-en-ligne-de-commande">Ce qui reste en ligne de
 commande</h3>
 <p>Instance PostgreSQL entière (A3), réinstallation de fichiers, modules
@@ -985,6 +1022,26 @@ class="sourceCode bash"><code class="sourceCode bash"><span id="cb34-1"><a href=
 place de <code>…/15/main</code>, PostgreSQL arrêté. Puis :</p>
 <div class="sourceCode" id="cb35"><pre
 class="sourceCode bash"><code class="sourceCode bash"><span id="cb35-1"><a href="#cb35-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> systemctl start odoo</span></code></pre></div>
+<h3
+id="a10-revenir-à-une-date-plus-ancienne-que-la-rétention-dodooguard-historique-du-nas">A10.
+Revenir à une date plus ancienne que la rétention d'OdooGuard
+(historique du NAS)</h3>
+<p>Si la page <em>Rétention</em> garde un historique long de la base sur
+le NAS (« un par semaine / un par mois »), le NAS conserve des états
+complets du dépôt de la base au-delà des semaines gardées sur OdooGuard.
+Chaque état permet de revenir à n'importe quel instant des semaines qui
+précèdent sa date. Sur OdooGuard, en root :</p>
+<div class="sourceCode" id="cb36"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb36-1"><a href="#cb36-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard nas-history <span class="at">--dest</span> nas1</span></code></pre></div>
+<p>Choisir l'état dont la date suit juste l'instant voulu, puis
+l'extraire (remplacer <code>1a2b3c4d</code>). La commande affiche les
+sauvegardes qu'il contient et la commande de restauration :</p>
+<div class="sourceCode" id="cb37"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb37-1"><a href="#cb37-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard nas-history <span class="at">--dest</span> nas1 <span class="at">--extract</span> 1a2b3c4d</span></code></pre></div>
+<p>La restauration se fait <strong>sur la VM de test</strong>, jamais
+directement sur server01, avec <code>--repo1-path</code> sur le
+répertoire extrait (sous <code>/srv/odooguard/staging</code>), comme en
+B2. Supprimer le répertoire extrait ensuite.</p>
 <hr />
 <h2 id="partie-b--sans-odooguard">Partie B — SANS OdooGuard</h2>
 <p>OdooGuard n'est qu'un chef d'orchestre : pgBackRest et restic sont
@@ -995,89 +1052,89 @@ id="b1-la-vm-odooguard-fonctionne-mais-la-commande-odooguard-est-en-panne">B1.
 La VM OdooGuard fonctionne, mais la commande <code>odooguard</code> est
 en panne</h3>
 <p>Inventaire, sur OdooGuard :</p>
-<div class="sourceCode" id="cb36"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb36-1"><a href="#cb36-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> <span class="at">-u</span> odooguard pgbackrest <span class="at">--stanza</span><span class="op">=</span>lnhc info</span></code></pre></div>
-<div class="sourceCode" id="cb37"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb37-1"><a href="#cb37-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> <span class="at">-u</span> odooguard env RESTIC_PASSWORD_FILE=/etc/odooguard/restic.pass restic <span class="at">-r</span> /srv/odooguard/restic snapshots</span></code></pre></div>
+<div class="sourceCode" id="cb38"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb38-1"><a href="#cb38-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> <span class="at">-u</span> odooguard pgbackrest <span class="at">--stanza</span><span class="op">=</span>lnhc info</span></code></pre></div>
+<div class="sourceCode" id="cb39"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb39-1"><a href="#cb39-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> <span class="at">-u</span> odooguard env RESTIC_PASSWORD_FILE=/etc/odooguard/restic.pass restic <span class="at">-r</span> /srv/odooguard/restic snapshots</span></code></pre></div>
 <p>Restauration de l'instance, à lancer <strong>sur server01</strong>
 (sa configuration pgBackRest pointe déjà vers OdooGuard, en lecture
 seule) :</p>
-<div class="sourceCode" id="cb38"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb38-1"><a href="#cb38-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> systemctl stop odoo postgresql@15-main</span></code></pre></div>
-<div class="sourceCode" id="cb39"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb39-1"><a href="#cb39-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> mv /var/lib/postgresql/15/main /var/lib/postgresql/15/main.avant_restauration</span></code></pre></div>
 <div class="sourceCode" id="cb40"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb40-1"><a href="#cb40-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> install <span class="at">-d</span> <span class="at">-o</span> postgres <span class="at">-g</span> postgres <span class="at">-m</span> 700 /var/lib/postgresql/15/main</span></code></pre></div>
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb40-1"><a href="#cb40-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> systemctl stop odoo postgresql@15-main</span></code></pre></div>
 <div class="sourceCode" id="cb41"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb41-1"><a href="#cb41-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> <span class="at">-u</span> postgres pgbackrest <span class="at">--stanza</span><span class="op">=</span>lnhc <span class="at">--type</span><span class="op">=</span>time <span class="at">--target</span><span class="op">=</span><span class="st">&quot;2026-11-22 14:30:00+01&quot;</span> <span class="at">--target-action</span><span class="op">=</span>promote restore</span></code></pre></div>
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb41-1"><a href="#cb41-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> mv /var/lib/postgresql/15/main /var/lib/postgresql/15/main.avant_restauration</span></code></pre></div>
 <div class="sourceCode" id="cb42"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb42-1"><a href="#cb42-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> systemctl start postgresql@15-main</span></code></pre></div>
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb42-1"><a href="#cb42-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> install <span class="at">-d</span> <span class="at">-o</span> postgres <span class="at">-g</span> postgres <span class="at">-m</span> 700 /var/lib/postgresql/15/main</span></code></pre></div>
+<div class="sourceCode" id="cb43"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb43-1"><a href="#cb43-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> <span class="at">-u</span> postgres pgbackrest <span class="at">--stanza</span><span class="op">=</span>lnhc <span class="at">--type</span><span class="op">=</span>time <span class="at">--target</span><span class="op">=</span><span class="st">&quot;2026-11-22 14:30:00+01&quot;</span> <span class="at">--target-action</span><span class="op">=</span>promote restore</span></code></pre></div>
+<div class="sourceCode" id="cb44"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb44-1"><a href="#cb44-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> systemctl start postgresql@15-main</span></code></pre></div>
 <p>Attendre que <code>select pg_is_in_recovery()</code> renvoie
 <code>f</code>, puis :</p>
-<div class="sourceCode" id="cb43"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb43-1"><a href="#cb43-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> systemctl start odoo</span></code></pre></div>
+<div class="sourceCode" id="cb45"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb45-1"><a href="#cb45-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> systemctl start odoo</span></code></pre></div>
 <p>Filestore d'une base, restauré sur OdooGuard puis copié sur server01
 :</p>
-<div class="sourceCode" id="cb44"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb44-1"><a href="#cb44-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> <span class="at">-u</span> odooguard env RESTIC_PASSWORD_FILE=/etc/odooguard/restic.pass restic <span class="at">-r</span> /srv/odooguard/restic restore latest <span class="at">--target</span> /srv/odooguard/staging/fs <span class="at">--include</span> /srv/odooguard/mirror/var/lib/odoo/.local/share/Odoo/filestore/LNHC_Prod_2025</span></code></pre></div>
-<div class="sourceCode" id="cb45"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb45-1"><a href="#cb45-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> rsync <span class="at">-a</span> /srv/odooguard/staging/fs/srv/odooguard/mirror/var/lib/odoo/.local/share/Odoo/filestore/LNHC_Prod_2025/ root@192.168.8.80:/var/lib/odoo/.local/share/Odoo/filestore/LNHC_Prod_2025/</span></code></pre></div>
+<div class="sourceCode" id="cb46"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb46-1"><a href="#cb46-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> <span class="at">-u</span> odooguard env RESTIC_PASSWORD_FILE=/etc/odooguard/restic.pass restic <span class="at">-r</span> /srv/odooguard/restic restore latest <span class="at">--target</span> /srv/odooguard/staging/fs <span class="at">--include</span> /srv/odooguard/mirror/var/lib/odoo/.local/share/Odoo/filestore/LNHC_Prod_2025</span></code></pre></div>
+<div class="sourceCode" id="cb47"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb47-1"><a href="#cb47-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> rsync <span class="at">-a</span> /srv/odooguard/staging/fs/srv/odooguard/mirror/var/lib/odoo/.local/share/Odoo/filestore/LNHC_Prod_2025/ root@192.168.8.80:/var/lib/odoo/.local/share/Odoo/filestore/LNHC_Prod_2025/</span></code></pre></div>
 <p>(la clé de l'agent n'autorise pas ce <code>rsync</code> : utiliser un
 compte administrateur), puis sur server01 :</p>
-<div class="sourceCode" id="cb46"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb46-1"><a href="#cb46-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> chown <span class="at">-R</span> odoo:odoo /var/lib/odoo/.local/share/Odoo/filestore/LNHC_Prod_2025</span></code></pre></div>
+<div class="sourceCode" id="cb48"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb48-1"><a href="#cb48-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> chown <span class="at">-R</span> odoo:odoo /var/lib/odoo/.local/share/Odoo/filestore/LNHC_Prod_2025</span></code></pre></div>
 <h3 id="b2-la-vm-odooguard-est-perdue--restauration-depuis-le-nas">B2.
 La VM OdooGuard est perdue : restauration depuis le NAS</h3>
 <p>Perte de données maximale : <strong>1 h</strong> (copie horaire). Sur
 le serveur Odoo à reconstruire (Debian, PostgreSQL 15, Odoo installés,
 voir A6 points 2 à 5 ; le paquet Odoo est dans l'instantané restic, voir
 plus bas) :</p>
-<div class="sourceCode" id="cb47"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb47-1"><a href="#cb47-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> apt-get install <span class="at">-y</span> cifs-utils restic pgbackrest</span></code></pre></div>
-<div class="sourceCode" id="cb48"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb48-1"><a href="#cb48-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> mkdir <span class="at">-p</span> /mnt/nas <span class="kw">&amp;&amp;</span> <span class="fu">sudo</span> mount <span class="at">-t</span> cifs //192.168.8.30/odoo /mnt/nas <span class="at">-o</span> username=<span class="op">&lt;</span>compte<span class="op">&gt;</span>,ro,vers=3.0</span></code></pre></div>
-<p>Copier le dépôt en local (recommandé : le NAS est lent) :</p>
 <div class="sourceCode" id="cb49"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb49-1"><a href="#cb49-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> rsync <span class="at">-a</span> /mnt/nas/odooguard/pgbackrest/ /var/lib/pgbackrest-repo/</span></code></pre></div>
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb49-1"><a href="#cb49-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> apt-get install <span class="at">-y</span> cifs-utils restic pgbackrest</span></code></pre></div>
+<div class="sourceCode" id="cb50"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb50-1"><a href="#cb50-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> mkdir <span class="at">-p</span> /mnt/nas <span class="kw">&amp;&amp;</span> <span class="fu">sudo</span> mount <span class="at">-t</span> cifs //192.168.8.30/odoo /mnt/nas <span class="at">-o</span> username=<span class="op">&lt;</span>compte<span class="op">&gt;</span>,ro,vers=3.0</span></code></pre></div>
+<p>Copier le dépôt en local (recommandé : le NAS est lent) :</p>
+<div class="sourceCode" id="cb51"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb51-1"><a href="#cb51-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> rsync <span class="at">-a</span> /mnt/nas/odooguard/pgbackrest/ /var/lib/pgbackrest-repo/</span></code></pre></div>
 <p>Configuration pgBackRest temporaire. <strong>Phrase de chiffrement :
 pli scellé.</strong></p>
-<div class="sourceCode" id="cb50"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb50-1"><a href="#cb50-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> tee /etc/pgbackrest/pgbackrest.conf <span class="op">&gt;</span>/dev/null <span class="op">&lt;&lt;&#39;EOF&#39;</span></span>
-<span id="cb50-2"><a href="#cb50-2" aria-hidden="true" tabindex="-1"></a><span class="st">[global]</span></span>
-<span id="cb50-3"><a href="#cb50-3" aria-hidden="true" tabindex="-1"></a><span class="st">repo1-path=/var/lib/pgbackrest-repo</span></span>
-<span id="cb50-4"><a href="#cb50-4" aria-hidden="true" tabindex="-1"></a><span class="st">repo1-cipher-type=aes-256-cbc</span></span>
-<span id="cb50-5"><a href="#cb50-5" aria-hidden="true" tabindex="-1"></a><span class="st">repo1-cipher-pass=&lt;pgbackrest-cipher.pass&gt;</span></span>
-<span id="cb50-6"><a href="#cb50-6" aria-hidden="true" tabindex="-1"></a><span class="st">[lnhc]</span></span>
-<span id="cb50-7"><a href="#cb50-7" aria-hidden="true" tabindex="-1"></a><span class="st">pg1-path=/var/lib/postgresql/15/main</span></span>
-<span id="cb50-8"><a href="#cb50-8" aria-hidden="true" tabindex="-1"></a><span class="op">EOF</span></span></code></pre></div>
-<div class="sourceCode" id="cb51"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb51-1"><a href="#cb51-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> chown <span class="at">-R</span> postgres:postgres /var/lib/pgbackrest-repo <span class="kw">&amp;&amp;</span> <span class="fu">sudo</span> chmod 640 /etc/pgbackrest/pgbackrest.conf</span></code></pre></div>
 <div class="sourceCode" id="cb52"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb52-1"><a href="#cb52-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> <span class="at">-u</span> postgres pgbackrest <span class="at">--stanza</span><span class="op">=</span>lnhc info</span></code></pre></div>
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb52-1"><a href="#cb52-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> tee /etc/pgbackrest/pgbackrest.conf <span class="op">&gt;</span>/dev/null <span class="op">&lt;&lt;&#39;EOF&#39;</span></span>
+<span id="cb52-2"><a href="#cb52-2" aria-hidden="true" tabindex="-1"></a><span class="st">[global]</span></span>
+<span id="cb52-3"><a href="#cb52-3" aria-hidden="true" tabindex="-1"></a><span class="st">repo1-path=/var/lib/pgbackrest-repo</span></span>
+<span id="cb52-4"><a href="#cb52-4" aria-hidden="true" tabindex="-1"></a><span class="st">repo1-cipher-type=aes-256-cbc</span></span>
+<span id="cb52-5"><a href="#cb52-5" aria-hidden="true" tabindex="-1"></a><span class="st">repo1-cipher-pass=&lt;pgbackrest-cipher.pass&gt;</span></span>
+<span id="cb52-6"><a href="#cb52-6" aria-hidden="true" tabindex="-1"></a><span class="st">[lnhc]</span></span>
+<span id="cb52-7"><a href="#cb52-7" aria-hidden="true" tabindex="-1"></a><span class="st">pg1-path=/var/lib/postgresql/15/main</span></span>
+<span id="cb52-8"><a href="#cb52-8" aria-hidden="true" tabindex="-1"></a><span class="op">EOF</span></span></code></pre></div>
 <div class="sourceCode" id="cb53"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb53-1"><a href="#cb53-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> systemctl stop postgresql@15-main</span></code></pre></div>
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb53-1"><a href="#cb53-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> chown <span class="at">-R</span> postgres:postgres /var/lib/pgbackrest-repo <span class="kw">&amp;&amp;</span> <span class="fu">sudo</span> chmod 640 /etc/pgbackrest/pgbackrest.conf</span></code></pre></div>
 <div class="sourceCode" id="cb54"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb54-1"><a href="#cb54-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> <span class="at">-u</span> postgres pgbackrest <span class="at">--stanza</span><span class="op">=</span>lnhc <span class="at">--delta</span> <span class="at">--type</span><span class="op">=</span>default restore</span></code></pre></div>
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb54-1"><a href="#cb54-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> <span class="at">-u</span> postgres pgbackrest <span class="at">--stanza</span><span class="op">=</span>lnhc info</span></code></pre></div>
+<div class="sourceCode" id="cb55"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb55-1"><a href="#cb55-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> systemctl stop postgresql@15-main</span></code></pre></div>
+<div class="sourceCode" id="cb56"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb56-1"><a href="#cb56-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> <span class="at">-u</span> postgres pgbackrest <span class="at">--stanza</span><span class="op">=</span>lnhc <span class="at">--delta</span> <span class="at">--type</span><span class="op">=</span>default restore</span></code></pre></div>
 <p>Pour un instant précis, ajouter :
 <code>--type=time --target="AAAA-MM-JJ HH:MM:SS+01" --target-action=promote</code>.</p>
-<div class="sourceCode" id="cb55"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb55-1"><a href="#cb55-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> systemctl start postgresql@15-main</span></code></pre></div>
+<div class="sourceCode" id="cb57"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb57-1"><a href="#cb57-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> systemctl start postgresql@15-main</span></code></pre></div>
 <p>Fichiers (filestore, <code>/etc/odoo</code>, modules, paquet Odoo).
 <strong>Mot de passe restic : pli scellé.</strong></p>
-<div class="sourceCode" id="cb56"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb56-1"><a href="#cb56-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> restic <span class="at">-r</span> /mnt/nas/odooguard/restic snapshots</span></code></pre></div>
-<div class="sourceCode" id="cb57"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb57-1"><a href="#cb57-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> restic <span class="at">-r</span> /mnt/nas/odooguard/restic restore latest <span class="at">--target</span> /tmp/restore</span></code></pre></div>
+<div class="sourceCode" id="cb58"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb58-1"><a href="#cb58-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> restic <span class="at">-r</span> /mnt/nas/odooguard/restic snapshots</span></code></pre></div>
+<div class="sourceCode" id="cb59"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb59-1"><a href="#cb59-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> restic <span class="at">-r</span> /mnt/nas/odooguard/restic restore latest <span class="at">--target</span> /tmp/restore</span></code></pre></div>
 <p>Le paquet Odoo exact est dans
 <code>/tmp/restore/srv/odooguard/mirror/_paquets/</code>. Puis :</p>
-<div class="sourceCode" id="cb58"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb58-1"><a href="#cb58-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> rsync <span class="at">-a</span> /tmp/restore/srv/odooguard/mirror/var/lib/odoo/.local/share/Odoo/filestore/ /var/lib/odoo/.local/share/Odoo/filestore/</span></code></pre></div>
-<div class="sourceCode" id="cb59"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb59-1"><a href="#cb59-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> rsync <span class="at">-a</span> /tmp/restore/srv/odooguard/mirror/etc/odoo/ /etc/odoo/</span></code></pre></div>
 <div class="sourceCode" id="cb60"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb60-1"><a href="#cb60-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> rsync <span class="at">-a</span> /tmp/restore/srv/odooguard/mirror/usr/lib/python3/dist-packages/odoo/ /usr/lib/python3/dist-packages/odoo/</span></code></pre></div>
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb60-1"><a href="#cb60-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> rsync <span class="at">-a</span> /tmp/restore/srv/odooguard/mirror/var/lib/odoo/.local/share/Odoo/filestore/ /var/lib/odoo/.local/share/Odoo/filestore/</span></code></pre></div>
 <div class="sourceCode" id="cb61"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb61-1"><a href="#cb61-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> chown <span class="at">-R</span> odoo:odoo /var/lib/odoo /etc/odoo <span class="kw">&amp;&amp;</span> <span class="fu">sudo</span> systemctl start odoo</span></code></pre></div>
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb61-1"><a href="#cb61-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> rsync <span class="at">-a</span> /tmp/restore/srv/odooguard/mirror/etc/odoo/ /etc/odoo/</span></code></pre></div>
+<div class="sourceCode" id="cb62"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb62-1"><a href="#cb62-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> rsync <span class="at">-a</span> /tmp/restore/srv/odooguard/mirror/usr/lib/python3/dist-packages/odoo/ /usr/lib/python3/dist-packages/odoo/</span></code></pre></div>
+<div class="sourceCode" id="cb63"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb63-1"><a href="#cb63-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> chown <span class="at">-R</span> odoo:odoo /var/lib/odoo /etc/odoo <span class="kw">&amp;&amp;</span> <span class="fu">sudo</span> systemctl start odoo</span></code></pre></div>
 <p>Ensuite : réinstaller OdooGuard (B5) pour retrouver les
 sauvegardes.</p>
 <h3 id="b3-ancien-format-transition">B3. Ancien format (transition)</h3>
@@ -1094,16 +1151,16 @@ arborescence qu'un NAS (<code>pgbackrest\</code>, <code>restic\</code>,
 <li><p>Brancher le disque sur le futur serveur Odoo (ou tout Linux),
 repérer la partition (<code>lsblk</code>), la monter en lecture seule
 :</p>
-<div class="sourceCode" id="cb62"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb62-1"><a href="#cb62-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> mkdir <span class="at">-p</span> /mnt/g <span class="kw">&amp;&amp;</span> <span class="fu">sudo</span> mount <span class="at">-t</span> ntfs3 <span class="at">-o</span> ro /dev/sdX1 /mnt/g</span></code></pre></div></li>
+<div class="sourceCode" id="cb64"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb64-1"><a href="#cb64-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> mkdir <span class="at">-p</span> /mnt/g <span class="kw">&amp;&amp;</span> <span class="fu">sudo</span> mount <span class="at">-t</span> ntfs3 <span class="at">-o</span> ro /dev/sdX1 /mnt/g</span></code></pre></div></li>
 <li><p>Vérifier que la copie est complète (ne doit rien afficher) :</p>
-<div class="sourceCode" id="cb63"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb63-1"><a href="#cb63-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /mnt/g/OdooGuard <span class="kw">&amp;&amp;</span> <span class="cf">while</span> <span class="va">IFS</span><span class="op">=</span><span class="st">$&#39;</span><span class="dt">\t</span><span class="st">&#39;</span> <span class="bu">read</span> <span class="at">-r</span> <span class="va">f</span> <span class="va">n</span><span class="kw">;</span> <span class="cf">do</span> <span class="bu">[</span> <span class="st">&quot;</span><span class="va">$(</span><span class="fu">stat</span> <span class="at">-c</span> %s <span class="st">&quot;</span><span class="va">$f</span><span class="st">&quot;</span> <span class="dv">2</span><span class="op">&gt;</span>/dev/null<span class="va">)</span><span class="st">&quot;</span> <span class="ot">=</span> <span class="st">&quot;</span><span class="va">$n</span><span class="st">&quot;</span> <span class="bu">]</span> <span class="kw">||</span> <span class="bu">echo</span> <span class="st">&quot;ABSENT/DIFFÉRENT : </span><span class="va">$f</span><span class="st">&quot;</span><span class="kw">;</span> <span class="cf">done</span> <span class="op">&lt;</span> MANIFEST.files.tsv</span></code></pre></div></li>
+<div class="sourceCode" id="cb65"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb65-1"><a href="#cb65-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /mnt/g/OdooGuard <span class="kw">&amp;&amp;</span> <span class="cf">while</span> <span class="va">IFS</span><span class="op">=</span><span class="st">$&#39;</span><span class="dt">\t</span><span class="st">&#39;</span> <span class="bu">read</span> <span class="at">-r</span> <span class="va">f</span> <span class="va">n</span><span class="kw">;</span> <span class="cf">do</span> <span class="bu">[</span> <span class="st">&quot;</span><span class="va">$(</span><span class="fu">stat</span> <span class="at">-c</span> %s <span class="st">&quot;</span><span class="va">$f</span><span class="st">&quot;</span> <span class="dv">2</span><span class="op">&gt;</span>/dev/null<span class="va">)</span><span class="st">&quot;</span> <span class="ot">=</span> <span class="st">&quot;</span><span class="va">$n</span><span class="st">&quot;</span> <span class="bu">]</span> <span class="kw">||</span> <span class="bu">echo</span> <span class="st">&quot;ABSENT/DIFFÉRENT : </span><span class="va">$f</span><span class="st">&quot;</span><span class="kw">;</span> <span class="cf">done</span> <span class="op">&lt;</span> MANIFEST.files.tsv</span></code></pre></div></li>
 <li><p>Copier le dépôt pgBackRest en local, puis suivre B2 à partir de «
 Configuration pgBackRest temporaire », avec restic sur
 <code>-r /mnt/g/OdooGuard/restic</code> :</p>
-<div class="sourceCode" id="cb64"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb64-1"><a href="#cb64-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> rsync <span class="at">-a</span> /mnt/g/OdooGuard/pgbackrest/ /var/lib/pgbackrest-repo/</span></code></pre></div></li>
+<div class="sourceCode" id="cb66"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb66-1"><a href="#cb66-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> rsync <span class="at">-a</span> /mnt/g/OdooGuard/pgbackrest/ /var/lib/pgbackrest-repo/</span></code></pre></div></li>
 </ol>
 <p>Sans Linux : partager <code>G:\OdooGuard</code> en lecture seule
 depuis un poste Windows et le monter en CIFS sur le serveur à
@@ -1134,8 +1191,8 @@ sources d'OdooGuard dans <code>/root/odooguard-src</code>.</p></li>
 <li><p><strong>Avant l'installation</strong>, remettre
 <code>restic.pass</code> (sinon l'installation en crée un nouveau,
 incapable de lire les anciennes sauvegardes) :</p>
-<div class="sourceCode" id="cb65"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb65-1"><a href="#cb65-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> install <span class="at">-d</span> <span class="at">-m</span> 700 /etc/odooguard <span class="kw">&amp;&amp;</span> <span class="fu">sudo</span> sh <span class="at">-c</span> <span class="st">&#39;umask 077; printf &quot;%s&quot; &quot;&lt;restic.pass du pli scellé&gt;&quot; &gt; /etc/odooguard/restic.pass&#39;</span></span></code></pre></div></li>
+<div class="sourceCode" id="cb67"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb67-1"><a href="#cb67-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> install <span class="at">-d</span> <span class="at">-m</span> 700 /etc/odooguard <span class="kw">&amp;&amp;</span> <span class="fu">sudo</span> sh <span class="at">-c</span> <span class="st">&#39;umask 077; printf &quot;%s&quot; &quot;&lt;restic.pass du pli scellé&gt;&quot; &gt; /etc/odooguard/restic.pass&#39;</span></span></code></pre></div></li>
 <li><p>Installer OdooGuard normalement
 (<code>install/install-odooguard.sh</code>, puis phases 2 et
 3).</p></li>
@@ -1164,14 +1221,14 @@ avec les comptes de l'ancienne installation) ;</li>
 sauvegarde, montre ce qu'il a trouvé et demande de taper
 <code>REPRENDRE</code>. Depuis le NAS (monté en lecture seule le temps
 de la reprise) :</p>
-<div class="sourceCode" id="cb66"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb66-1"><a href="#cb66-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard recover <span class="at">--from</span> //192.168.8.30/odoo <span class="at">--smb-user</span> <span class="op">&lt;</span>compte du NAS<span class="op">&gt;</span></span></code></pre></div>
+<div class="sourceCode" id="cb68"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb68-1"><a href="#cb68-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard recover <span class="at">--from</span> //192.168.8.30/odoo <span class="at">--smb-user</span> <span class="op">&lt;</span>compte du NAS<span class="op">&gt;</span></span></code></pre></div>
 <p>Depuis un disque USB ou un NAS déjà monté, sans <code>--from</code> :
 recherche automatique dans <code>/mnt</code>, <code>/media</code> et
 <code>/srv/odooguard</code>, la sauvegarde la plus récente est retenue
 :</p>
-<div class="sourceCode" id="cb67"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb67-1"><a href="#cb67-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard recover</span></code></pre></div>
+<div class="sourceCode" id="cb69"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb69-1"><a href="#cb69-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard recover</span></code></pre></div>
 <p><code>--dry-run</code> : reconnaître seulement, sans rien
 changer.</p>
 <p>La reprise restaure la configuration (l'ancienne est gardée en
@@ -1180,8 +1237,8 @@ phrase pgBackRest, restaure l'historique, les empreintes SSH et la
 planification, <strong>recopie les dépôts</strong> (bases et fichiers,
 avec tout leur historique : long), puis relance les services.</p></li>
 <li><p>Contrôler :</p>
-<div class="sourceCode" id="cb68"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb68-1"><a href="#cb68-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard list all <span class="kw">&amp;&amp;</span> <span class="fu">sudo</span> odooguard status</span></code></pre></div>
+<div class="sourceCode" id="cb70"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb70-1"><a href="#cb70-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard list all <span class="kw">&amp;&amp;</span> <span class="fu">sudo</span> odooguard status</span></code></pre></div>
 <p>Puis lancer une sauvegarde complète (page
 <em>Sauvegardes</em>).</p></li>
 </ol>
@@ -1267,37 +1324,50 @@ sauvegardes</h2>
 <td>(dans restic)</td>
 </tr>
 <tr class="even">
+<td>Historique long des bases (si activé)</td>
+<td>—</td>
+<td>dans <code>odooguard/restic</code>, étiquette
+<code>odooguard-pgarchive</code></td>
+</tr>
+<tr class="odd">
 <td>Sauvegarde d'OdooGuard lui-même (configuration, secrets sauf
 <code>restic.pass</code>, historique, clés)</td>
 <td>instantanés restic marqués <code>odooguard-self</code></td>
 <td>(dans restic)</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td>Secret maître</td>
 <td><code>/etc/odooguard/restic.pass</code></td>
 <td><strong>jamais</strong> : pli scellé</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td>Journal d'audit</td>
 <td><code>/var/log/odooguard/audit.log</code></td>
 <td>—</td>
 </tr>
 </tbody>
 </table>
-<p>Rétention : bases, 4 semaines (restauration à la seconde près sur
+<p>Rétention (page <em>Rétention</em>), différente sur OdooGuard et sur
+le NAS :</p>
+<ul>
+<li>OdooGuard : bases, 4 semaines (restauration à la seconde près sur
 toute la période) ; fichiers, 48 instantanés horaires, 14 quotidiens, 8
-hebdomadaires (page <em>Rétention</em>).</p>
+hebdomadaires, 12 mensuels ;</li>
+<li>NAS : la copie des bases suit OdooGuard, et l'historique long (A10)
+garde en plus un état par semaine / par mois ; fichiers, au moins autant
+d'instantanés qu'OdooGuard (valeurs propres au NAS).</li>
+</ul>
 <h2 id="annexe-2--commandes-utiles">Annexe 2 — Commandes utiles</h2>
-<div class="sourceCode" id="cb69"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb69-1"><a href="#cb69-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard status</span></code></pre></div>
-<div class="sourceCode" id="cb70"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb70-1"><a href="#cb70-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard list all</span></code></pre></div>
 <div class="sourceCode" id="cb71"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb71-1"><a href="#cb71-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard verify <span class="at">--level</span> quick</span></code></pre></div>
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb71-1"><a href="#cb71-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard status</span></code></pre></div>
 <div class="sourceCode" id="cb72"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb72-1"><a href="#cb72-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard restore-test</span></code></pre></div>
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb72-1"><a href="#cb72-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard list all</span></code></pre></div>
 <div class="sourceCode" id="cb73"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb73-1"><a href="#cb73-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> <span class="at">-u</span> odooguard ssh <span class="at">-i</span> /etc/odooguard/ssh/id_agent root@192.168.8.80 odoo-status</span></code></pre></div>
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb73-1"><a href="#cb73-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard verify <span class="at">--level</span> quick</span></code></pre></div>
+<div class="sourceCode" id="cb74"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb74-1"><a href="#cb74-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> odooguard restore-test</span></code></pre></div>
+<div class="sourceCode" id="cb75"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb75-1"><a href="#cb75-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sudo</span> <span class="at">-u</span> odooguard ssh <span class="at">-i</span> /etc/odooguard/ssh/id_agent root@192.168.8.80 odoo-status</span></code></pre></div>
 <h2 id="annexe-3--fiche-de-suivi-dincident">Annexe 3 — Fiche de suivi
 d'incident</h2>
 <table>
