@@ -205,12 +205,21 @@ class CertificateSettings:
     https_proxy: str = ""  # vide = celui de [telegram]
 
     def effective_url(self, host: str) -> str:
-        return self.url or f"https://{self.domain or host}/"
+        """Adresse contrôlée : avec un domaine, toujours sous ce nom (nginx choisit le certificat
+        d'après le nom demandé ; par l'adresse IP, il présenterait son certificat par défaut)."""
+        if self.domain:
+            from urllib.parse import urlsplit
+            port = urlsplit(self.url).port if self.url else None
+            return f"https://{self.domain}{f':{port}' if port else ''}/"
+        return self.url or f"https://{host}/"
 
     def connect_host(self, host: str) -> str | None:
-        """Adresse de connexion : le serveur Odoo lui-même quand seul le domaine est donné
-        (le DNS public peut pointer ailleurs, Cloudflare par exemple)."""
-        return host if (self.domain and not self.url) else None
+        """Adresse de connexion quand un domaine est donné : celle de l'adresse saisie, sinon le
+        serveur Odoo lui-même (le DNS public peut pointer ailleurs, Cloudflare par exemple)."""
+        if not self.domain:
+            return None
+        from urllib.parse import urlsplit
+        return (urlsplit(self.url).hostname if self.url else None) or host
 
     def effective_http_url(self, host: str) -> str:
         if self.http_url == "-":

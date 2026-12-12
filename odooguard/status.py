@@ -274,9 +274,26 @@ def compute(cfg: Config, history: History, *, query_source: bool = True) -> dict
     known = [x for x in (lag, db_age) if x is not None]
     rpo_db = min(known) if known else None  # « jamais » tant qu'aucune sauvegarde n'existe
     rpo = {"db_seconds": rpo_db, "files_seconds": files_age}
-    overall = max((c["level"] for c in comps), key=LEVELS.get, default="unknown")
-    return {"generated_at": now, "site": cfg.site, "overall": overall, "rpo": rpo,
-            "components": comps, "monitor": mon_data}
+    st = {"generated_at": now, "site": cfg.site, "overall": "unknown", "rpo": rpo,
+          "components": comps, "monitor": mon_data}
+    return apply_acks(st, history)
+
+
+def apply_acks(st: dict, history: History) -> dict:
+    """État global sans les alertes acquittées (au même niveau) : un problème connu et pris en
+    charge ne garde pas le tableau de bord en avertissement. Il revient s'il s'aggrave."""
+    comps = st.get("components") or []
+    try:
+        acked = {a["key"]: a for a in history.alerts_active() if a.get("ack_at")}
+    except Exception:  # noqa: BLE001 - historique illisible : état brut
+        acked = {}
+    for c in comps:
+        a = acked.get(c["name"])
+        c["acked"] = bool(a and a.get("level") == c["level"] and c["level"] != "ok")
+    if comps:
+        st["overall_raw"] = max((c["level"] for c in comps), key=LEVELS.get)
+        st["overall"] = max((c["level"] for c in comps if not c["acked"]), key=LEVELS.get, default="ok")
+    return st
 
 
 def record(cfg: Config, history: History, status: dict) -> None:

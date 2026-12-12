@@ -10,7 +10,7 @@
     <a class="metric metric-link" href="#composants" title="Détail par composant">
       <header><span class="label">État global</span>{{ icon('shield') }}</header>
       <div class="hero-value">{{ badge(st.overall) }}</div>
-      <span class="mono small muted">calculé le {{ fmt_time(st.generated_at) }}</span>
+      <span class="mono small muted">calculé le {{ fmt_time(st.generated_at) }}{% set nack = st.components|selectattr('acked')|list|length %}{% if nack %} · {{ nack }} alerte(s) acquittée(s){% endif %}</span>
     </a>
     <a class="metric metric-link" href="/backups#base" title="Sauvegardes de la base">
       <header><span class="label">Perte max. — base</span>{{ icon('database') }}</header>
@@ -148,7 +148,8 @@
   <section class="dash-row" aria-label="Certificat HTTPS">
     <article class="card panel cert-panel">
       <header class="panel-head">
-        <h2><a href="/certificat">{{ icon('lock') }}Certificat HTTPS</a> {{ badge(ct.level) }}</h2>
+        {% set cc = (st.components|selectattr('name', 'equalto', 'certificat:odoo')|list or [{}])[0] %}
+        <h2><a href="/certificat">{{ icon('lock') }}Certificat HTTPS</a> {{ badge(ct.level) }}{% if cc.acked %} <span class="chip">acquittée</span>{% endif %}</h2>
         <span class="mono small muted">{{ ct.domain or ct.host or '' }}</span>
       </header>
       <div class="tiles tiles-4">
@@ -173,7 +174,7 @@
     {% for c in st.components if c.group != 'monitor' %}
       <tr class="row-{{ c.level }}">
         <th scope="row">{{ label(c) }}<div class="muted small">{{ c.name }}</div></th>
-        <td>{{ badge(c.level) }}</td>
+        <td>{{ badge(c.level) }}{% if c.acked %} <span class="chip">acquittée</span>{% endif %}</td>
         <td class="num">{% if 'age' in c %}{{ fmt_age(c.age) }}{% else %}—{% endif %}</td>
         <td class="num">{{ fmt_size(c.size) if c.get('size') is not none else '—' }}</td>
         <td class="num">{{ fmt_size(c.added) if c.get('added') is not none else '—' }}</td>

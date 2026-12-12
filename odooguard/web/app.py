@@ -137,6 +137,9 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         st["stale"] = time.time() - (st.get("generated_at") or 0) > STALE_AFTER
         if st["stale"]:
             st["overall"] = "unknown"
+        else:
+            from odooguard.status import apply_acks
+            apply_acks(st, history)  # acquittement pris en compte tout de suite
         return st
 
     def page(request: Request, name: str, **ctx) -> HTMLResponse:

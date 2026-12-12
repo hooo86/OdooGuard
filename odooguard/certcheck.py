@@ -188,7 +188,8 @@ def evaluate(cfg, info: dict | None, http: dict | None, error: str = "", now: fl
         problems.append(("critical", f"expire dans {days:.0f} jour(s)"))
     elif days <= ce.warn_days:
         problems.append(("warning", f"expire dans {days:.0f} jour(s)"))
-    if not info.get("name_ok"):
+    by_ip = not cfg.certificate.domain and _is_ip(str(info.get("host") or ""))
+    if not info.get("name_ok") and not by_ip:  # par l'adresse IP : pas de nom à vérifier
         names = ", ".join(info.get("san_dns", []) + info.get("san_ip", [])) or info.get("cn") or "?"
         problems.append(("warning", f"le nom « {info.get('host')} » n'est pas dans le certificat ({names})"))
     if info.get("chain_ok") is False:
@@ -226,6 +227,8 @@ def agent_status(cfg) -> dict:
     st = Agent(cfg.source).call_json("cert-status", timeout=60)
     cert = pick(cfg, st)
     out = {k: st.get(k) for k in ("web", "certbot", "timer", "deploy_hook")}
+    if "certs" not in st:  # agent d'avant la gestion de plusieurs certificats
+        out["outdated"] = True
     if cert:
         out.update(cert)
         try:

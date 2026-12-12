@@ -170,7 +170,9 @@ elle disparaît.</p>
 <li><strong>Acquitter</strong> (opérateur) : « je m'en occupe ». Plus de
 rappel tant que le niveau ne change pas ; une aggravation, puis la
 résolution, sont toujours signalées. <strong>Désacquitter</strong>
-reprend les rappels.</li>
+reprend les rappels. Une alerte acquittée ne compte plus dans
+l'<strong>état global</strong> du tableau de bord (badge « acquittée »)
+; elle y revient si son niveau change.</li>
 <li><strong>Retirer</strong> (corbeille, admin) : efface l'alerte de la
 liste. <strong>Si le problème persiste, elle réapparaît au contrôle
 suivant (5 min)</strong> : retirer ne corrige rien.</li>
@@ -435,8 +437,12 @@ renouvellement, port HTTP).</p>
 <code>odoo.lnhc-dz.com</code> (champ « Domaine supervisé »). À chaque
 relevé (5 min), OdooGuard se connecte <strong>au serveur Odoo</strong>
 sous ce nom, comme un navigateur, quel que soit le DNS public
-(Cloudflare peut faire pointer le nom ailleurs). Les autres certificats
-du serveur ne sont ni surveillés ni renouvelés. Contrôles :</p>
+(Cloudflare peut faire pointer le nom ailleurs). Le domaine prime sur
+l'adresse saisie : même si celle-ci est une IP
+(<code>https://192.168.8.80/</code>), la connexion se fait sous le nom
+du domaine, pour que nginx présente le bon certificat. Les autres
+certificats du serveur ne sont ni surveillés ni renouvelés. Contrôles
+:</p>
 <ul>
 <li><strong>expiration</strong> : avertissement à 21 jours, critique à 7
 jours (réglables) ;</li>

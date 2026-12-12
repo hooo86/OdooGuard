@@ -43,7 +43,9 @@ quand elle disparaît.
 
 - **Acquitter** (opérateur) : « je m'en occupe ». Plus de rappel tant que le niveau ne
   change pas ; une aggravation, puis la résolution, sont toujours signalées.
-  **Désacquitter** reprend les rappels.
+  **Désacquitter** reprend les rappels. Une alerte acquittée ne compte plus dans
+  l'**état global** du tableau de bord (badge « acquittée ») ; elle y revient si son
+  niveau change.
 - **Retirer** (corbeille, admin) : efface l'alerte de la liste. **Si le problème
   persiste, elle réapparaît au contrôle suivant (5 min)** : retirer ne corrige rien.
 
@@ -232,6 +234,8 @@ jours restants, émetteur, mode de renouvellement, port HTTP).
 **Un seul domaine supervisé**, par exemple `odoo.lnhc-dz.com` (champ « Domaine supervisé »).
 À chaque relevé (5 min), OdooGuard se connecte **au serveur Odoo** sous ce nom, comme un
 navigateur, quel que soit le DNS public (Cloudflare peut faire pointer le nom ailleurs).
+Le domaine prime sur l'adresse saisie : même si celle-ci est une IP (`https://192.168.8.80/`),
+la connexion se fait sous le nom du domaine, pour que nginx présente le bon certificat.
 Les autres certificats du serveur ne sont ni surveillés ni renouvelés. Contrôles :
 
 - **expiration** : avertissement à 21 jours, critique à 7 jours (réglables) ;

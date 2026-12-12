@@ -161,7 +161,7 @@ def test_surveillance_certificate_page(web, cfg):
     client, hist = web
     st = {"generated_at": time.time(), "overall": "ok", "rpo": {}, "components": [],
           "monitor": {"collected_at": time.time(), "storage": [], "services": [], "failed_units": {},
-                      "certificate": {"checked_at": time.time(), "url": "https://192.168.8.80/", "level": "warning",
+                      "certificate": {"checked_at": time.time(), "url": "https://192.168.8.80/", "connect": "192.168.8.80", "level": "warning",
                                       "message": "expire dans 12 jour(s)", "not_after": time.time() + 12 * 86400,
                                       "days_left": 12.0, "subject": "CN=odoo<b>", "issuer": "CN=odoo<b>",
                                       "self_signed": True, "san_dns": ["odoo"], "san_ip": [], "name_ok": False,
@@ -485,3 +485,52 @@ def test_certificate_page_dns_cloudflare_in_place(web, cfg):
     assert "droits 600" in page and "Essai à blanc" in page and "automatique · " in page
     assert "Mettre en place et renouveler" not in page
     assert "DNS Cloudflare" in client("lea").get("/").text
+
+
+def test_domain_wins_over_ip_url(cfg):
+    ce = cfg.certificate
+    ce.domain, ce.url = "odoo.lnhc-dz.com", "https://192.168.8.80/"
+    assert ce.effective_url("192.168.8.80") == "https://odoo.lnhc-dz.com/"
+    assert ce.connect_host("x") == "192.168.8.80"
+    ce.url = "https://192.168.8.80:8443/"
+    assert ce.effective_url("h") == "https://odoo.lnhc-dz.com:8443/"
+    # Sans domaine, contrôle par l'adresse IP : pas de nom à vérifier
+    ce.domain, ce.url = "", ""
+    now = time.time()
+    info = {"not_after": now + 80 * 86400, "name_ok": False, "host": "192.168.8.80", "chain_ok": None,
+            "self_signed": False, "issuer": "LE", "san_dns": ["odoo.lnhc.dz"]}
+    assert certcheck.evaluate(cfg, info, None, now=now)[0] == "ok"
+    ce.domain = "odoo.lnhc-dz.com"
+    assert certcheck.evaluate(cfg, {**info, "host": "odoo.lnhc-dz.com"}, None, now=now)[0] == "warning"
+
+
+def test_outdated_agent_reported(cfg, monkeypatch):
+    cfg.certificate.domain = "odoo.lnhc-dz.com"
+    monkeypatch.setattr("odooguard.remote.Agent.call_json",
+                        lambda self, verb, *a, **k: {"found": True, "method": "certbot", "names": "odoo.lnhc.dz"})
+    st = certcheck.agent_status(cfg)
+    assert st["missing"] and st["outdated"]
+
+
+def test_acknowledged_alert_keeps_overall_ok(web, cfg):
+    from odooguard import status as status_mod
+    client, hist = web
+    comps = [{"name": "db", "level": "ok", "message": ""},
+             {"name": "certificat:odoo", "level": "warning", "group": "monitor", "message": "nom"}]
+    hist.alert_put("certificat:odoo", level="warning", message="nom", first_seen=time.time(), last_sent=time.time(),
+                   sent_count=1, resolved_at=None)
+    st = status_mod.apply_acks({"components": [dict(c) for c in comps]}, hist)
+    assert st["overall"] == "warning"
+    hist.alert_ack("certificat:odoo", "ada")
+    st = status_mod.apply_acks({"components": [dict(c) for c in comps]}, hist)
+    assert st["overall"] == "ok" and st["overall_raw"] == "warning" and st["components"][1]["acked"]
+    # Aggravation : l'acquittement ne vaut plus
+    worse = [comps[0], {**comps[1], "level": "critical"}]
+    assert status_mod.apply_acks({"components": [dict(c) for c in worse]}, hist)["overall"] == "critical"
+    # Tableau de bord : pris en compte sans attendre le prochain relevé
+    with open(cfg.status_file, "w") as fh:
+        json.dump({"generated_at": time.time(), "overall": "warning", "rpo": {}, "components": comps,
+                   "monitor": {}}, fh)
+    html = client("lea").get("/").text
+    hero = html.split("État global", 1)[1][:600]
+    assert "1 alerte(s) acquittée(s)" in hero and "Avertissement" not in hero

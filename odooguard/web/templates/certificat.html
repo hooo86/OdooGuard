@@ -19,14 +19,15 @@
     <dt>Adresse contrôlée</dt><dd class="mono">{{ cert.url }}{% if cert.connect %} <span class="muted">(connexion à {{ cert.connect }})</span>{% endif %}</dd>
     {% if cert.not_after %}<dt>Expire le</dt><dd>{{ fmt_time(cert.not_after)[:16] }} <span class="muted">({{ cert.days_left|round|int }} jour(s))</span></dd>
     <dt>Émetteur</dt><dd class="mono">{{ cert.issuer }}{% if cert.self_signed %} <span class="chip">autosigné</span>{% endif %}</dd>
-    <dt>Noms</dt><dd class="mono">{{ ((cert.san_dns or []) + (cert.san_ip or []))|join(', ') or '—' }}{% if not cert.name_ok %} <span class="error">· {{ cert.host }} n'y figure pas</span>{% endif %}</dd>
+    <dt>Noms</dt><dd class="mono">{{ ((cert.san_dns or []) + (cert.san_ip or []))|join(', ') or '—' }}{% if not cert.name_ok and (ce.domain or cert.connect) %} <span class="error">· {{ cert.host }} n'y figure pas</span>{% endif %}</dd>
     <dt>Protocole</dt><dd class="mono">{{ cert.tls or '?' }}{% if cert.chain_ok is not none %} · chaîne {{ 'reconnue' if cert.chain_ok else 'refusée : ' ~ cert.chain_error }}{% endif %}</dd>{% endif %}
     {% if cert.http %}<dt>Port HTTP</dt><dd>{{ cert.http.message }}{% if cert.http.state in ('redirect', 'closed') %} <span class="muted">(correct)</span>{% endif %}</dd>{% endif %}
     {% if ag and not ag.missing %}
     <dt>Sur le serveur Odoo</dt><dd><span class="mono">{{ ag.file }}</span> · {{ METHOD.get(ag.method, ag.method) }}</dd>
     {% if ag.method == 'certbot' %}<dt>Validation</dt><dd>{% if ag.authenticator == 'manual' and not ag.manual_hook %}<span class="error">{{ AUTH.manual }}</span>{% else %}{{ AUTH.get(ag.authenticator, ag.authenticator or '?') }}{% endif %}{% if ag.credentials %}<br><span class="small">identifiants <span class="mono">{{ ag.credentials }}</span> · {% if ag.credentials_mode == 'absent' %}<span class="error">introuvable</span>{% elif ag.credentials_mode[-2:] != '00' %}<span class="error">droits {{ ag.credentials_mode }} (chmod 600)</span>{% else %}droits {{ ag.credentials_mode }}{% endif %}</span>{% endif %}</dd>
     <dt>Minuteur certbot</dt><dd>{{ ag.timer or '?' }}{% if ag.deploy_hook %} · rechargement de {{ ag.web or 'nginx' }} après renouvellement en place{% endif %}</dd>{% endif %}
-    {% elif ag.missing %}<dt>Sur le serveur Odoo</dt><dd class="error">aucun certificat du serveur web ne porte le nom {{ ce.domain }}</dd>
+    {% elif ag.missing and ag.outdated %}<dt>Sur le serveur Odoo</dt><dd class="error">agent du serveur Odoo à mettre à jour : il ne voit qu'un certificat (installer la nouvelle version de odooguard-agent)</dd>
+    {% elif ag.missing %}<dt>Sur le serveur Odoo</dt><dd class="error">aucun certificat de la configuration nginx ne porte le nom {{ ce.domain }}</dd>
     {% elif cert.agent_error %}<dt>Sur le serveur Odoo</dt><dd class="muted">{{ cert.agent_error }}</dd>{% endif %}
     {% if cert.last_renew %}{% set lr = cert.last_renew %}<dt>Dernier renouvellement</dt><dd>{{ fmt_time(lr.at)[:16] }} · {{ 'automatique' if lr.auto else 'manuel' }} · {% if not lr.ok %}<span class="error">échec</span> : {% elif lr.renewed %}renouvelé : {% endif %}{{ lr.message }}</dd>{% endif %}
     {% if cert.last_test %}{% set lt = cert.last_test %}<dt>Dernier essai à blanc</dt><dd>{{ fmt_time(lt.at)[:16] }} · {{ 'automatique' if lt.auto else 'manuel' }} · <span class="{{ '' if lt.ok else 'error' }}">{{ lt.message }}</span></dd>{% endif %}
