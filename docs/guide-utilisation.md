@@ -226,78 +226,67 @@ alertes correspondantes ont leurs propres types de notification.
 
 ### 9.1 Certificat HTTPS d'Odoo
 
-Carte **Certificat HTTPS d'Odoo** de la page **Surveillance** (et ligne « Certificat » sous
-les services du tableau de bord). À chaque relevé (5 min), OdooGuard se connecte à Odoo
-en HTTPS comme un navigateur et contrôle :
+Page **Réglages → Certificat HTTPS** (carte « Certificat HTTPS » sur le tableau de bord :
+jours restants, émetteur, mode de renouvellement, port HTTP).
 
-- la **date d'expiration** : avertissement à 21 jours, critique à 7 jours (réglables) ;
-- le **nom** : l'adresse contrôlée doit figurer dans le certificat (SAN). Si le certificat
-  porte un nom (`odoo.lnhc.local`) et pas l'adresse IP, renseigner ce nom dans
-  « Adresse HTTPS d'Odoo » ;
-- la **chaîne de confiance**, seulement si « Vérifier la chaîne » est coché (inutile pour
-  un certificat autosigné ; pour une autorité interne, indiquer son fichier PEM) ;
-- le **port 8069** : il doit rediriger vers HTTPS ou être fermé. S'il sert encore Odoo en
-  clair, avertissement.
+**Un seul domaine supervisé**, par exemple `odoo.lnhc-dz.com` (champ « Domaine supervisé »).
+À chaque relevé (5 min), OdooGuard se connecte **au serveur Odoo** sous ce nom, comme un
+navigateur, quel que soit le DNS public (Cloudflare peut faire pointer le nom ailleurs).
+Les autres certificats du serveur ne sont ni surveillés ni renouvelés. Contrôles :
 
-**Renouvellement automatique** : à partir de 30 jours restants (réglable), OdooGuard
-demande à l'agent du serveur Odoo de renouveler, au plus une fois toutes les 20 heures :
+- **expiration** : avertissement à 21 jours, critique à 7 jours (réglables) ;
+- **nom** : le domaine doit figurer dans le certificat ;
+- **chaîne de confiance**, si « Vérifier la chaîne » est coché ;
+- **port 8069** : il doit rediriger vers HTTPS ou être fermé ;
+- **côté serveur Odoo** (agent) : fichier du certificat, mode de validation certbot,
+  minuteur certbot. Alerte si la validation est **manuelle** (aucun renouvellement
+  automatique possible) ou si un certificat renouvelé sur le disque n'est pas encore servi
+  par nginx.
+
+**Renouvellement automatique** : à partir de 30 jours restants, au plus une tentative
+toutes les 20 heures, notifiée (type **certificat**) et auditée. Bouton **Renouveler
+maintenant** (admin, « Forcer » pour une échéance lointaine) et, pour Let's Encrypt,
+**Essai à blanc** (`certbot renew --dry-run`, rien n'est changé) pour vérifier que le
+renouvellement fonctionnera.
 
 | Certificat | Ce que fait l'agent |
 |---|---|
-| Let's Encrypt (`/etc/letsencrypt/...`) | `certbot renew` pour ce certificat, puis rechargement de nginx |
-| Autosigné | nouveau certificat avec la même clé, le même nom et les mêmes SAN (`CERT_DAYS` jours) ; l'ancien est gardé à côté (`…_avant_renouvellement_<date>`) ; `nginx -t` avant rechargement, ancien remis si refusé |
-| Cloudflare (certificat d'origine, émetteur « CloudFlare Origin ») | OdooGuard le renouvelle lui-même, voir 9.2 |
-| Émis par une autorité | rien : alerte seulement, à renouveler auprès de l'autorité |
+| Let's Encrypt (certbot) | `certbot renew` pour ce certificat, puis rechargement de nginx ; crochet certbot installé pour que nginx soit aussi rechargé après un renouvellement fait par le minuteur de certbot |
+| Autosigné | nouveau certificat, même clé et mêmes noms ; ancien gardé ; `nginx -t` avant rechargement |
+| Origine Cloudflare | renouvelé par OdooGuard (9.3) |
+| Autre autorité | alerte seulement |
 
-Chaque tentative est notifiée (type **certificat**, routable vers un groupe) et inscrite au
-journal d'audit. Bouton **Renouveler maintenant** (admin), avec « Forcer » pour renouveler
-même si l'échéance est lointaine. Le certificat et la clé sont trouvés dans la configuration
-nginx ; sinon les indiquer dans `/etc/odooguard-agent.conf` (`CERT_FILE`, `CERT_KEY`).
-Avec un certificat autosigné renouvelé, les postes qui l'avaient importé comme certificat
-de confiance doivent importer le nouveau (même clé, mais nouveau certificat).
+### 9.2 Let's Encrypt validé par le DNS Cloudflare
 
-### 9.2 Certificat Cloudflare : renouvellement depuis OdooGuard
+Un certificat Let's Encrypt obtenu en ajoutant **à la main** l'enregistrement DNS de
+validation dans Cloudflare (`certbot --manual`) ne peut pas être renouvelé seul. La carte
+**Let's Encrypt validé par le DNS Cloudflare** fait passer certbot à la validation par
+l'API Cloudflare :
 
-Carte **Renouvellement d'un certificat Cloudflare** de la page **Surveillance**. Dans les
-deux méthodes, une **nouvelle clé privée est créée sur le serveur Odoo** (elle n'en sort
-pas), l'ancien certificat et l'ancienne clé sont gardés à côté
-(`…_avant_renouvellement_<date>`), `nginx -t` est passé avant le rechargement et tout
-est remis en l'état s'il échoue. Chaque installation est notifiée et auditée.
+1. sur le serveur Odoo, une fois : `apt install python3-certbot-dns-cloudflare` ;
+2. dans Cloudflare : *Mon profil → Jetons d'API → Créer un jeton*, modèle « Modifier la
+   zone DNS » (`Zone → DNS → Edit`), limité à la zone du domaine ;
+3. coller le jeton, **Mettre en place et renouveler**.
 
-**A. Automatique, par l'API Cloudflare** (recommandé)
+Le jeton est enregistré **sur le serveur Odoo** (`/etc/letsencrypt/odooguard-cloudflare.ini`,
+root seul), pas sur OdooGuard ; le certificat est redemandé aussitôt avec ce mode de
+validation, que certbot réutilise ensuite à chaque renouvellement. Lancer ensuite un
+**Essai à blanc** : « réussi » confirme que tout fonctionne.
 
-1. Dans Cloudflare : *Mon profil → Jetons d'API → Créer un jeton → Modèle personnalisé*,
-   droit **Zone → SSL and Certificates → Edit**, ressource : la zone du domaine d'Odoo.
-2. Dans OdooGuard : coller le jeton, choisir la durée (15 ans par défaut, comme dans
-   Cloudflare), **Enregistrer**. Le jeton est stocké sur OdooGuard
-   (`/etc/odooguard/cloudflare.token`, lisible par root seul), jamais affiché ni écrit dans
-   l'historique.
-3. **Renouveler maintenant** (cocher « Forcer » si l'échéance est lointaine) : OdooGuard
-   fait créer la clé et la demande sur le serveur Odoo, demande le certificat à Cloudflare
-   pour les mêmes noms, puis l'installe. Le renouvellement automatique fait de même quand
-   il reste moins de 30 jours.
+### 9.3 Certificat d'origine Cloudflare (Origin CA)
 
-OdooGuard doit joindre `api.cloudflare.com` (directement, ou par le proxy indiqué).
-L'ancien certificat reste valable chez Cloudflare : le révoquer dans
-*SSL/TLS → Serveur d'origine* une fois le nouveau en place.
+Seulement si le certificat est émis par « CloudFlare Origin » (section repliée sinon).
+Deux méthodes ; la nouvelle clé privée est créée sur le serveur Odoo et n'en sort pas,
+l'ancien certificat et l'ancienne clé sont gardés (`…_avant_renouvellement_<date>`),
+`nginx -t` avant rechargement, retour arrière s'il échoue.
 
-**B. À la main, depuis le tableau de bord Cloudflare** (sans jeton)
-
-1. **Générer la demande (CSR)** : la demande s'affiche dans la carte.
-2. Dans Cloudflare : *SSL/TLS → Serveur d'origine → Créer un certificat*, option
-   « Utiliser ma clé privée et ma CSR », coller la demande, choisir la durée, créer.
-3. Coller le certificat obtenu dans « Certificat d'origine (PEM) », **Installer le
-   certificat**. L'agent vérifie qu'il correspond à la clé créée à l'étape 1.
-
-Si le certificat a été créé avec l'option « Générer une clé privée et une CSR avec
-Cloudflare », coller aussi la clé privée (zone dépliable) : elle transite par OdooGuard
-sans y être enregistrée.
-
-Le certificat d'origine Cloudflare n'est reconnu que par Cloudflare : un navigateur qui
-se connecte directement au serveur (par l'adresse IP du réseau local) affiche un
-avertissement. Laisser « Vérifier la chaîne de confiance » décoché, ou indiquer
-l'autorité d'origine Cloudflare (fichier PEM publié par Cloudflare) dans « Autorité
-interne ».
+- **Par l'API Cloudflare** : jeton avec le droit `Zone → SSL and Certificates → Edit`,
+  stocké sur OdooGuard (root seul) ; « Renouveler maintenant » et le renouvellement
+  automatique demandent alors le certificat à Cloudflare.
+- **À la main** : « Générer la demande (CSR) », la coller dans Cloudflare
+  (*SSL/TLS → Serveur d'origine → Créer un certificat*, « Utiliser ma clé privée et ma CSR »),
+  puis coller le certificat obtenu et « Installer ». Si Cloudflare a généré la clé, la
+  coller aussi : elle transite sans être enregistrée.
 
 ## 10. Autres réglages
 

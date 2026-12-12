@@ -186,7 +186,8 @@ class CertificateSettings:
     """Certificat HTTPS d'Odoo : contrôle et renouvellement automatique (section [certificate])."""
 
     enabled: bool = True
-    url: str = ""  # vide = https://<hôte du serveur Odoo>/
+    domain: str = ""  # nom supervisé (ex. odoo.lnhc-dz.com) : connexion au serveur Odoo sous ce nom
+    url: str = ""  # adresse explicite ; vide = https://<domaine>/ (servie par le serveur Odoo)
     http_url: str = ""  # vide = http://<hôte>:8069/ ; « - » = pas de contrôle de la redirection
     verify: bool = False  # vérifier la chaîne de confiance (autorité reconnue ou ca_file)
     ca_file: str = ""  # autorité interne (PEM) ; vide = autorités du système
@@ -203,7 +204,12 @@ class CertificateSettings:
     https_proxy: str = ""  # vide = celui de [telegram]
 
     def effective_url(self, host: str) -> str:
-        return self.url or f"https://{host}/"
+        return self.url or f"https://{self.domain or host}/"
+
+    def connect_host(self, host: str) -> str | None:
+        """Adresse de connexion : le serveur Odoo lui-même quand seul le domaine est donné
+        (le DNS public peut pointer ailleurs, Cloudflare par exemple)."""
+        return host if (self.domain and not self.url) else None
 
     def effective_http_url(self, host: str) -> str:
         if self.http_url == "-":
@@ -532,6 +538,7 @@ def load(path: str | None = None, *, strict_perms: bool = True) -> Config:
 
     ce = cfg.certificate
     ce.enabled = r.bool("certificate", "enabled", ce.enabled)
+    ce.domain = (r.get("certificate", "domain", "") or "").strip().lower()
     ce.url = (r.get("certificate", "url", "") or "").strip()
     ce.http_url = (r.get("certificate", "http_url", "") or "").strip()
     ce.verify = r.bool("certificate", "verify", ce.verify)

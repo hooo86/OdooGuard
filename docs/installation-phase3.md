@@ -425,38 +425,30 @@ sauvegardes ne sont pas concernées.
 
 ## 5 sexies. Certificat HTTPS d'Odoo : supervision et renouvellement
 
-Contrôle depuis OdooGuard (expiration, nom, chaîne, redirection du port 8069) et
-renouvellement par l'agent (verbes `cert-status`, `cert-renew`, `cert-csr`, `cert-install`) :
-voir le guide, sections 9.1 et 9.2 (Cloudflare). Réglages : **Réglages → Surveillance**, carte « Certificat HTTPS d'Odoo », ou section
-`[certificate]` de `odooguard.conf`.
+Page **Réglages → Certificat HTTPS** et carte du tableau de bord ; détail dans le guide,
+sections 9.1 à 9.3. Section `[certificate]` de `odooguard.conf` (`domain = odoo.lnhc-dz.com`
+pour ne superviser que ce certificat). Verbes de l'agent : `cert-status`, `cert-renew`,
+`cert-test`, `cert-dns-cloudflare`, `cert-csr`, `cert-install` (option `--cert=NOM`, nom
+certbot du certificat ; sans elle, tous les certificats du serveur web).
 
-Sur server01, mettre l'agent à jour puis vérifier qu'il trouve le certificat :
+Sur server01, mettre l'agent à jour puis lister les certificats trouvés dans nginx :
 
 ```bash
 cd /root/odooguard-src && sudo git pull && sudo install -m 755 server/odooguard-agent server/odooguard-odoo /usr/local/sbin/ && sudo /usr/local/sbin/odooguard-agent cert-status
 ```
 
-La réponse doit contenir `"found": true`, le fichier du certificat, `"method"` (`certbot`
-ou `selfsigned`) et `"web": "nginx"`. Si `"found": false`, ajouter dans
-`/etc/odooguard-agent.conf` :
+Chaque certificat apparaît dans `certs` avec son `id`, son `method` (`certbot`,
+`cloudflare`, `selfsigned`, `none`) et, pour certbot, son `authenticator` : `manual`
+signifie qu'il ne se renouvellera pas seul (guide 9.2 : validation DNS Cloudflare).
+Essai à blanc d'un certificat certbot (rien n'est changé) :
 
 ```bash
-CERT_FILE=/etc/ssl/odoo/odoo.crt
-CERT_KEY=/etc/ssl/odoo/odoo.key
+sudo /usr/local/sbin/odooguard-agent cert-test --cert=odoo.lnhc-dz.com
 ```
 
-(chemins des lignes `ssl_certificate` et `ssl_certificate_key` de la configuration nginx).
-`"method": "cloudflare"` : certificat d'origine Cloudflare, renouvelé par OdooGuard (API
-Cloudflare avec un jeton, ou demande CSR puis certificat collé) : guide, section 9.2.
-`"method": "none"` signifie un certificat émis par une autre autorité : pas de
-renouvellement automatique, seulement les alertes.
-
-Test du renouvellement sans rien changer : `cert-renew` sans `--force` ne fait rien tant
-que l'échéance est à plus de 30 jours (`--days=N`) :
-
-```bash
-sudo /usr/local/sbin/odooguard-agent cert-renew
-```
+Si nginx n'est pas utilisé ou que le certificat n'est pas trouvé, renseigner dans
+`/etc/odooguard-agent.conf` `CERT_FILE` et `CERT_KEY` (plusieurs : chemins séparés par des
+espaces, dans le même ordre).
 
 ## 6. Retour arrière
 

@@ -291,7 +291,7 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
                 safe = {k: v for k, v in params.items() if not k.endswith("_token") and k != "confirm"}
                 auditor.record(kind, str(params.get("timer") or params.get("name") or "notifications"),
                                "success", **safe)
-        elif job["kind"] in ("cert-renew", "cert-csr", "cert-install"):
+        elif job["kind"] in ("cert-renew", "cert-csr", "cert-install", "cert-test", "cert-dns-cloudflare"):
             # Certificat HTTPS d'Odoo : renouvellement, demande (CSR), certificat collé (page Surveillance)
             if not can(job["role"], "admin"):
                 raise OdooGuardError("droits insuffisants (rôle admin requis)", "usage")
@@ -303,6 +303,13 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
                 res = certcheck.request_csr(fresh, history)
                 auditor.record("cert-csr", fresh.source.host, "success", names=res.get("names"))
                 res["ok"] = True
+            elif job["kind"] == "cert-test":
+                res = certcheck.test_renew(fresh, history)
+                auditor.record("cert-test", fresh.source.host, "success" if res.get("ok") else "failure",
+                               message=str(res.get("message"))[:300])
+                res = {**res, "ok": True}  # l'essai a eu lieu : son verdict est affiché, pas une erreur du travail
+            elif job["kind"] == "cert-dns-cloudflare":
+                res = certcheck.dns_cloudflare(fresh, history, settings.take_secret(fresh, params.get("token_token")))
             elif job["kind"] == "cert-install":
                 key = settings.take_secret(fresh, params.get("key_token")) if params.get("key_token") else ""
                 cert, key = settings.validate_cert_paste(str(params.get("cert") or ""), key)

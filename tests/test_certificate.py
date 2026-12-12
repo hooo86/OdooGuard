@@ -127,9 +127,9 @@ def test_collect_auto_renew_once(https, cfg, monkeypatch):
     comp, data = certcheck.collect(cfg, hist)
     assert comp["name"] == "certificat:odoo" and comp["level"] == "critical"
     assert data["days_left"] <= 5 and data["renew"]["method"] == "selfsigned"
-    assert calls == [("cert-status", ()), ("cert-renew", ("--days=30",))]
+    assert calls == [("cert-status", ()), ("cert-status", ()), ("cert-renew", ("--days=30",))]
     certcheck.collect(cfg, hist)
-    assert len(calls) == 2                      # au plus une tentative toutes les 20 h
+    assert [c for c in calls if c[0] == "cert-renew"] == [("cert-renew", ("--days=30",))]  # au plus toutes les 20 h
     assert sent == []                           # rien renouvelé, sans erreur : pas de message
     assert hist.audit_recent(5)[0]["action"] == "cert-renew"
     # Échec : notifié (catégorie certificat)
@@ -171,24 +171,25 @@ def test_surveillance_certificate_page(web, cfg):
                                                      "message": "certbot : erreur"}}}}
     with open(cfg.status_file, "w") as fh:
         json.dump(st, fh)
-    html = client("lea").get("/surveillance").text
+    html = client("lea").get("/certificat").text
     assert "Certificat HTTPS d'Odoo" in html and "expire dans 12 jour(s)" in html
     assert "CN=odoo&lt;b&gt;" in html and "autosigné" in html and "n'y figure pas" in html
     assert "Renouveler maintenant</button>" not in html             # lecteur
-    assert "<strong>12</strong> jour(s) restant(s)" in client("lea").get("/").text
-    assert client("lea").post("/surveillance/certificat/renouveler", data={}).status_code in (400, 403)
+    dash = client("lea").get("/").text
+    assert "Certificat HTTPS" in dash and "12 j" in dash and 'href="/certificat"' in dash
+    assert client("lea").post("/certificat/renouveler", data={}).status_code in (400, 403)
     ada = client("ada")
-    page = ada.get("/surveillance").text
+    page = ada.get("/certificat").text
     assert "Renouveler maintenant</button>" in page and "hx-confirm=" in page
     tok = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
-    r = ada.post("/surveillance/certificat/renouveler", data={"csrf": tok, "force": "on"}, follow_redirects=False)
+    r = ada.post("/certificat/renouveler", data={"csrf": tok, "force": "on"}, follow_redirects=False)
     assert r.status_code == 303 and hist.jobs_recent(1)[0]["kind"] == "cert-renew"
     assert json.loads(hist.jobs_recent(1)[0]["params"]) == {"force": True}
-    r = ada.post("/surveillance/certificat", data={"csrf": tok, "enabled": "on", "url": "https://odoo.lnhc.local/",
+    r = ada.post("/certificat/save", data={"csrf": tok, "enabled": "on", "url": "https://odoo.lnhc.local/",
                                                     "http_url": "", "warn_days": "21", "crit_days": "7",
                                                     "renew_days": "30", "auto_renew": "on"}, follow_redirects=False)
     assert r.status_code == 303 and hist.jobs_recent(1)[0]["kind"] == "certificate-save"
-    r = ada.post("/surveillance/certificat", data={"csrf": tok, "url": "http://x/", "warn_days": "21",
+    r = ada.post("/certificat/save", data={"csrf": tok, "url": "http://x/", "warn_days": "21",
                                                     "crit_days": "7", "renew_days": "30"})
     assert r.status_code == 200 and "adresse HTTPS d&#39;Odoo" in r.text
 
@@ -274,7 +275,7 @@ def test_cloudflare_renew_flow(cfg, cf_api, monkeypatch):
     settings.write_secret_file(cfg.certificate.cloudflare_token_file, "jeton-cloudflare-0123456789")
     res = certcheck.renew(cfg, hist)
     assert res["ok"] and res["renewed"] and res["method"] == "cloudflare" and res["cloudflare_id"] == "42"
-    assert calls[-2:] == ["cert-status", "cert-csr"]
+    assert calls[0] == "cert-status" and "cert-csr" in calls
     assert installed == [("cert-install", (), PEM + "\n")]
     assert cf_api.seen[-1][2]["hostnames"] == ["*.lnhc.dz", "lnhc.dz"]
     # Échéance lointaine : rien à faire sans --force
@@ -318,26 +319,111 @@ def test_cloudflare_settings_and_paste(cfg):
 def test_cloudflare_web_forms(web, cfg):
     client, hist = web
     hist.kv_put(certcheck.KV_CSR, {"csr": "-----BEGIN CERTIFICATE REQUEST-----\nXYZ", "names": "*.lnhc.dz", "at": time.time()})
-    assert "Générer la demande" not in client("lea").get("/surveillance").text
+    assert "Générer la demande" not in client("lea").get("/certificat").text
     ada = client("ada")
-    page = ada.get("/surveillance").text
-    assert "Renouvellement d'un certificat Cloudflare" in page and "BEGIN CERTIFICATE REQUEST-----\nXYZ" in page
+    page = ada.get("/certificat").text
+    assert "Certificat d'origine Cloudflare (Origin CA)" in page and "BEGIN CERTIFICATE REQUEST-----\nXYZ" in page
     assert "Générer une nouvelle demande" in page and 'name="token"' in page and "non configuré" in page
     tok = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
-    r = ada.post("/surveillance/certificat/csr", data={"csrf": tok}, follow_redirects=False)
+    r = ada.post("/certificat/csr", data={"csrf": tok}, follow_redirects=False)
     assert r.status_code == 303 and hist.jobs_recent(1)[0]["kind"] == "cert-csr"
     k = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----"
-    r = ada.post("/surveillance/certificat/installer", data={"csrf": tok, "cert": PEM, "key": k},
+    r = ada.post("/certificat/installer", data={"csrf": tok, "cert": PEM, "key": k},
                  follow_redirects=False)
     job = hist.jobs_recent(1)[0]
     params = json.loads(job["params"])
     assert r.status_code == 303 and job["kind"] == "cert-install" and params["cert"] == PEM
     assert "PRIVATE KEY" not in job["params"] and re.fullmatch(r"[0-9a-f]{32}", params["key_token"])
     assert settings.take_secret(cfg, params["key_token"]) == k
-    r = ada.post("/surveillance/certificat/installer", data={"csrf": tok, "cert": "n'importe quoi"})
+    r = ada.post("/certificat/installer", data={"csrf": tok, "cert": "n'importe quoi"})
     assert r.status_code == 200 and "bloc PEM complet" in r.text
-    r = ada.post("/surveillance/certificat/cloudflare", data={"csrf": tok, "cloudflare_auth": "token",
+    r = ada.post("/certificat/cloudflare", data={"csrf": tok, "cloudflare_auth": "token",
                                                               "cloudflare_validity": "5475", "token": "jeton-0123456789abcdefghij"},
                  follow_redirects=False)
     job = hist.jobs_recent(1)[0]
     assert r.status_code == 303 and job["kind"] == "cloudflare-save" and "jeton-0123" not in job["params"]
+
+
+def test_domain_pick_and_targeted_renew(cfg, monkeypatch):
+    st = {"certs": [{"id": "odoo.lnhc.dz", "names": "odoo.lnhc.dz", "method": "certbot"},
+                    {"id": "odoo.lnhc-dz.com", "names": "odoo.lnhc-dz.com www.lnhc-dz.com", "method": "certbot",
+                     "authenticator": "manual", "manual_hook": False}]}
+    assert certcheck.pick(cfg, st) is None                       # deux certificats, pas de domaine
+    cfg.certificate.domain = "odoo.lnhc-dz.com"
+    assert certcheck.pick(cfg, st)["id"] == "odoo.lnhc-dz.com"
+    assert cfg.certificate.effective_url("192.168.8.80") == "https://odoo.lnhc-dz.com/"
+    assert cfg.certificate.connect_host("192.168.8.80") == "192.168.8.80"
+    calls = []
+    monkeypatch.setattr("odooguard.remote.Agent.call_json",
+                        lambda self, verb, *a, **k: calls.append((verb, a)) or (
+                            st if verb == "cert-status" else {"id": "odoo.lnhc-dz.com", "renewed": True,
+                                                              "message": "certificat renouvelé"}))
+    monkeypatch.setattr(notify, "dispatch", lambda *a, **k: {})
+    res = certcheck.renew(cfg, History(cfg.history_db), force=True)
+    assert res["ok"] and calls[-1] == ("cert-renew", ("--cert=odoo.lnhc-dz.com", "--force", "--days=30"))
+    cfg.certificate.domain = "autre.lnhc-dz.com"
+    res = certcheck.renew(cfg, History(cfg.history_db))
+    assert not res["ok"] and "aucun certificat" in res["message"]
+    # Validation manuelle : avertissement
+    now = time.time()
+    info = {"not_after": now + 60 * 86400, "name_ok": True, "chain_ok": None, "self_signed": False, "issuer": "LE"}
+    lv, msg = certcheck.evaluate(cfg, info, None, now=now, agent=st["certs"][1])
+    assert lv == "warning" and "validation DNS manuelle" in msg
+    lv, msg = certcheck.evaluate(cfg, info, None, now=now, agent={"method": "certbot", "not_after_ts": now + 90 * 86400})
+    assert lv == "warning" and "pas encore servi" in msg
+
+
+def test_probe_connects_to_server_under_domain(https):
+    url, _ = https
+    port = url.rsplit(":", 1)[1].strip("/")
+    info = certcheck.probe(f"https://localhost:{port}/", connect="127.0.0.1")
+    assert info["host"] == "localhost" and info["connect"] == "127.0.0.1" and info["name_ok"]
+
+
+def test_dns_cloudflare_and_test_jobs(cfg, monkeypatch):
+    cfg.certificate.domain = "odoo.lnhc-dz.com"
+    st = {"certs": [{"id": "odoo.lnhc-dz.com", "names": "odoo.lnhc-dz.com", "method": "certbot"}]}
+    sent = []
+    monkeypatch.setattr("odooguard.remote.Agent.call_json",
+                        lambda self, verb, *a, **k: st if verb == "cert-status" else
+                        {"id": "odoo.lnhc-dz.com", "ok": False, "message": "essai à blanc en échec : DNS"})
+
+    def stream_in(self, verb, *a, source):
+        sent.append((verb, a, source.read().decode()))
+        from odooguard.util import Result
+        return Result(0, json.dumps({"id": "odoo.lnhc-dz.com", "renewed": True, "authenticator": "dns-cloudflare",
+                                     "message": "validation DNS Cloudflare en place"}), "", 0)
+    monkeypatch.setattr("odooguard.remote.Agent.stream_in", stream_in)
+    monkeypatch.setattr(notify, "dispatch", lambda *a, **k: {})
+    hist = History(cfg.history_db)
+    res = certcheck.dns_cloudflare(cfg, hist, "jeton-dns-0123456789abcdef")
+    assert res["ok"] and sent == [("cert-dns-cloudflare", ("--cert=odoo.lnhc-dz.com",), "jeton-dns-0123456789abcdef\n")]
+    assert "jeton-dns" not in json.dumps(hist.audit_recent(5))
+    res = certcheck.test_renew(cfg, hist)
+    assert res["ok"] is False and hist.kv_get(certcheck.KV_TEST)["message"].startswith("essai à blanc en échec")
+
+
+def test_certificate_page_forms(web, cfg):
+    client, hist = web
+    ada = client("ada")
+    page = ada.get("/certificat").text
+    assert "Aucun domaine supervisé" in page and "Let's Encrypt validé par le DNS Cloudflare" in page
+    assert 'href="/reglages" aria-current="page"' in page
+    assert "/certificat" in ada.get("/reglages").text and "Certificat HTTPS" not in ada.get("/surveillance").text
+    tok = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+    r = ada.post("/certificat/save", data={"csrf": tok, "enabled": "on", "domain": "odoo.lnhc-dz.com", "warn_days": "21",
+                                           "crit_days": "7", "renew_days": "30", "auto_renew": "on"},
+                 follow_redirects=False)
+    assert r.status_code == 303 and json.loads(hist.jobs_recent(1)[0]["params"])["domain"] == "odoo.lnhc-dz.com"
+    r = ada.post("/certificat/save", data={"csrf": tok, "domain": "pas un domaine", "warn_days": "21",
+                                           "crit_days": "7", "renew_days": "30"})
+    assert r.status_code == 200 and "domaine invalide" in r.text
+    r = ada.post("/certificat/tester", data={"csrf": tok}, follow_redirects=False)
+    assert r.status_code == 303 and hist.jobs_recent(1)[0]["kind"] == "cert-test"
+    r = ada.post("/certificat/dns-cloudflare", data={"csrf": tok, "token": "jeton-dns-0123456789abcdef"},
+                 follow_redirects=False)
+    job = hist.jobs_recent(1)[0]
+    assert r.status_code == 303 and job["kind"] == "cert-dns-cloudflare" and "jeton-dns" not in job["params"]
+    r = ada.post("/certificat/dns-cloudflare", data={"csrf": tok, "token": "x"})
+    assert r.status_code == 200 and "jeton Cloudflare invalide" in r.text
+    assert client("lea").post("/certificat/tester", data={}).status_code in (400, 403)

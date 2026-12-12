@@ -471,6 +471,9 @@ def validate_certificate(p: dict) -> dict:
         if not lo <= v <= hi:
             raise OdooGuardError(f"{key} : entre {lo} et {hi}", "usage")
         return v
+    domain = str(p.get("domain") or "").strip().lower().rstrip(".")
+    if domain and not HOSTNAME_RE.match(domain):
+        raise OdooGuardError(f"domaine invalide : {domain} (ex. odoo.lnhc-dz.com)", "usage")
     url = str(p.get("url") or "").strip()
     if url:
         u = urlsplit(url)
@@ -487,7 +490,7 @@ def validate_certificate(p: dict) -> dict:
     warn, crit = num("warn_days", 1, 365), num("crit_days", 0, 364)
     if crit >= warn:
         raise OdooGuardError("le seuil critique (jours) doit être inférieur au seuil d'avertissement", "usage")
-    return {"enabled": bool(p.get("enabled")), "url": url, "http_url": http_url, "verify": bool(p.get("verify")),
+    return {"enabled": bool(p.get("enabled")), "domain": domain, "url": url, "http_url": http_url, "verify": bool(p.get("verify")),
             "ca_file": ca_file, "warn_days": warn, "crit_days": crit,
             "auto_renew": bool(p.get("auto_renew")), "renew_days": num("renew_days", 1, 180)}
 
@@ -496,7 +499,7 @@ def _cert_section(cfg: Config, **over) -> dict:
     """Section [certificate] complète (les deux formulaires n'en modifient qu'une partie)."""
     ce = cfg.certificate
     yn = {True: "yes", False: "no"}
-    v = {"enabled": ce.enabled, "url": ce.url, "http_url": ce.http_url, "verify": ce.verify, "ca_file": ce.ca_file,
+    v = {"enabled": ce.enabled, "domain": ce.domain, "url": ce.url, "http_url": ce.http_url, "verify": ce.verify, "ca_file": ce.ca_file,
          "warn_days": ce.warn_days, "crit_days": ce.crit_days, "auto_renew": ce.auto_renew,
          "renew_days": ce.renew_days, "cloudflare_auth": ce.cloudflare_auth,
          "cloudflare_validity": ce.cloudflare_validity, "cloudflare_hostnames": ce.cloudflare_hostnames,

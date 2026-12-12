@@ -41,6 +41,7 @@ COMPONENT = "certificat:odoo"
 LABEL = "Certificat HTTPS d'Odoo"
 RENEW_EVERY = 20 * 3600  # au plus une tentative automatique toutes les 20 h
 KV_RENEW = "cert_renew_last"
+KV_TEST = "cert_test_last"
 
 
 # ----------------------------------------------------------------- lecture
@@ -107,8 +108,9 @@ def _same_ip(ip, text: str) -> bool:
         return False
 
 
-def probe(url: str, *, verify: bool = False, ca_file: str = "", timeout: float = 10) -> dict:
-    """Connexion TLS à ``url`` : certificat présenté et sa validité."""
+def probe(url: str, *, verify: bool = False, ca_file: str = "", timeout: float = 10,
+          connect: str | None = None) -> dict:
+    """Connexion TLS à ``url`` (ou à ``connect`` sous le nom de ``url``) : certificat présenté."""
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.hostname:
         raise OdooGuardError(f"adresse HTTPS attendue : {url}", "usage")
@@ -117,20 +119,21 @@ def probe(url: str, *, verify: bool = False, ca_file: str = "", timeout: float =
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     sni = None if _is_ip(host) else host
-    with socket.create_connection((host, port), timeout=timeout) as sock:
+    addr = connect or host
+    with socket.create_connection((addr, port), timeout=timeout) as sock:
         with ctx.wrap_socket(sock, server_hostname=sni) as tls:
             der = tls.getpeercert(binary_form=True)
             version = tls.version()
     if not der:
         raise OdooGuardError("aucun certificat présenté", "command")
     info = _openssl_fields(der)
-    info.update(host=host, port=port, tls=version, name_ok=name_matches(host, info),
+    info.update(host=host, port=port, connect=addr, tls=version, name_ok=name_matches(host, info),
                 chain_ok=None, chain_error="")
     if verify:
         vctx = ssl.create_default_context(cafile=ca_file or None)
         vctx.check_hostname = False  # le nom est contrôlé à part (message plus clair)
         try:
-            with socket.create_connection((host, port), timeout=timeout) as sock:
+            with socket.create_connection((addr, port), timeout=timeout) as sock:
                 with vctx.wrap_socket(sock, server_hostname=sni):
                     pass
             info["chain_ok"] = True
@@ -170,7 +173,8 @@ def check_http(url: str, timeout: float = 8) -> dict:
 
 
 # ----------------------------------------------------------------- évaluation
-def evaluate(cfg, info: dict | None, http: dict | None, error: str = "", now: float | None = None) -> tuple[str, str]:
+def evaluate(cfg, info: dict | None, http: dict | None, error: str = "", now: float | None = None,
+             agent: dict | None = None) -> tuple[str, str]:
     """Niveau et message du composant certificat."""
     ce = cfg.certificate
     now = now or time.time()
@@ -191,11 +195,50 @@ def evaluate(cfg, info: dict | None, http: dict | None, error: str = "", now: fl
         problems.append(("critical", f"chaîne refusée : {info.get('chain_error')}"))
     if http and http.get("state") == "plain":
         problems.append(("warning", f"HTTP : {http['message']}"))
+    if agent:
+        if agent.get("method") == "certbot" and agent.get("authenticator") == "manual" and not agent.get("manual_hook"):
+            problems.append(("warning", "renouvellement automatique impossible : validation DNS manuelle "
+                                        "(passer à la validation DNS Cloudflare)"))
+        disk = agent.get("not_after_ts")
+        if disk and disk - info["not_after"] > 86400:
+            problems.append(("warning", "certificat renouvelé sur le serveur mais pas encore servi "
+                                        "(serveur web à recharger : bouton « Renouveler »)"))
     if problems:
         level = "critical" if any(lv == "critical" for lv, _ in problems) else "warning"
         return level, " ; ".join(m for _, m in problems)[:300]
     kind = "autosigné" if info.get("self_signed") else "émis par " + (info.get("issuer") or "?")[:60]
     return "ok", f"valide encore {days:.0f} jour(s) ({kind})"
+
+
+def agent_status(cfg) -> dict:
+    """État vu du serveur Odoo (verbe cert-status) : certificat du domaine supervisé."""
+    from odooguard.remote import Agent
+    st = Agent(cfg.source).call_json("cert-status", timeout=60)
+    cert = pick(cfg, st)
+    out = {k: st.get(k) for k in ("web", "certbot", "timer", "deploy_hook")}
+    if cert:
+        out.update(cert)
+        try:
+            out["not_after_ts"] = ssl.cert_time_to_seconds(cert.get("not_after") or "")
+        except ValueError:
+            pass
+    else:
+        out["missing"] = True
+    return out
+
+
+def pick(cfg, st: dict) -> dict | None:
+    """Certificat du domaine supervisé parmi ceux du serveur web (le seul s'il n'y en a qu'un)."""
+    certs = st.get("certs")
+    if certs is None:  # agent d'avant la gestion de plusieurs certificats
+        certs = [st] if st.get("found") else []
+    domain = cfg.certificate.domain
+    if not domain:
+        return certs[0] if len(certs) == 1 else None
+    for c in certs:
+        if name_matches(domain, {"san_dns": (c.get("names") or "").lower().split(), "san_ip": []}):
+            return c
+    return None
 
 
 def collect(cfg, history, now: float | None = None, *, renew: bool = True) -> tuple[dict, dict]:
@@ -204,31 +247,40 @@ def collect(cfg, history, now: float | None = None, *, renew: bool = True) -> tu
     now = now or time.time()
     ce = cfg.certificate
     url = ce.effective_url(cfg.source.host)
+    connect = ce.connect_host(cfg.source.host)
     http_url = ce.effective_http_url(cfg.source.host)
-    data: dict = {"url": url, "http_url": http_url, "checked_at": now}
+    data: dict = {"url": url, "domain": ce.domain, "connect": connect, "http_url": http_url, "checked_at": now}
     info, error = None, ""
+
+    def look():
+        return probe(url, verify=ce.verify, ca_file=ce.ca_file, connect=connect)
     try:
-        info = probe(url, verify=ce.verify, ca_file=ce.ca_file)
+        info = look()
     except Exception as exc:  # noqa: BLE001 - jamais bloquant
         error = str(exc)[:200]
     http = check_http(http_url) if http_url else None
+    agent = None
+    try:
+        agent = agent_status(cfg)
+    except Exception as exc:  # noqa: BLE001 - agent ancien ou injoignable : contrôle réseau seul
+        data["agent_error"] = _agent_error(exc, "cert-status")[:200]
     if renew and info and ce.auto_renew and (info["not_after"] - now) / 86400 <= ce.renew_days:
-        res = auto_renew(cfg, history, now)
+        res = auto_renew(cfg, history, now, agent=agent)
         if res is not None:
             data["renew"] = res
-            if res.get("renewed"):
+            if res.get("renewed") or res.get("ok"):
                 try:
-                    info = probe(url, verify=ce.verify, ca_file=ce.ca_file)
+                    info = look()
                 except Exception as exc:  # noqa: BLE001
                     error = str(exc)[:200]
-    level, message = evaluate(cfg, info, http, error, now)
+    level, message = evaluate(cfg, info, http, error, now, agent)
     if info:
         data.update({k: info.get(k) for k in ("not_after", "not_before", "subject", "issuer", "cn", "san_dns",
                                               "san_ip", "self_signed", "sha256", "tls", "name_ok", "chain_ok",
-                                              "chain_error")})
+                                              "chain_error", "host")})
         data["days_left"] = round((info["not_after"] - now) / 86400, 1)
-    data.update(error=error, http=http, level=level, message=message,
-                last_renew=history.kv_get(KV_RENEW))
+    data.update(error=error, http=http, level=level, message=message, agent=agent,
+                last_renew=history.kv_get(KV_RENEW), last_test=history.kv_get(KV_TEST))
     return _comp(COMPONENT, level, LABEL, message), data
 
 
@@ -240,9 +292,14 @@ def _agent_error(exc: Exception, verb: str) -> str:
     return text[-400:]
 
 
+def _cert_args(cfg, st: dict | None) -> list[str]:
+    cert = pick(cfg, st) if st and "certs" in st else (st if st and st.get("id") else None)
+    return [f"--cert={cert['id']}"] if cert and cert.get("id") else []
+
+
 def renew(cfg, history, *, force: bool = False, auto: bool = False, days: int | None = None,
           now: float | None = None) -> dict:
-    """Renouvelle le certificat (agent, ou API Cloudflare), note et notifie le résultat."""
+    """Renouvelle le certificat supervisé (agent, ou API Cloudflare), note et notifie le résultat."""
     from odooguard.remote import Agent
     now = now or time.time()
     days = int(days if days is not None else cfg.certificate.renew_days)
@@ -250,18 +307,57 @@ def renew(cfg, history, *, force: bool = False, auto: bool = False, days: int | 
     verb = "cert-status"
     try:
         st = agent.call_json("cert-status", timeout=120)
-        if st.get("method") == "cloudflare":
+        cert = pick(cfg, st)
+        if cfg.certificate.domain and not cert:
+            raise OdooGuardError(f"aucun certificat du serveur web ne porte le nom {cfg.certificate.domain}", "usage")
+        if (cert or st).get("method") == "cloudflare":
             verb = "cert-csr"
-            res = cloudflare_renew(cfg, agent, st, force=force, days=days, now=now)
+            res = cloudflare_renew(cfg, agent, cert or st, force=force, days=days, now=now)
         else:
             verb = "cert-renew"
-            res = agent.call_json("cert-renew", *(["--force"] if force else []), f"--days={days}", timeout=600)
+            res = agent.call_json("cert-renew", *_cert_args(cfg, st), *(["--force"] if force else []),
+                                  f"--days={days}", timeout=900)
         if not res:
             raise OdooGuardError("réponse vide de l'agent", "command")
-        ok = True
+        ok = res.get("ok", True) is not False and not res.get("errors")
+        if not ok and not res.get("message"):
+            res["message"] = " ; ".join(res.get("errors") or [])
     except Exception as exc:  # noqa: BLE001
         res, ok = {"renewed": False, "message": _agent_error(exc, verb)}, False
     return _finish(cfg, history, res, ok, action="cert-renew", auto=auto, force=force, now=now)
+
+
+def test_renew(cfg, history) -> dict:
+    """Essai à blanc du renouvellement certbot (serveur de test de Let's Encrypt)."""
+    from odooguard.remote import Agent
+    agent = Agent(cfg.source)
+    try:
+        st = agent.call_json("cert-status", timeout=120)
+        res = agent.call_json("cert-test", *_cert_args(cfg, st), timeout=900)
+    except Exception as exc:  # noqa: BLE001
+        res = {"ok": False, "message": _agent_error(exc, "cert-test")}
+    res = {**res, "at": time.time()}
+    history.kv_put(KV_TEST, res)
+    return res
+
+
+def dns_cloudflare(cfg, history, token: str) -> dict:
+    """Validation certbot par l'API DNS Cloudflare : jeton transmis à l'agent, certificat redemandé."""
+    from odooguard.remote import Agent
+    agent = Agent(cfg.source)
+    try:
+        st = agent.call_json("cert-status", timeout=120)
+        with tempfile.TemporaryFile() as fh:
+            fh.write((token.strip() + "\n").encode())
+            fh.seek(0)
+            out = agent.stream_in("cert-dns-cloudflare", *_cert_args(cfg, st), source=fh)
+        import json
+        lines = [ln for ln in out.stdout.splitlines() if ln.startswith("{")]
+        res = json.loads(lines[-1]) if lines else {"message": "réponse vide de l'agent"}
+        ok = bool(lines) and res.get("ok", True) is not False and not res.get("errors")
+    except Exception as exc:  # noqa: BLE001
+        res, ok = {"renewed": False, "message": _agent_error(exc, "cert-dns-cloudflare")}, False
+    return _finish(cfg, history, res, ok, action="cert-dns-cloudflare")
 
 
 def _finish(cfg, history, res: dict, ok: bool, *, action: str, auto: bool = False, force: bool = False,
@@ -343,14 +439,17 @@ def cloudflare_issue(cfg, token: str, csr: str, hostnames: list[str]) -> tuple[s
     return pem, result
 
 
-def install_pem(cfg, cert_pem: str, key_pem: str = "") -> dict:
+def install_pem(cfg, cert_pem: str, key_pem: str = "", cert_id: str = "") -> dict:
     """Envoie le certificat (et la clé si fournie) à l'agent : vérification, copie, rechargement."""
     from odooguard.remote import Agent
+    if not cert_id:
+        cert_id = (_cert_args(cfg, Agent(cfg.source).call_json("cert-status", timeout=120)) or ["="])[0].split("=", 1)[1]
     data = cert_pem.strip() + "\n" + (key_pem.strip() + "\n" if key_pem else "")
     with tempfile.TemporaryFile() as fh:
         fh.write(data.encode())
         fh.seek(0)
-        out = Agent(cfg.source).stream_in("cert-install", *(["--with-key"] if key_pem else []), source=fh)
+        out = Agent(cfg.source).stream_in("cert-install", *([f"--cert={cert_id}"] if cert_id else []),
+                                          *(["--with-key"] if key_pem else []), source=fh)
     import json
     lines = [ln for ln in out.stdout.splitlines() if ln.startswith("{")]
     if not lines:
@@ -368,12 +467,12 @@ def cloudflare_renew(cfg, agent, st: dict, *, force: bool, days: int, now: float
     if not token:
         raise OdooGuardError("certificat Cloudflare : jeton d'API non configuré (Réglages → Surveillance, "
                              "carte Certificat), ou renouveler à la main (demande CSR puis certificat collé)", "usage")
-    csr = agent.call_json("cert-csr", timeout=120)
+    csr = agent.call_json("cert-csr", *([f"--cert={st['id']}"] if st.get("id") else []), timeout=120)
     hostnames = cfg.certificate.cloudflare_hostnames or (csr.get("names") or "").split()
     if not hostnames or not csr.get("csr"):
         raise OdooGuardError("demande de certificat (CSR) vide", "command")
     pem, meta = cloudflare_issue(cfg, token, csr["csr"], hostnames)
-    res = install_pem(cfg, pem)
+    res = install_pem(cfg, pem, cert_id=st.get("id") or "")
     res.update(method="cloudflare", hostnames=hostnames, cloudflare_id=meta.get("id"),
                cloudflare_expires=meta.get("expires_on"))
     return res
@@ -383,7 +482,8 @@ def request_csr(cfg, history) -> dict:
     """Renouvellement à la main : nouvelle clé gardée sur le serveur Odoo et demande (CSR) à copier."""
     from odooguard.remote import Agent
     try:
-        csr = Agent(cfg.source).call_json("cert-csr", timeout=120)
+        agent = Agent(cfg.source)
+        csr = agent.call_json("cert-csr", *_cert_args(cfg, agent.call_json("cert-status", timeout=120)), timeout=120)
     except Exception as exc:  # noqa: BLE001
         raise OdooGuardError(_agent_error(exc, "cert-csr"), "command") from None
     if not csr.get("csr"):
@@ -407,7 +507,7 @@ def install_manual(cfg, history, cert_pem: str, key_pem: str = "") -> dict:
     return res
 
 
-def auto_renew(cfg, history, now: float) -> dict | None:
+def auto_renew(cfg, history, now: float, agent: dict | None = None) -> dict | None:
     """Renouvellement automatique : au plus une tentative toutes les 20 heures."""
     last = history.kv_get(KV_RENEW) or {}
     if last.get("auto") and now - float(last.get("at") or 0) < RENEW_EVERY:

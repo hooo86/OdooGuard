@@ -73,6 +73,7 @@ def agent(cmd):
     ("pg-restore-cluster 15 main lnhc 2026-11-22", "horodatage invalide"),
     ("cert-renew --days=abc", "nombre de jours invalide"),
     ("cert-renew --bad", "option inconnue"),
+    ("cert-test --cert=../x", "nom de certificat invalide"),
 ])
 def test_agent_refuses(cmd, msg):
     r = agent(cmd)

@@ -36,16 +36,20 @@
 #                                  modules, employés, contrats, paie, factures, paiements
 #   db-report NOM                  comptages de contrôle + lisibilité des pièces jointes (JSON)
 #   odoo-start | odoo-stop | odoo-status
-#   cert-status                    certificat HTTPS présenté par le serveur web (JSON, lecture seule)
-#   cert-renew [--force] [--days=N]  renouvelle le certificat HTTPS s'il expire dans N jours
+#   cert-status                    certificats HTTPS du serveur web (JSON, lecture seule) :
+#                                  échéance, noms, méthode, validation certbot
+#   cert-renew [--cert=NOM] [--force] [--days=N]  renouvelle chaque certificat (ou NOM) s'il expire dans N jours
 #                                  (30 par défaut) : certbot, ou régénération du certificat
 #                                  autosigné (même clé, même sujet, mêmes SAN) ; l'ancien est
 #                                  gardé (« _avant_renouvellement_<date> »), configuration du
 #                                  serveur web testée avant rechargement
-#   cert-csr                       nouvelle clé privée (gardée sur ce serveur, à côté de la clé
+#   cert-test [--cert=NOM]         essai à blanc du renouvellement certbot (rien n'est changé)
+#   cert-dns-cloudflare [--cert=NOM]  validation certbot par l'API DNS Cloudflare (jeton sur
+#                                  l'entrée standard) ; certificat redemandé, crochet de rechargement
+#   cert-csr [--cert=NOM]          nouvelle clé privée (gardée sur ce serveur, à côté de la clé
 #                                  actuelle : « <clé>.odooguard-nouvelle ») et demande de
 #                                  certificat (CSR) aux noms du certificat actuel (JSON)
-#   cert-install [--with-key]      installe le certificat (PEM) lu sur l'entrée standard : clé
+#   cert-install [--cert=NOM] [--with-key]  installe le certificat (PEM) lu sur l'entrée standard : clé
 #                                  de la dernière demande, clé actuelle, ou clé PEM fournie
 #                                  avec (--with-key) ; anciens gardés, nginx -t, rechargement
 #   monitor CURSEUR BASE...        surveillance, lecture seule : disques, services,
@@ -88,7 +92,8 @@ IMPORT_PATHS="/etc/odoo:odoo:odoo"
 RECOVERY_TIMEOUT=21600
 # Seule la VM de test met ALLOW_TEST_DROP=yes : jamais sur server01.
 ALLOW_TEST_DROP=no
-# Certificat HTTPS d'Odoo (vides = lus dans la configuration nginx ou apache2)
+# Certificats HTTPS d'Odoo (vides = lus dans la configuration nginx ou apache2) ; plusieurs :
+# chemins séparés par des espaces, clés dans le même ordre
 CERT_FILE=""
 CERT_KEY=""
 CERT_METHOD=auto   # auto | certbot | cloudflare | selfsigned | none
@@ -153,7 +158,7 @@ terminate_db() {
     psql_q -v n="$1" <<< "select pg_terminate_backend(pid) from pg_stat_activity where datname = :'n' and pid <> pg_backend_pid()" >/dev/null
 }
 
-# --- certificat HTTPS (frontal web d'Odoo) ------------------------------------
+# --- certificats HTTPS (frontal web d'Odoo) -----------------------------------
 web_service() {
     if [[ -n "$WEB_SERVICE" ]]; then echo "$WEB_SERVICE"; return; fi
     local s
@@ -162,27 +167,47 @@ web_service() {
     done
     echo ""
 }
-# Affiche « certificat clé » : CERT_FILE/CERT_KEY, sinon la première déclaration nginx ou apache2
-cert_paths() {
-    local crt="$CERT_FILE" key="$CERT_KEY" f
-    if [[ -z "$crt" ]]; then
+# Certificats servis : une ligne « certificat clé » par certificat, sans doublon.
+# CERT_FILE / CERT_KEY (listes séparées par des espaces, dans le même ordre), sinon nginx ou apache2.
+cert_list() {
+    local f i
+    if [[ -n "$CERT_FILE" ]]; then
+        read -ra cf <<< "$CERT_FILE"; read -ra ck <<< "$CERT_KEY"
+        for i in "${!cf[@]}"; do echo "${cf[$i]} ${ck[$i]:--}"; done
+        return
+    fi
+    {
         for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf /etc/nginx/nginx.conf; do
             [[ -r "$f" ]] || continue
-            crt=$(awk '$1=="ssl_certificate"{gsub(/[;"]/,"",$2); print $2; exit}' "$f")
-            key=$(awk '$1=="ssl_certificate_key"{gsub(/[;"]/,"",$2); print $2; exit}' "$f")
-            [[ -n "$crt" ]] && break
+            awk '/^[ \t]*#/{next} {gsub(/[;"]/,"")} $1=="server"{c="";k=""}
+                 $1=="ssl_certificate"{c=$2} $1=="ssl_certificate_key"{k=$2}
+                 c!="" && k!=""{print c, k; c=""; k=""}' "$f"
         done
-    fi
-    if [[ -z "$crt" ]]; then
         for f in /etc/apache2/sites-enabled/*; do
             [[ -r "$f" ]] || continue
-            crt=$(awk 'tolower($1)=="sslcertificatefile"{gsub(/"/,"",$2); print $2; exit}' "$f")
-            key=$(awk 'tolower($1)=="sslcertificatekeyfile"{gsub(/"/,"",$2); print $2; exit}' "$f")
-            [[ -n "$crt" ]] && break
+            awk '/^[ \t]*#/{next} {gsub(/"/,"")} tolower($1)=="sslcertificatefile"{c=$2}
+                 tolower($1)=="sslcertificatekeyfile"{k=$2} c!="" && k!=""{print c, k; c=""; k=""}' "$f"
         done
-    fi
-    echo "${crt:--}" "${key:--}"
+    } | awk '!seen[$1]++'
 }
+# Identifiant d'un certificat : nom certbot (/etc/letsencrypt/live/<nom>/), sinon nom du fichier
+cert_id() {
+    if [[ "$1" == /etc/letsencrypt/live/*/* ]]; then basename "$(dirname "$1")"; else local b; b=$(basename "$1"); echo "${b%.*}"; fi
+}
+# pick_cert ID : renseigne crt et key (ID vide : le seul certificat, sinon refus)
+pick_cert() {
+    local c k n=0
+    crt=""; key=""
+    while read -r c k; do
+        [[ -n "$c" ]] || continue
+        n=$((n + 1))
+        if [[ -z "$1" || "$(cert_id "$c")" == "$1" ]]; then crt="$c"; key="$k"; [[ -n "$1" ]] && break; fi
+    done <<< "$(cert_list)"
+    [[ -n "$crt" ]] || die "certificat introuvable${1:+ : $1} (configuration nginx, ou CERT_FILE et CERT_KEY dans $CONF)"
+    [[ -n "$1" || "$n" -eq 1 ]] || die "plusieurs certificats : préciser --cert=NOM"
+    [[ -r "$crt" ]] || die "certificat illisible : $crt"
+}
+valid_cert_id() { [[ "$1" =~ ^[A-Za-z0-9_.-]{1,100}$ ]] || die "nom de certificat invalide : $1"; }
 cert_names() {  # noms DNS (SAN) du certificat, à défaut son CN, séparés par des espaces
     local n
     n=$(openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr ',' '\n' | sed -n 's/^ *DNS://p' | paste -sd' ')
@@ -190,13 +215,30 @@ cert_names() {  # noms DNS (SAN) du certificat, à défaut son CN, séparés par
     echo "$n"
 }
 cert_field() { openssl x509 -in "$1" -noout "-$2" -nameopt RFC2253 2>/dev/null | cut -d= -f2-; }
-# certbot | selfsigned | none
+# certbot | cloudflare | selfsigned | none
 cert_method() {
     case "$CERT_METHOD" in certbot|cloudflare|selfsigned|none) echo "$CERT_METHOD"; return ;; esac
     if [[ "$1" == /etc/letsencrypt/* ]] && command -v certbot >/dev/null; then echo certbot; return; fi
     if [[ -r "$1" && "$(cert_field "$1" issuer | tr '[:upper:]' '[:lower:]')" == *cloudflare* ]]; then echo cloudflare; return; fi
     if [[ -r "$1" && "$(cert_field "$1" subject)" == "$(cert_field "$1" issuer)" ]]; then echo selfsigned; return; fi
     echo none
+}
+# Validation certbot (renewal/<nom>.conf) : dns-cloudflare, manual, nginx, webroot, standalone...
+cert_authenticator() {
+    [[ "$1" == /etc/letsencrypt/live/*/* ]] || return 0
+    awk -F' *= *' '$1=="authenticator"{print $2; exit}' "/etc/letsencrypt/renewal/$(cert_id "$1").conf" 2>/dev/null || true
+}
+cert_manual_hook() {
+    grep -q '^manual_auth_hook' "/etc/letsencrypt/renewal/$(cert_id "$1").conf" 2>/dev/null && echo true || echo false
+}
+cert_json() {  # $1 certificat, $2 clé : une ligne JSON
+    local crt="$1" key="$2"
+    echo "{\"id\": $(json_str "$(cert_id "$crt")"), \"file\": $(json_str "$crt"), \"key\": $(json_str "$key"),"\
+" \"readable\": $([[ -r "$crt" ]] && echo true || echo false), \"method\": $(json_str "$(cert_method "$crt")"),"\
+" \"not_after\": $(json_str "$(cert_field "$crt" enddate)"), \"subject\": $(json_str "$(cert_field "$crt" subject)"),"\
+" \"issuer\": $(json_str "$(cert_field "$crt" issuer)"), \"names\": $(json_str "$(cert_names "$crt")"),"\
+" \"authenticator\": $(json_str "$(cert_authenticator "$crt")"), \"manual_hook\": $(cert_manual_hook "$crt"),"\
+" \"pending_key\": $([[ "$key" != "-" && -e "$key.odooguard-nouvelle" ]] && echo true || echo false)}"
 }
 # Teste la configuration du serveur web puis le recharge (1 si la configuration est refusée)
 web_reload() {
@@ -207,6 +249,56 @@ web_reload() {
         "") return 0 ;;
     esac
     systemctl reload "$1"
+}
+DEPLOY_HOOK=/etc/letsencrypt/renewal-hooks/deploy/odooguard-reload-web
+# Après un renouvellement par le minuteur de certbot, le serveur web doit être rechargé
+ensure_deploy_hook() {
+    local svc test
+    svc=$(web_service)
+    [[ -d /etc/letsencrypt && -n "$svc" && ! -e "$DEPLOY_HOOK" ]] || return 0
+    case "$svc" in nginx) test="nginx -t -q" ;; apache2) test="apache2ctl configtest" ;; *) test="true" ;; esac
+    mkdir -p "$(dirname "$DEPLOY_HOOK")"
+    printf '#!/bin/sh\n# Installé par odooguard-agent : recharge %s après un renouvellement certbot\n%s && systemctl reload %s\n' \
+        "$svc" "$test" "$svc" > "$DEPLOY_HOOK"
+    chmod 755 "$DEPLOY_HOOK"
+    log "certificat : crochet certbot installé ($DEPLOY_HOOK)"
+}
+# for_each_cert VERBE [OPTIONS] : un appel de l'agent par certificat (chacun dans son propre
+# processus), résultats regroupés en une ligne JSON. Entrée standard : fichier $FE_STDIN.
+for_each_cert() {
+    local v="$1"; shift
+    local c k id out res="" fe
+    fe=$(mktemp -d)
+    while read -r c k; do
+        [[ -n "$c" ]] || continue
+        id=$(cert_id "$c")
+        if out=$(SSH_ORIGINAL_COMMAND="$v --cert=$id${*:+ $*}" bash "$0" <"${FE_STDIN:-/dev/null}" 2>"$fe/err" | grep '^{' | tail -1) && [[ -n "$out" ]]; then
+            res+="$out"$'\n'
+        else
+            res+="{\"id\": $(json_str "$id"), \"ok\": false, \"error\": $(json_str "$(tail -3 "$fe/err" | sed 's/^odooguard-agent: //' | tr '\n' ' ')")}"$'\n'
+        fi
+    done <<< "$(cert_list)"
+    rm -rf "$fe"
+    python3 -c '
+import json, sys
+rs = [json.loads(l) for l in sys.stdin.read().splitlines() if l.startswith("{")]
+bad = [r for r in rs if r.get("error") or r.get("ok") is False]
+print(json.dumps({"results": rs, "renewed": any(r.get("renewed") for r in rs), "ok": bool(rs) and not bad,
+                  "errors": ["%s : %s" % (r.get("id"), r.get("error") or r.get("message")) for r in bad],
+                  "message": " ; ".join("%s : %s" % (r.get("id"), r.get("error") or r.get("message") or "") for r in rs)
+                             or "aucun certificat trouvé"}))' <<< "$res"
+}
+cert_opt() {  # options communes : --cert=NOM --force --days=N --with-key
+    cert=""; force=no; days=30; with_key=no
+    for a in "$@"; do
+        case "$a" in
+            --cert=*) cert="${a#--cert=}"; valid_cert_id "$cert" ;;
+            --force) force=yes ;;
+            --days=*) days="${a#--days=}"; [[ "$days" =~ ^[0-9]{1,3}$ ]] || die "nombre de jours invalide" ;;
+            --with-key) with_key=yes ;;
+            *) die "option inconnue : $a" ;;
+        esac
+    done
 }
 
 case "$verb" in
@@ -341,45 +433,46 @@ db-drop-test)
     echo "{\"dropped\": $(json_str "$1")}"
     ;;
 cert-status)
-    read -r crt key <<< "$(cert_paths)"
     svc=$(web_service)
-    if [[ "$crt" == "-" || ! -r "$crt" ]]; then
-        echo "{\"found\": false, \"web\": $(json_str "$svc"), \"file\": $(json_str "$crt")}"
-        exit 0
-    fi
-    echo "{\"found\": true, \"web\": $(json_str "$svc"), \"method\": $(json_str "$(cert_method "$crt")"),"\
-" \"file\": $(json_str "$crt"), \"key\": $(json_str "$key"),"\
-" \"not_after\": $(json_str "$(cert_field "$crt" enddate)"), \"subject\": $(json_str "$(cert_field "$crt" subject)"),"\
-" \"issuer\": $(json_str "$(cert_field "$crt" issuer)"), \"names\": $(json_str "$(cert_names "$crt")"),"\
-" \"pending_key\": $([[ "$key" != "-" && -e "$key.odooguard-nouvelle" ]] && echo true || echo false),"\
-" \"certbot\": $(command -v certbot >/dev/null && echo true || echo false)}"
+    {
+        while read -r crt key; do
+            [[ -n "$crt" ]] && cert_json "$crt" "$key"
+        done <<< "$(cert_list)"
+    } | python3 -c '
+import json, sys
+certs = [json.loads(l) for l in sys.stdin.read().splitlines() if l.startswith("{")]
+out = {"found": any(c["readable"] for c in certs), "web": sys.argv[1], "certbot": sys.argv[2] == "yes",
+       "timer": sys.argv[3], "deploy_hook": sys.argv[4] == "yes", "certs": certs}
+if certs:  # compatibilité : premier certificat au premier niveau
+    out.update({k: v for k, v in certs[0].items() if k not in out})
+print(json.dumps(out))' "$svc" "$(command -v certbot >/dev/null && echo yes || echo no)" \
+        "$(systemctl is-active certbot.timer 2>/dev/null || true)" "$([[ -e "$DEPLOY_HOOK" ]] && echo yes || echo no)"
     ;;
 cert-renew)
-    force=no; days=30
-    for a in "$@"; do
-        case "$a" in
-            --force) force=yes ;;
-            --days=*) days="${a#--days=}"; [[ "$days" =~ ^[0-9]{1,3}$ ]] || die "nombre de jours invalide" ;;
-            *) die "option inconnue : $a" ;;
-        esac
-    done
-    read -r crt key <<< "$(cert_paths)"
-    [[ "$crt" != "-" && -r "$crt" ]] || die "certificat introuvable : renseigner CERT_FILE et CERT_KEY dans $CONF"
+    # Sans --cert : chaque certificat (un processus par certificat)
+    cert_opt "$@"
+    if [[ -z "$cert" ]]; then for_each_cert cert-renew "$@"; exit 0; fi
+    pick_cert "$cert"
     svc=$(web_service)
     method=$(cert_method "$crt")
     before=$(cert_field "$crt" enddate)
     if [[ "$force" != yes ]] && openssl x509 -in "$crt" -noout -checkend $((days * 86400)) >/dev/null 2>&1; then
-        echo "{\"renewed\": false, \"method\": $(json_str "$method"), \"file\": $(json_str "$crt"),"\
+        [[ "$method" == certbot ]] && ensure_deploy_hook
+        echo "{\"id\": $(json_str "$cert"), \"renewed\": false, \"method\": $(json_str "$method"), \"file\": $(json_str "$crt"),"\
 " \"before\": $(json_str "$before"), \"message\": $(json_str "pas encore à renouveler (expire après $days jours)")}"
         exit 0
     fi
     case "$method" in
     certbot)
-        args=(renew --non-interactive --no-random-sleep-on-renew)
+        auth=$(cert_authenticator "$crt")
+        if [[ "$auth" == manual && "$(cert_manual_hook "$crt")" == false ]]; then
+            die "validation manuelle (enregistrement DNS ajouté à la main) : renouvellement automatique impossible ; passer la validation au DNS Cloudflare (page Surveillance)"
+        fi
+        args=(renew --non-interactive --no-random-sleep-on-renew --cert-name "$cert")
         [[ "$force" == yes ]] && args+=(--force-renewal)
-        [[ "$crt" == /etc/letsencrypt/live/*/* ]] && args+=(--cert-name "$(basename "$(dirname "$crt")")")
         log "certificat : certbot ${args[*]}"
         out=$(certbot "${args[@]}" 2>&1) || die "certbot : $(tail -4 <<< "$out" | tr '\n' ' ')"
+        ensure_deploy_hook
         ;;
     selfsigned)
         [[ "$key" != "-" && -r "$key" ]] || die "clé privée introuvable : renseigner CERT_KEY dans $CONF"
@@ -396,7 +489,7 @@ cert-renew)
         log "certificat autosigné régénéré : $crt (ancien : ${crt}_avant_renouvellement_$TS)"
         ;;
     cloudflare)
-        die "certificat Cloudflare : renouvelé par OdooGuard (API Cloudflare, ou demande CSR puis certificat collé, page Surveillance)"
+        die "certificat d'origine Cloudflare : renouvelé par OdooGuard (API Cloudflare, ou demande CSR puis certificat collé, page Surveillance)"
         ;;
     *)
         die "certificat émis par une autorité (ni autosigné, ni certbot) : le renouveler auprès de l'autorité puis remplacer $crt (ou CERT_METHOD dans $CONF)"
@@ -404,26 +497,85 @@ cert-renew)
     esac
     after=$(cert_field "$crt" enddate)
     renewed=false
-    if [[ "$after" != "$before" ]]; then
-        renewed=true
+    [[ "$after" != "$before" ]] && renewed=true
+    # certbot : rechargement même sans renouvellement (certificat renouvelé par le minuteur de
+    # certbot mais pas encore servi par le serveur web)
+    if [[ "$renewed" == true || "$method" == certbot ]]; then
         if ! web_reload "$svc"; then
-            if [[ "$method" == selfsigned ]]; then
+            if [[ "$method" == selfsigned && "$renewed" == true ]]; then
                 cat "${crt}_avant_renouvellement_$TS" > "$crt"
                 die "configuration de $svc refusée avec le nouveau certificat : ancien certificat remis"
             fi
-            die "certificat renouvelé mais configuration de $svc refusée : vérifier « nginx -t »"
+            die "configuration de $svc refusée : vérifier « nginx -t »"
         fi
     fi
-    msg="certificat renouvelé, $svc rechargé"
-    [[ "$renewed" == false ]] && msg="certbot n'a rien renouvelé (échéance pas encore atteinte pour certbot)"
-    [[ -z "$svc" && "$renewed" == true ]] && msg="certificat renouvelé (aucun serveur web détecté à recharger : WEB_SERVICE)"
-    echo "{\"renewed\": $renewed, \"method\": $(json_str "$method"), \"file\": $(json_str "$crt"),"\
+    msg="certificat renouvelé${svc:+, $svc rechargé}"
+    [[ "$renewed" == false ]] && msg="certbot n'a rien renouvelé (échéance pas encore atteinte pour certbot)${svc:+ ; $svc rechargé}"
+    echo "{\"id\": $(json_str "$cert"), \"renewed\": $renewed, \"method\": $(json_str "$method"), \"file\": $(json_str "$crt"),"\
 " \"web\": $(json_str "$svc"), \"before\": $(json_str "$before"), \"after\": $(json_str "$after"),"\
 " \"message\": $(json_str "$msg")}"
     ;;
+cert-test)
+    # Essai à blanc du renouvellement certbot (serveur de test de Let's Encrypt, rien n'est changé)
+    cert_opt "$@"
+    if [[ -z "$cert" ]]; then for_each_cert cert-test; exit 0; fi
+    pick_cert "$cert"
+    method=$(cert_method "$crt")
+    if [[ "$method" != certbot ]]; then
+        echo "{\"id\": $(json_str "$cert"), \"method\": $(json_str "$method"), \"message\": $(json_str "essai à blanc réservé aux certificats certbot")}"
+        exit 0
+    fi
+    ok=true
+    out=$(certbot renew --dry-run --non-interactive --no-random-sleep-on-renew --cert-name "$cert" 2>&1) || ok=false
+    if [[ "$ok" == true ]]; then msg="essai à blanc réussi : le renouvellement automatique fonctionnera"
+    else msg="essai à blanc en échec : $(grep -iE 'error|fail|problem|detail' <<< "$out" | tail -3 | tr '\n' ' ')"; fi
+    echo "{\"id\": $(json_str "$cert"), \"ok\": $ok, \"method\": \"certbot\", \"authenticator\": $(json_str "$(cert_authenticator "$crt")"),"\
+" \"message\": $(json_str "${msg:0:600}")}"
+    ;;
+cert-dns-cloudflare)
+    # Validation DNS par l'API Cloudflare pour un certificat certbot : jeton sur l'entrée standard
+    # (gardé dans /etc/letsencrypt/odooguard-cloudflare.ini, 600), certificat redemandé avec
+    # ce mode de validation (certbot le retient pour les renouvellements suivants).
+    cert_opt "$@"
+    ini=/etc/letsencrypt/odooguard-cloudflare.ini
+    if [[ -z "$cert" ]]; then
+        FE_STDIN=$(mktemp); trap 'rm -f "$FE_STDIN"' EXIT
+        head -c 600 > "$FE_STDIN"
+        for_each_cert cert-dns-cloudflare
+        exit 0
+    fi
+    pick_cert "$cert"
+    method=$(cert_method "$crt")
+    if [[ "$method" != certbot ]]; then
+        echo "{\"id\": $(json_str "$cert"), \"method\": $(json_str "$method"), \"message\": $(json_str "non concerné (pas un certificat certbot)")}"
+        exit 0
+    fi
+    token=$(head -c 600 | tr -d '\r\n ')
+    if [[ -n "$token" ]]; then
+        [[ "$token" =~ ^[A-Za-z0-9_-]{20,200}$ ]] || die "jeton Cloudflare invalide"
+        (umask 077; printf 'dns_cloudflare_api_token = %s\n' "$token" > "$ini.tmp"); mv -f "$ini.tmp" "$ini"
+    fi
+    [[ -s "$ini" ]] || die "jeton Cloudflare absent"
+    certbot plugins --text 2>/dev/null | grep -q dns-cloudflare \
+        || die "greffon certbot absent : apt install python3-certbot-dns-cloudflare"
+    read -ra names <<< "$(cert_names "$crt")"
+    dargs=(); for n in "${names[@]}"; do dargs+=(-d "$n"); done
+    before=$(cert_field "$crt" enddate)
+    log "certificat $cert : validation DNS Cloudflare (${names[*]})"
+    out=$(certbot certonly --non-interactive --dns-cloudflare --dns-cloudflare-credentials "$ini" \
+          --dns-cloudflare-propagation-seconds 30 --cert-name "$cert" --force-renewal "${dargs[@]}" 2>&1) \
+        || die "certbot (DNS Cloudflare) : $(grep -iE 'error|fail|problem|detail' <<< "$out" | tail -3 | tr '\n' ' ')"
+    ensure_deploy_hook
+    svc=$(web_service)
+    web_reload "$svc" || die "certificat obtenu mais configuration de $svc refusée : vérifier « nginx -t »"
+    echo "{\"id\": $(json_str "$cert"), \"renewed\": true, \"method\": \"certbot\", \"authenticator\": $(json_str "$(cert_authenticator "$crt")"),"\
+" \"before\": $(json_str "$before"), \"after\": $(json_str "$(cert_field "$crt" enddate)"),"\
+" \"message\": $(json_str "validation DNS Cloudflare en place, certificat renouvelé${svc:+, $svc rechargé}")}"
+    ;;
 cert-csr)
-    read -r crt key <<< "$(cert_paths)"
-    [[ "$crt" != "-" && -r "$crt" ]] || die "certificat introuvable : renseigner CERT_FILE et CERT_KEY dans $CONF"
+    cert_opt "$@"
+    pick_cert "$cert"
+    cert=$(cert_id "$crt")
     [[ "$key" != "-" && -r "$key" ]] || die "clé privée introuvable : renseigner CERT_KEY dans $CONF"
     read -ra names <<< "$(cert_names "$crt")"
     [[ ${#names[@]} -gt 0 ]] || die "aucun nom dans le certificat actuel"
@@ -436,16 +588,13 @@ cert-csr)
         || die "demande (CSR) impossible : $(tail -2 "$tmp/err" | tr '\n' ' ')"
     cat "$tmp/key.pem" > "$tmp/pending" && chown --reference="$key" "$tmp/pending" && chmod 600 "$tmp/pending"
     mv -f "$tmp/pending" "$pending"
-    log "certificat : nouvelle clé en attente ($pending) et demande pour ${names[*]}"
-    echo "{\"csr\": $(json_str "$(cat "$tmp/csr.pem")"), \"names\": $(json_str "${names[*]}"), \"pending\": $(json_str "$pending")}"
+    log "certificat $cert : nouvelle clé en attente ($pending) et demande pour ${names[*]}"
+    echo "{\"id\": $(json_str "$cert"), \"csr\": $(json_str "$(cat "$tmp/csr.pem")"), \"names\": $(json_str "${names[*]}"), \"pending\": $(json_str "$pending")}"
     ;;
 cert-install)
-    with_key=no
-    for a in "$@"; do
-        case "$a" in --with-key) with_key=yes ;; *) die "option inconnue : $a" ;; esac
-    done
-    read -r crt key <<< "$(cert_paths)"
-    [[ "$crt" != "-" && -r "$crt" ]] || die "certificat introuvable : renseigner CERT_FILE et CERT_KEY dans $CONF"
+    cert_opt "$@"
+    pick_cert "$cert"
+    cert=$(cert_id "$crt")
     [[ "$key" != "-" && -r "$key" ]] || die "clé privée introuvable : renseigner CERT_KEY dans $CONF"
     svc=$(web_service)
     pending="$key.odooguard-nouvelle"
@@ -482,8 +631,8 @@ cert-install)
     fi
     [[ "$newkey" == "$pending" ]] && rm -f -- "$pending"   # désormais dans $key
     after=$(cert_field "$crt" enddate)
-    log "certificat installé : $crt (expire $after ; anciens : *_avant_renouvellement_$TS)"
-    echo "{\"renewed\": true, \"method\": $(json_str "$(cert_method "$crt")"), \"file\": $(json_str "$crt"),"\
+    log "certificat $cert installé : $crt (expire $after ; anciens : *_avant_renouvellement_$TS)"
+    echo "{\"id\": $(json_str "$cert"), \"renewed\": true, \"method\": $(json_str "$(cert_method "$crt")"), \"file\": $(json_str "$crt"),"\
 " \"web\": $(json_str "$svc"), \"before\": $(json_str "$before"), \"after\": $(json_str "$after"),"\
 " \"new_key\": $([[ -n "$newkey" ]] && echo true || echo false),"\
 " \"message\": $(json_str "certificat installé${svc:+, $svc rechargé}")}"

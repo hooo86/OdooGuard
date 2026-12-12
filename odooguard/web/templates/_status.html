@@ -133,18 +133,35 @@
       </div>
       {% endif %}
       {% endfor %}
-      {% if mon.certificate and mon.certificate.checked_at %}{% set ct = mon.certificate %}
-      <footer class="panel-foot">
-        <span class="group-title">Certificat HTTPS d'Odoo</span>
-        <span class="small"><a href="/surveillance#certificat">{{ badge(ct.level) }} {% if ct.days_left is defined and ct.days_left is not none %}<strong>{{ ct.days_left|round|int }}</strong> jour(s) restant(s){% else %}{{ ct.message }}{% endif %}</a></span>
-      </footer>
-      {% endif %}
       {% if mon.security %}
       <footer class="panel-foot">
         <span class="group-title">Sécurité Odoo (24 h)</span>
         <span class="small"><a href="/securite"><strong>{{ mon.security.failed_24h }}</strong> connexion(s) échouée(s)</a> · <span class="muted">{{ mon.security.ok_24h }} réussie(s)</span></span>
       </footer>
       {% endif %}
+    </article>
+  </section>
+  {% endif %}
+
+  {% set ct = mon.certificate or {} %}
+  {% if ct.checked_at %}{% set cag = ct.agent or {} %}
+  <section class="dash-row" aria-label="Certificat HTTPS">
+    <article class="card panel cert-panel">
+      <header class="panel-head">
+        <h2><a href="/certificat">{{ icon('lock') }}Certificat HTTPS</a> {{ badge(ct.level) }}</h2>
+        <span class="mono small muted">{{ ct.domain or ct.host or '' }}</span>
+      </header>
+      <div class="tiles tiles-4">
+        <div class="tile"><span class="tile-label">Expire dans</span><span class="tile-value nowrap">{{ (ct.days_left|round|int ~ ' j') if ct.days_left is defined and ct.days_left is not none else '—' }}</span>
+          <span class="mono small muted">{{ fmt_time(ct.not_after)[:10] if ct.not_after else ct.error }}</span></div>
+        <div class="tile"><span class="tile-label">Émetteur</span><span class="tile-value small-value">{{ (ct.issuer or '—').split(',')[0].replace('CN=', '')|truncate(28, True, '…') }}</span>
+          <span class="mono small muted">{{ {'certbot': "Let's Encrypt (certbot)", 'cloudflare': 'origine Cloudflare', 'selfsigned': 'autosigné', 'none': 'autorité externe'}.get(cag.method, cag.method or '') }}</span></div>
+        <div class="tile"><span class="tile-label">Renouvellement</span><span class="tile-value small-value">{% if cag.authenticator == 'manual' and not cag.manual_hook %}<span class="error">manuel</span>{% elif cag.authenticator == 'dns-cloudflare' %}DNS Cloudflare{% elif cag.authenticator %}{{ cag.authenticator }}{% else %}—{% endif %}</span>
+          <span class="mono small muted">{% if ct.last_renew %}{{ 'échec' if not ct.last_renew.ok else ('fait' if ct.last_renew.renewed else 'vérifié') }} le {{ fmt_time(ct.last_renew.at)[:10] }}{% else %}aucune tentative{% endif %}</span></div>
+        <div class="tile"><span class="tile-label">Port HTTP</span><span class="tile-value small-value">{{ {'redirect': 'redirigé', 'closed': 'fermé', 'plain': 'en clair', 'error': 'erreur'}.get((ct.http or {}).state, '—') }}</span>
+          <span class="mono small muted">{{ ct.tls or '' }}</span></div>
+      </div>
+      {% if ct.level != 'ok' %}<p class="small {{ 'error' if ct.level == 'critical' else '' }}">{{ ct.message }}</p>{% endif %}
     </article>
   </section>
   {% endif %}

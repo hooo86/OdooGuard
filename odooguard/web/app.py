@@ -1719,26 +1719,85 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             return err
         c = fresh_cfg()
         return page(request, "surveillance.html", user=user, m=c.monitoring, form=None, error=None,
-                    thresholds=threshold_rows(c), tform=None, externals=c.externals, **cert_ctx(c))
+                    thresholds=threshold_rows(c), tform=None, externals=c.externals)
 
     def cert_ctx(c: Config, cform=None, cerror=None) -> dict:
         from odooguard import certcheck
         mon = load_status().get("monitor") or {}
         cert = mon.get("certificate") or {}
         return {"ce": c.certificate, "cert": cert, "cform": cform, "cerror": cerror,
-                "cert_url": c.certificate.effective_url(c.source.host),
+                "cert_url": c.certificate.effective_url(c.source.host), "source_host": c.source.host,
                 "cert_http_url": c.certificate.effective_http_url(c.source.host) or "-",
                 "cf_token_set": secret_set(c.certificate.cloudflare_token_file),
                 "cf_validity": certcheck.CF_VALIDITY, "csr": history.kv_get(certcheck.KV_CSR),
                 "is_cloudflare": "cloudflare" in (cert.get("issuer") or "").lower()}
 
-    def cert_error(request, user, c, form, exc):
-        return page(request, "surveillance.html", user=user, m=c.monitoring, form=None, error=None,
-                    thresholds=threshold_rows(c), tform=None, externals=c.externals,
-                    **cert_ctx(c, cform=form, cerror=str(exc)))
+    def cert_page(request, user, c, form=None, exc=None):
+        return page(request, "certificat.html", user=user, **cert_ctx(c, cform=form, cerror=str(exc) if exc else None))
 
-    @app.post("/surveillance/certificat/cloudflare")
-    async def surveillance_cloudflare(request: Request):
+    # ---- certificat HTTPS d'Odoo
+    @app.get("/certificat", response_class=HTMLResponse)
+    def certificat(request: Request):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        return cert_page(request, user, fresh_cfg())
+
+    @app.post("/certificat/save")
+    async def certificat_save(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        params = {k: (form.get(k) or "").strip() for k in ("domain", "url", "http_url", "ca_file", "warn_days",
+                                                            "crit_days", "renew_days")}
+        for k in ("enabled", "verify", "auto_renew"):
+            params[k] = form.get(k) == "on"
+        try:
+            v = settings.validate_certificate(params)
+        except OdooGuardError as exc:
+            return cert_page(request, user, fresh_cfg(), form, exc)
+        return queue(request, user, role, "certificate-save", v, target="certificat")
+
+    @app.post("/certificat/renouveler")
+    async def certificat_renouveler(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        c = fresh_cfg()
+        return queue(request, user, role, "cert-renew", {"force": form.get("force") == "on"},
+                     target=c.certificate.domain or c.source.host)
+
+    @app.post("/certificat/tester")
+    async def certificat_tester(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        c = fresh_cfg()
+        return queue(request, user, role, "cert-test", {}, target=c.certificate.domain or c.source.host)
+
+    @app.post("/certificat/dns-cloudflare")
+    async def certificat_dns_cloudflare(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        c = fresh_cfg()
+        token = (form.get("token") or "").strip()
+        try:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{20,200}", token):
+                raise OdooGuardError("jeton Cloudflare invalide (lettres, chiffres, - et _, 20 à 200 caractères)", "usage")
+            params = {"token_token": settings.stash_secret(c, token)}
+        except OdooGuardError as exc:
+            return cert_page(request, user, c, None, exc)
+        return queue(request, user, role, "cert-dns-cloudflare", params, target=c.certificate.domain or c.source.host)
+
+    @app.post("/certificat/cloudflare")
+    async def certificat_cloudflare(request: Request):
         form = dict(await request.form())
         user, role, err = require(request, "admin", form.get("csrf", ""))
         if err:
@@ -1752,20 +1811,20 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             if form.get("token"):
                 params["token_token"] = settings.stash_secret(c, form["token"].strip())
         except OdooGuardError as exc:
-            return cert_error(request, user, c, None, exc)
+            return cert_page(request, user, c, None, exc)
         params["token_delete"] = form.get("token_delete") == "on"
         return queue(request, user, role, "cloudflare-save", params, target="cloudflare")
 
-    @app.post("/surveillance/certificat/csr")
-    async def surveillance_certificat_csr(request: Request):
+    @app.post("/certificat/csr")
+    async def certificat_csr(request: Request):
         form = dict(await request.form())
         user, role, err = require(request, "admin", form.get("csrf", ""))
         if err:
             return err
         return queue(request, user, role, "cert-csr", {}, target=fresh_cfg().source.host)
 
-    @app.post("/surveillance/certificat/installer")
-    async def surveillance_certificat_installer(request: Request):
+    @app.post("/certificat/installer")
+    async def certificat_installer(request: Request):
         form = dict(await request.form())
         user, role, err = require(request, "admin", form.get("csrf", ""))
         if err:
@@ -1778,37 +1837,8 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             if key:
                 params["key_token"] = settings.stash_secret(c, key, multiline=True)
         except OdooGuardError as exc:
-            return cert_error(request, user, c, None, exc)
+            return cert_page(request, user, c, None, exc)
         return queue(request, user, role, "cert-install", params, target=c.source.host)
-
-    @app.post("/surveillance/certificat")
-    async def surveillance_certificat(request: Request):
-        form = dict(await request.form())
-        user, role, err = require(request, "admin", form.get("csrf", ""))
-        if err:
-            return err
-        from odooguard import settings
-        params = {k: (form.get(k) or "").strip() for k in ("url", "http_url", "ca_file", "warn_days",
-                                                            "crit_days", "renew_days")}
-        for k in ("enabled", "verify", "auto_renew"):
-            params[k] = form.get(k) == "on"
-        try:
-            v = settings.validate_certificate(params)
-        except OdooGuardError as exc:
-            c = fresh_cfg()
-            return page(request, "surveillance.html", user=user, m=c.monitoring, form=None, error=None,
-                        thresholds=threshold_rows(c), tform=None, externals=c.externals,
-                        **cert_ctx(c, cform=form, cerror=str(exc)))
-        return queue(request, user, role, "certificate-save", v, target="certificat")
-
-    @app.post("/surveillance/certificat/renouveler")
-    async def surveillance_certificat_renouveler(request: Request):
-        form = dict(await request.form())
-        user, role, err = require(request, "admin", form.get("csrf", ""))
-        if err:
-            return err
-        force = form.get("force") == "on"
-        return queue(request, user, role, "cert-renew", {"force": force}, target=fresh_cfg().source.host)
 
     @app.post("/surveillance/save")
     async def surveillance_save(request: Request):
@@ -1825,8 +1855,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         except OdooGuardError as exc:
             c = fresh_cfg()
             return page(request, "surveillance.html", user=user, m=c.monitoring, form=form,
-                        error=str(exc), thresholds=threshold_rows(c), tform=None, externals=c.externals,
-                        **cert_ctx(c))
+                        error=str(exc), thresholds=threshold_rows(c), tform=None, externals=c.externals)
         v["services_local"] = ", ".join(v["services_local"])
         return queue(request, user, role, "monitoring-save", v, target="surveillance")
 
@@ -1879,7 +1908,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         except OdooGuardError as exc:
             c = fresh_cfg()
             return page(request, "surveillance.html", user=user, m=c.monitoring, form=None, error=str(exc),
-                        thresholds=threshold_rows(c), tform=form, externals=c.externals, **cert_ctx(c))
+                        thresholds=threshold_rows(c), tform=form, externals=c.externals)
         return queue(request, user, role, "thresholds-save", params, target="seuils")
 
     # ---- sécurité Odoo (lecture)

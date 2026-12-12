@@ -518,3 +518,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 560px) { dl.kv { grid-template-columns: 1fr; gap: 2px; } dl.kv dd { margin-bottom: 6px; } }
 textarea.pem { width: 100%; font-size: 12px; line-height: 16px; resize: vertical; }
 ol.steps { margin: 0 0 12px; padding-left: 20px; display: grid; gap: 4px; }
+.tiles-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.tile-value.small-value { font-size: 15px; line-height: 20px; overflow-wrap: anywhere; }
+.cert-panel p { margin: 0; }
+@media (max-width: 760px) { .tiles-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

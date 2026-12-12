@@ -56,7 +56,7 @@ Tous ces documents sont aussi consultables dans le tableau de bord, menu **Docum
 | [docs/retour-arriere-phase1.md](docs/retour-arriere-phase1.md) | retour arrière |
 | [docs/tests-et-recette.md](docs/tests-et-recette.md) | tests automatisés et recette des critères d'acceptation |
 | [docs/installation-phase3bis.md](docs/installation-phase3bis.md) | copie hors ligne vers G:\, rotation des disques |
-| [docs/installation-phase3.md](docs/installation-phase3.md) | VM de test isolée, test de restauration hebdomadaire, assistant de restauration web, rôles, réglages et surveillance (stockage, services, sécurité Odoo, activité Odoo, certificat HTTPS), bascule, rétention des NAS |
+| [docs/installation-phase3.md](docs/installation-phase3.md) | VM de test isolée, test de restauration hebdomadaire, assistant de restauration web, rôles, réglages et surveillance (stockage, services, sécurité Odoo, activité Odoo), certificat HTTPS (Let's Encrypt, Cloudflare), bascule, rétention des NAS |
 | [docs/installation-phase2.md](docs/installation-phase2.md) | tableau de bord, alertes e-mail et Telegram, Zabbix, Veeam et copie G:\, retour arrière |
 
 ## Arborescence

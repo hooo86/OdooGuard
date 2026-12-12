@@ -99,9 +99,10 @@ keep_days = 180
 [certificate]
 # Certificat HTTPS d'Odoo, contrôlé depuis OdooGuard à chaque relevé (5 min)
 enabled = yes
-# Adresse HTTPS d'Odoo (vide = https://<host de [odoo]>/). Mettre le nom présent dans le
-# certificat si celui-ci ne contient pas l'adresse IP.
-# url = https://odoo.lnhc.local/
+# Seul certificat supervisé et renouvelé : OdooGuard se connecte au serveur Odoo sous ce nom
+# domain = odoo.lnhc-dz.com
+# Adresse HTTPS explicite (vide = https://<domain>/ servi par le serveur Odoo)
+# url =
 # Port HTTP qui doit rediriger vers HTTPS (vide = http://<host>:8069/, « - » = pas de contrôle)
 # http_url =
 # Vérifier la chaîne de confiance (no pour un certificat autosigné) ; ca_file = autorité interne
