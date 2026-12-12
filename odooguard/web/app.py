@@ -1407,14 +1407,8 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             return [], str(exc)[:300]
 
     def database_sizes(c: Config) -> dict:
-        """Taille de chaque base sur le serveur Odoo (verbe db-sizes) ; vide si l'agent ne répond pas."""
-        from odooguard.remote import Agent
-        try:
-            res = Agent(c.source).call_json("db-sizes", timeout=60)
-            sizes = {d["name"]: int(d["bytes"]) for d in res.get("databases") or [] if d.get("name")}
-            return {"sizes": sizes, "total": int(res.get("total") or 0)}
-        except Exception as exc:  # noqa: BLE001
-            return {"sizes": {}, "total": 0, "error": str(exc)[:200]}
+        from odooguard import dbadmin
+        return dbadmin.sizes(c)
 
     @app.get("/bases", response_class=HTMLResponse)
     def bases(request: Request):
@@ -1442,6 +1436,26 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             return page(request, "bases.html", user=user, current=c.databases, found=found,
                         found_err=found_err, error=str(exc), db_sizes=database_sizes(c))
         return queue(request, user, role, "databases-save", {"databases": dbs}, target="bases")
+
+    @app.post("/bases/supprimer")
+    async def bases_drop(request: Request):
+        form = await request.form()
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import dbadmin
+        c = fresh_cfg()
+        name = str(form.get("db") or "")
+        try:
+            if (form.get("confirm") or "").strip() != name:
+                raise OdooGuardError(f"Suppression annulée : il fallait retaper exactement « {name} ».", "usage")
+            dbadmin.check_droppable(c, name)
+        except OdooGuardError as exc:
+            found, found_err = known_databases(c)
+            return page(request, "bases.html", user=user, current=c.databases, found=found,
+                        found_err=found_err, error=str(exc), db_sizes=database_sizes(c))
+        return queue(request, user, role, "db-drop-unused", {"db": name, "confirm": name},
+                     target=f"{c.source.host}:{name}")
 
     # ---- rétention
     def retention_ctx(c: Config) -> dict:

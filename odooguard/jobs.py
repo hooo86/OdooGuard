@@ -412,6 +412,18 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
             log.info("%s", result["message"])
             auditor.record("testvm-neutralize", f"{vm or fresh.restore_test.target}:{result['db']}", "success",
                            reversible=result["reversible"])
+        elif job["kind"] == "db-drop-unused":
+            if not can(job["role"], "admin"):
+                raise OdooGuardError("droits insuffisants (rôle admin requis)", "usage")
+            from odooguard import dbadmin
+            from odooguard import config as config_mod
+            fresh = config_mod.load(cfg.path)
+            db = str(params.get("db") or "")
+            with file_lock(fresh.lock_dir, "restore", wait=0, holder="suppression d'une base inutile"):
+                result = dbadmin.drop_unused(fresh, db, str(params.get("confirm") or ""))
+            log.info("%s", result["message"])
+            auditor.record("db-drop-unused", f"{fresh.source.host}:{db}", "success",
+                           bytes=result["bytes"], filestore=result["filestore"], backup=result["backup"])
         elif job["kind"] == "testvm-switchover":
             if not can(job["role"], "admin"):
                 raise OdooGuardError("droits insuffisants (rôle admin requis)", "usage")

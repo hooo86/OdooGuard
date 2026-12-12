@@ -11,7 +11,8 @@
 # Chaque appel est journalisé (journal système, étiquette odooguard-agent).
 # Les arguments sont validés : uniquement [A-Za-z0-9_.:+/=-], aucun shell.
 # Rien n'est jamais supprimé : ce qui est remplacé est d'abord renommé
-# « <nom>_avant_restauration_<AAAAMMJJ-HHMMSS> ».
+# « <nom>_avant_restauration_<AAAAMMJJ-HHMMSS> ». Seule exception : db-drop-unused,
+# demandé par un administrateur (nom retapé), pour une base présente dans une sauvegarde.
 #
 # Verbes :
 #   rsync --server --sender ...   lecture seule (rrsync -ro), sauvegarde des fichiers
@@ -20,6 +21,8 @@
 #   export                         met à jour /var/lib/odooguard-export (versions, pip...)
 #   db-exists NOM                  {"exists": true|false}
 #   db-sizes                       {"total": octets, "databases": [{"name","bytes"}]}
+#   db-drop-unused NOM             supprime une base inutile et ses pièces jointes ; refusé
+#                                  pour les bases système, db_name d'odoo.conf et PROTECTED_DBS
 #   db-import NOM [--replace] [--private]  pg_restore depuis l'entrée standard
 #                                  (--private : base fermée à Odoo jusqu'à db-promote)
 #   db-promote NOUVELLE PROD       met NOUVELLE en production sous le nom PROD (Odoo
@@ -93,6 +96,8 @@ IMPORT_PATHS="/etc/odoo:odoo:odoo"
 RECOVERY_TIMEOUT=21600
 # Seule la VM de test met ALLOW_TEST_DROP=yes : jamais sur server01.
 ALLOW_TEST_DROP=no
+# Bases que db-drop-unused ne supprime jamais (en plus de db_name d'odoo.conf), séparées par des espaces
+PROTECTED_DBS=""
 # Certificats HTTPS d'Odoo (vides = lus dans la configuration nginx ou apache2) ; plusieurs :
 # chemins séparés par des espaces, clés dans le même ordre
 CERT_FILE=""
@@ -346,6 +351,24 @@ select json_build_object(
                                   order by pg_database_size(datname) desc)
                          from pg_database where not datistemplate and datallowconn), '[]'))
 SQL
+    ;;
+db-drop-unused)
+    # Base devenue inutile sur le serveur Odoo (copie, essai) : la confirmation (nom retapé),
+    # le refus des bases suivies et la présence dans la dernière sauvegarde sont vérifiés
+    # par OdooGuard ; ici, garde-fous propres au serveur.
+    valid_db "$1"
+    case "$1" in postgres|template0|template1) die "base système : refusé" ;; esac
+    conf_db=$(sed -n 's/^[[:space:]]*db_name[[:space:]]*=[[:space:]]*//p' "$ODOO_CONF" 2>/dev/null | tr ',' ' ')
+    for p in $conf_db $PROTECTED_DBS; do
+        if [[ "$1" == "$p" ]]; then die "$1 est protégée (db_name d'odoo.conf ou PROTECTED_DBS) : refusé"; fi
+    done
+    db_exists "$1" || die "base absente du serveur : $1"
+    log "suppression de la base inutile $1 (demandée depuis OdooGuard)"
+    terminate_db "$1"
+    as_pg dropdb --force "$1"
+    fs=false
+    if [[ -d "$FILESTORE/$1" ]]; then rm -rf -- "${FILESTORE:?}/$1"; fs=true; fi
+    echo "{\"dropped\": $(json_str "$1"), \"filestore\": $fs}"
     ;;
 db-report)
     valid_db "$1"

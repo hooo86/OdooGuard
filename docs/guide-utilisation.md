@@ -317,7 +317,7 @@ l'ancien certificat et l'ancienne clé sont gardés (`…_avant_renouvellement_<
 
 | Page | Contenu |
 |---|---|
-| **Bases Odoo** | bases sauvegardées, restaurables, testées et surveillées ; taille de chaque base et de toute l'instance PostgreSQL (= volume d'une sauvegarde complète) |
+| **Bases Odoo** | bases sauvegardées, restaurables, testées et surveillées ; taille de chaque base et de toute l'instance PostgreSQL (= volume d'une sauvegarde complète) ; **suppression des bases inutiles** de server01 (admin, nom à retaper, base non suivie et présente dans la dernière sauvegarde ; la base de production d'odoo.conf et `PROTECTED_DBS` sont toujours refusées) |
 | **NAS** | destinations des copies : partage, identifiants, test d'accès, suspension |
 | **Planification** | horaires, suspension, retour à la planification d'origine |
 | **Reprise et sauvegarde d'OdooGuard** | sauvegarde quotidienne d'OdooGuard lui-même ; reprise d'une installation neuve depuis un NAS ou un disque |

@@ -1348,3 +1348,73 @@ def test_documentation_pages(web):
     assert lea.get("/documentation/img/tableau-de-bord.png").status_code == 200
     assert lea.get("/documentation/..%2Fconf").status_code == 404
     assert lea.get("/documentation/img/..%2F..%2FREADME.md").status_code == 404
+
+
+# ------------------------------------------------------------------ suppression d'une base inutile
+def _drop_setup(monkeypatch, calls, backup_dbs=("LNHC_Prod_2025", "Copie")):
+    from odooguard import pg
+    gib = 1024 ** 3
+    monkeypatch.setattr(pg.PgBackRest, "database_list", lambda self, label=None: list(backup_dbs))
+    monkeypatch.setattr(pg.PgBackRest, "info", lambda self: type("I", (), {"last": lambda s: type(
+        "B", (), {"label": "20261212-010000F", "stop": 1765500000})()})())
+    def call_json(self, verb, *a, **k):
+        calls.append((verb, a))
+        if verb == "db-sizes":
+            return {"total": 80 * gib, "databases": [{"name": "LNHC_Prod_2025", "bytes": 60 * gib},
+                                                     {"name": "Copie", "bytes": 20 * gib}]}
+        if verb == "db-drop-unused":
+            return {"dropped": a[0], "filestore": True}
+        return {}
+    monkeypatch.setattr("odooguard.remote.Agent.call_json", call_json)
+
+
+def test_drop_unused_page_and_job(web, cfg, monkeypatch):
+    client, hist = web
+    calls = []
+    _drop_setup(monkeypatch, calls)
+    ada = client("ada")
+    html = ada.get("/bases").text
+    assert "Bases inutiles sur server01" in html and 'value="Copie"' in html
+    # la base suivie n'a pas de bouton Supprimer
+    assert "Supprimer LNHC_Prod_2025" not in html and "Supprimer Copie" in html
+    tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    bad = ada.post("/bases/supprimer", data={"csrf": tok, "db": "Copie", "confirm": "copie"})
+    assert "il fallait retaper exactement" in bad.text and not hist.jobs_recent(1)
+    followed = ada.post("/bases/supprimer", data={"csrf": tok, "db": "LNHC_Prod_2025", "confirm": "LNHC_Prod_2025"})
+    assert "base suivie" in followed.text and not hist.jobs_recent(1)
+    r = ada.post("/bases/supprimer", data={"csrf": tok, "db": "Copie", "confirm": "Copie"}, follow_redirects=False)
+    assert r.status_code in (200, 303)
+    job = hist.jobs_recent(1)[0]
+    assert job["kind"] == "db-drop-unused" and json.loads(job["params"]) == {"db": "Copie", "confirm": "Copie"}
+    from odooguard import dbadmin
+    res = dbadmin.drop_unused(cfg, "Copie", "Copie")
+    assert ("db-drop-unused", ("Copie",)) in calls
+    assert "20.0 Gio" in res["message"] and "20261212-010000F" in res["message"]
+
+
+def test_drop_unused_refusals(cfg, monkeypatch):
+    from odooguard import dbadmin
+    from odooguard.util import OdooGuardError
+    calls = []
+    _drop_setup(monkeypatch, calls, backup_dbs=("LNHC_Prod_2025",))
+    with pytest.raises(OdooGuardError, match="retaper"):
+        dbadmin.drop_unused(cfg, "Copie", "")
+    with pytest.raises(OdooGuardError, match="dernière sauvegarde"):
+        dbadmin.drop_unused(cfg, "Copie", "Copie")
+    with pytest.raises(OdooGuardError, match="système"):
+        dbadmin.drop_unused(cfg, "postgres", "postgres")
+    cfg.databases = ["Copie"]
+    with pytest.raises(OdooGuardError, match="base suivie"):
+        dbadmin.drop_unused(cfg, "Copie", "Copie")
+    assert not [c for c in calls if c[0] == "db-drop-unused"]
+
+
+def test_drop_unused_reader_forbidden(web, monkeypatch):
+    client, hist = web
+    _drop_setup(monkeypatch, [])
+    lea = client("lea")
+    html = lea.get("/bases").text
+    assert "Bases inutiles sur server01" in html and "Supprimer Copie" not in html
+    tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    lea.post("/bases/supprimer", data={"csrf": tok, "db": "Copie", "confirm": "Copie"})
+    assert not hist.jobs_recent(1)

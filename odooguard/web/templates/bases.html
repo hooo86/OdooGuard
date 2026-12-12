@@ -28,4 +28,36 @@ réduire, supprimer sur server01 les bases devenues inutiles (copies, essais).</
   {% if role == 'admin' %}<div class="actions"><a href="/reglages">← Réglages</a><button type="submit" class="primary">Enregistrer</button></div>
   {% else %}<p class="small muted">Modification réservée au rôle admin.</p>{% endif %}
 </form>
+
+{% set droppable = sz|reject('in', current)|reject('in', ['postgres', 'template0', 'template1'])|list %}
+{% if droppable %}
+<section class="card wizard">
+  <h2>Bases inutiles sur server01</h2>
+  <p class="small muted">Bases non suivies, présentes sur le serveur Odoo. Les supprimer allège chaque sauvegarde
+  complète. Une base supprimée reste restaurable depuis les sauvegardes existantes tant qu'elles sont conservées
+  (rétention) ; ses pièces jointes sont supprimées avec elle. La base de production (<code>db_name</code> d'odoo.conf)
+  est toujours refusée par le serveur.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Base</th><th>Taille</th><th></th></tr></thead>
+    <tbody>
+    {% for db in droppable %}
+    <tr>
+      <td class="mono">{{ db }}{% if found and db not in found %} <span class="small muted">(absente de la dernière sauvegarde : suppression refusée)</span>{% endif %}</td>
+      <td>{{ fmt_size(sz[db]) }}</td>
+      <td>{% if role == 'admin' %}
+        <details class="remove"><summary>Supprimer</summary>
+          <form method="post" action="/bases/supprimer">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="db" value="{{ db }}">
+            <p class="small">La base <strong>{{ db }}</strong> et ses pièces jointes seront <strong>supprimées de server01</strong>.</p>
+            <label class="small">Retaper <code>{{ db }}</code> pour confirmer <input name="confirm" autocomplete="off" required></label>
+            <button type="submit" class="danger">Supprimer {{ db }}</button>
+          </form>
+        </details>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endif %}
 {% endblock %}

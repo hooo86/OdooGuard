@@ -11,6 +11,9 @@ IMPORT_PATHS="/etc/odoo:odoo:odoo /usr/lib/python3/dist-packages/odoo/oca_17:roo
 RECOVERY_TIMEOUT=21600
 # VM de test UNIQUEMENT : autorise la suppression des bases ogtest_* (tests de restauration)
 ALLOW_TEST_DROP=no
+# Bases que le bouton « Supprimer » (Réglages → Bases Odoo) ne peut jamais supprimer,
+# en plus de db_name d'odoo.conf ; séparées par des espaces.
+PROTECTED_DBS=""
 # Surveillance (verbe « monitor », lecture seule) : services surveillés EN PLUS
 # d'Odoo, des instances PostgreSQL, de nginx, cron et ssh. Ex. "redis-server wkhtmltopdf"
 MONITOR_SERVICES=""

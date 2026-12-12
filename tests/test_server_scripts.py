@@ -74,6 +74,8 @@ def agent(cmd):
     ("cert-renew --days=abc", "nombre de jours invalide"),
     ("cert-renew --bad", "option inconnue"),
     ("cert-test --cert=../x", "nom de certificat invalide"),
+    ("db-drop-unused ../x", "nom de base invalide"),
+    ("db-drop-unused template1", "base système"),
 ])
 def test_agent_refuses(cmd, msg):
     r = agent(cmd)
