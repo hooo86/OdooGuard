@@ -426,8 +426,8 @@ sauvegardes ne sont pas concernées.
 ## 5 sexies. Certificat HTTPS d'Odoo : supervision et renouvellement
 
 Contrôle depuis OdooGuard (expiration, nom, chaîne, redirection du port 8069) et
-renouvellement par l'agent (verbes `cert-status`, `cert-renew`) : voir le guide, section
-9.1. Réglages : **Réglages → Surveillance**, carte « Certificat HTTPS d'Odoo », ou section
+renouvellement par l'agent (verbes `cert-status`, `cert-renew`, `cert-csr`, `cert-install`) :
+voir le guide, sections 9.1 et 9.2 (Cloudflare). Réglages : **Réglages → Surveillance**, carte « Certificat HTTPS d'Odoo », ou section
 `[certificate]` de `odooguard.conf`.
 
 Sur server01, mettre l'agent à jour puis vérifier qu'il trouve le certificat :
@@ -446,8 +446,10 @@ CERT_KEY=/etc/ssl/odoo/odoo.key
 ```
 
 (chemins des lignes `ssl_certificate` et `ssl_certificate_key` de la configuration nginx).
-`"method": "none"` signifie un certificat émis par une autorité : pas de renouvellement
-automatique, seulement les alertes.
+`"method": "cloudflare"` : certificat d'origine Cloudflare, renouvelé par OdooGuard (API
+Cloudflare avec un jeton, ou demande CSR puis certificat collé) : guide, section 9.2.
+`"method": "none"` signifie un certificat émis par une autre autorité : pas de
+renouvellement automatique, seulement les alertes.
 
 Test du renouvellement sans rien changer : `cert-renew` sans `--force` ne fait rien tant
 que l'échéance est à plus de 30 jours (`--days=N`) :

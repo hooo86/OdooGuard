@@ -233,31 +233,45 @@ def collect(cfg, history, now: float | None = None, *, renew: bool = True) -> tu
 
 
 # ----------------------------------------------------------------- renouvellement
+def _agent_error(exc: Exception, verb: str) -> str:
+    text = str(exc)
+    if "verbe inconnu" in text:
+        return f"agent du serveur Odoo trop ancien : le mettre à jour (verbe « {verb} »)"
+    return text[-400:]
+
+
 def renew(cfg, history, *, force: bool = False, auto: bool = False, days: int | None = None,
           now: float | None = None) -> dict:
-    """Demande le renouvellement à l'agent du serveur Odoo, note et notifie le résultat."""
-    from odooguard import notify
-    from odooguard.audit import Auditor
+    """Renouvelle le certificat (agent, ou API Cloudflare), note et notifie le résultat."""
     from odooguard.remote import Agent
     now = now or time.time()
-    args = ["--force"] if force else []
-    args.append(f"--days={int(days if days is not None else cfg.certificate.renew_days)}")
+    days = int(days if days is not None else cfg.certificate.renew_days)
+    agent = Agent(cfg.source)
+    verb = "cert-status"
     try:
-        res = Agent(cfg.source).call_json("cert-renew", *args, timeout=600)
+        st = agent.call_json("cert-status", timeout=120)
+        if st.get("method") == "cloudflare":
+            verb = "cert-csr"
+            res = cloudflare_renew(cfg, agent, st, force=force, days=days, now=now)
+        else:
+            verb = "cert-renew"
+            res = agent.call_json("cert-renew", *(["--force"] if force else []), f"--days={days}", timeout=600)
         if not res:
             raise OdooGuardError("réponse vide de l'agent", "command")
         ok = True
     except Exception as exc:  # noqa: BLE001
-        text = str(exc)
-        if "verbe inconnu" in text:
-            text = "agent du serveur Odoo trop ancien : le mettre à jour (verbe « cert-renew »)"
-        res = {"renewed": False, "message": text[-400:]}
-        ok = False
-    res["at"] = now
-    res["auto"] = auto
-    res["ok"] = ok
+        res, ok = {"renewed": False, "message": _agent_error(exc, verb)}, False
+    return _finish(cfg, history, res, ok, action="cert-renew", auto=auto, force=force, now=now)
+
+
+def _finish(cfg, history, res: dict, ok: bool, *, action: str, auto: bool = False, force: bool = False,
+            now: float | None = None) -> dict:
+    """Note (historique, audit) et notifie le résultat d'un renouvellement ou d'une installation."""
+    from odooguard import notify
+    from odooguard.audit import Auditor
+    res = {**res, "at": now or time.time(), "auto": auto, "ok": ok}
     history.kv_put(KV_RENEW, res)
-    Auditor(history, cfg.audit_log).record("cert-renew", cfg.source.host, "success" if ok else "failure",
+    Auditor(history, cfg.audit_log).record(action, cfg.source.host, "success" if ok else "failure",
                                            auto=auto, force=force, method=res.get("method"),
                                            renewed=res.get("renewed"), message=str(res.get("message"))[:300])
     if res.get("renewed"):
@@ -267,13 +281,129 @@ def renew(cfg, history, *, force: bool = False, auto: bool = False, days: int | 
     else:
         title, level = "ÉCHEC du renouvellement du certificat HTTPS d'Odoo", "critical"
     body = "\n".join(f"{k} : {v}" for k, v in (
-        ("Méthode", res.get("method")), ("Fichier", res.get("file")), ("Expiration avant", res.get("before")),
-        ("Expiration après", res.get("after")), ("Détail", res.get("message"))) if v)
+        ("Méthode", res.get("method")), ("Fichier", res.get("file")), ("Noms", " ".join(res.get("hostnames") or [])),
+        ("Expiration avant", res.get("before")), ("Expiration après", res.get("after")),
+        ("Détail", res.get("message"))) if v)
     if not auto or not ok or res.get("renewed"):
         try:
             notify.dispatch(cfg, level, title, body, key="cert-renew", history=history, category="certificat")
         except Exception as exc:  # noqa: BLE001
             log.warning("notification du renouvellement : %s", exc)
+    return res
+
+
+# ----------------------------------------------------------------- Cloudflare (Origin CA)
+CF_VALIDITY = (7, 30, 90, 365, 730, 1095, 5475)
+KV_CSR = "cert_csr"
+
+
+def cloudflare_token(cfg) -> str:
+    try:
+        with open(cfg.certificate.cloudflare_token_file, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def cloudflare_issue(cfg, token: str, csr: str, hostnames: list[str]) -> tuple[str, dict]:
+    """Demande un certificat d'origine à Cloudflare (POST /certificates) ; renvoie (PEM, résultat)."""
+    import json
+    import urllib.error
+    import urllib.request
+    ce = cfg.certificate
+    body = json.dumps({"hostnames": hostnames, "requested_validity": ce.cloudflare_validity,
+                       "request_type": "origin-rsa", "csr": csr}).encode()
+    headers = {"Content-Type": "application/json", "User-Agent": "odooguard"}
+    if ce.cloudflare_auth == "origin_ca_key":
+        headers["X-Auth-User-Service-Key"] = token
+    else:
+        headers["Authorization"] = f"Bearer {token}"
+    proxy = ce.https_proxy or cfg.alerts.https_proxy
+    opener = urllib.request.build_opener(*([urllib.request.ProxyHandler({"https": proxy})] if proxy else []))
+    req = urllib.request.Request(ce.cloudflare_api.rstrip("/") + "/certificates", data=body, headers=headers,
+                                 method="POST")
+    try:
+        with opener.open(req, timeout=60) as resp:
+            payload = json.loads(resp.read().decode() or "{}")
+    except urllib.error.HTTPError as exc:  # le jeton ne figure jamais dans le message
+        try:
+            payload = json.loads(exc.read().decode() or "{}")
+        except ValueError:
+            payload = {}
+        errs = "; ".join(f"{e.get('code')} {e.get('message')}" for e in payload.get("errors") or [])
+        hint = " (jeton refusé : droit « Zone - SSL and Certificates - Edit » requis)" if exc.code in (401, 403) else ""
+        raise OdooGuardError(f"API Cloudflare : HTTP {exc.code} {errs}{hint}"[:400], "command") from None
+    except (OSError, ValueError) as exc:
+        raise OdooGuardError(f"API Cloudflare injoignable : {exc}"[:300], "command") from None
+    result = payload.get("result") or {}
+    pem = result.get("certificate") or ""
+    if not payload.get("success") or "BEGIN CERTIFICATE" not in pem:
+        errs = "; ".join(f"{e.get('code')} {e.get('message')}" for e in payload.get("errors") or [])
+        raise OdooGuardError(f"API Cloudflare : demande refusée {errs}"[:400], "command")
+    return pem, result
+
+
+def install_pem(cfg, cert_pem: str, key_pem: str = "") -> dict:
+    """Envoie le certificat (et la clé si fournie) à l'agent : vérification, copie, rechargement."""
+    from odooguard.remote import Agent
+    data = cert_pem.strip() + "\n" + (key_pem.strip() + "\n" if key_pem else "")
+    with tempfile.TemporaryFile() as fh:
+        fh.write(data.encode())
+        fh.seek(0)
+        out = Agent(cfg.source).stream_in("cert-install", *(["--with-key"] if key_pem else []), source=fh)
+    import json
+    lines = [ln for ln in out.stdout.splitlines() if ln.startswith("{")]
+    if not lines:
+        raise OdooGuardError("réponse vide de l'agent (cert-install)", "command")
+    return json.loads(lines[-1])
+
+
+def cloudflare_renew(cfg, agent, st: dict, *, force: bool, days: int, now: float) -> dict:
+    """Nouvelle clé et demande sur le serveur Odoo, certificat émis par Cloudflare, installation."""
+    left = (ssl.cert_time_to_seconds(st["not_after"]) - now) / 86400 if st.get("not_after") else 0
+    if not force and left > days:
+        return {"renewed": False, "method": "cloudflare", "file": st.get("file"), "before": st.get("not_after"),
+                "message": f"pas encore à renouveler (expire dans {left:.0f} jours, seuil {days})"}
+    token = cloudflare_token(cfg)
+    if not token:
+        raise OdooGuardError("certificat Cloudflare : jeton d'API non configuré (Réglages → Surveillance, "
+                             "carte Certificat), ou renouveler à la main (demande CSR puis certificat collé)", "usage")
+    csr = agent.call_json("cert-csr", timeout=120)
+    hostnames = cfg.certificate.cloudflare_hostnames or (csr.get("names") or "").split()
+    if not hostnames or not csr.get("csr"):
+        raise OdooGuardError("demande de certificat (CSR) vide", "command")
+    pem, meta = cloudflare_issue(cfg, token, csr["csr"], hostnames)
+    res = install_pem(cfg, pem)
+    res.update(method="cloudflare", hostnames=hostnames, cloudflare_id=meta.get("id"),
+               cloudflare_expires=meta.get("expires_on"))
+    return res
+
+
+def request_csr(cfg, history) -> dict:
+    """Renouvellement à la main : nouvelle clé gardée sur le serveur Odoo et demande (CSR) à copier."""
+    from odooguard.remote import Agent
+    try:
+        csr = Agent(cfg.source).call_json("cert-csr", timeout=120)
+    except Exception as exc:  # noqa: BLE001
+        raise OdooGuardError(_agent_error(exc, "cert-csr"), "command") from None
+    if not csr.get("csr"):
+        raise OdooGuardError("demande de certificat (CSR) vide", "command")
+    data = {"csr": csr["csr"], "names": csr.get("names", ""), "at": time.time()}
+    history.kv_put(KV_CSR, data)
+    return {**data, "message": f"demande créée pour {data['names']} : la copier dans Cloudflare "
+                               "(SSL/TLS → Serveur d'origine → Créer un certificat → « Utiliser ma clé privée et ma CSR »)"}
+
+
+def install_manual(cfg, history, cert_pem: str, key_pem: str = "") -> dict:
+    """Certificat collé dans le tableau de bord (et sa clé si elle a été générée par Cloudflare)."""
+    try:
+        res = install_pem(cfg, cert_pem, key_pem)
+        ok = True
+    except Exception as exc:  # noqa: BLE001
+        res, ok = {"renewed": False, "message": _agent_error(exc, "cert-install")}, False
+    res = _finish(cfg, history, res, ok, action="cert-install")
+    if ok and res.get("new_key") and not key_pem:
+        history.kv_put(KV_CSR, None)  # demande consommée
     return res
 
 

@@ -39,7 +39,7 @@ ADMIN_JOBS = ("schedule", "notify-save", "notify-test", "telegram-discover", "us
               "testvm-save", "testvm-test", "testvm-default", "testvm-delete", "thresholds-save",
               "restoretest-ignore",
               "retention-save", "externals-save", "odooevents-save", "group-save", "group-delete", "group-test",
-              "certificate-save")
+              "certificate-save", "cloudflare-save")
 RECOVERY_JOBS = ("recovery-scan", "recovery-mount", "recovery-umount", "recovery-analyse", "recovery-start")
 
 # Sauvegardes lançables depuis le tableau de bord -> service systemd (le même que
@@ -280,6 +280,8 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
                 result = settings.job_monitoring_save(fresh, params)
             elif kind == "certificate-save":
                 result = settings.job_certificate_save(fresh, params)
+            elif kind == "cloudflare-save":
+                result = settings.job_cloudflare_save(fresh, params)
             elif kind == "user-save":
                 result = settings.job_user_save(fresh, params, job["user"])
             else:
@@ -289,15 +291,25 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
                 safe = {k: v for k, v in params.items() if not k.endswith("_token") and k != "confirm"}
                 auditor.record(kind, str(params.get("timer") or params.get("name") or "notifications"),
                                "success", **safe)
-        elif job["kind"] == "cert-renew":
-            # Renouvellement du certificat HTTPS d'Odoo demandé depuis la page Surveillance
+        elif job["kind"] in ("cert-renew", "cert-csr", "cert-install"):
+            # Certificat HTTPS d'Odoo : renouvellement, demande (CSR), certificat collé (page Surveillance)
             if not can(job["role"], "admin"):
                 raise OdooGuardError("droits insuffisants (rôle admin requis)", "usage")
             from odooguard import certcheck
             from odooguard import config as config_mod
+            from odooguard import settings
             fresh = config_mod.load(cfg.path)
-            res = certcheck.renew(fresh, history, force=bool(params.get("force")),
-                                  days=fresh.certificate.renew_days)
+            if job["kind"] == "cert-csr":
+                res = certcheck.request_csr(fresh, history)
+                auditor.record("cert-csr", fresh.source.host, "success", names=res.get("names"))
+                res["ok"] = True
+            elif job["kind"] == "cert-install":
+                key = settings.take_secret(fresh, params.get("key_token")) if params.get("key_token") else ""
+                cert, key = settings.validate_cert_paste(str(params.get("cert") or ""), key)
+                res = certcheck.install_manual(fresh, history, cert, key)
+            else:
+                res = certcheck.renew(fresh, history, force=bool(params.get("force")),
+                                      days=fresh.certificate.renew_days)
             if not res.get("ok"):
                 raise OdooGuardError(f"renouvellement impossible : {res.get('message')}", "command")
             result = {**res, "message": res.get("message") or "fait"}

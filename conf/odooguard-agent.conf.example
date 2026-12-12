@@ -18,8 +18,9 @@ MONITOR_SERVICES=""
 # configuration nginx (ssl_certificate / ssl_certificate_key) ou apache2.
 CERT_FILE=""
 CERT_KEY=""
-# auto : certbot si le certificat est sous /etc/letsencrypt, autosigné régénéré s'il est
-# autosigné, sinon rien (certificat d'une autorité : à renouveler auprès d'elle).
+# auto : certbot si le certificat est sous /etc/letsencrypt, cloudflare si l'émetteur est
+# Cloudflare (renouvelé par OdooGuard), autosigné régénéré s'il est autosigné, sinon rien
+# (certificat d'une autre autorité : à renouveler auprès d'elle).
 CERT_METHOD=auto
 # Durée d'un certificat autosigné régénéré (jours)
 CERT_DAYS=397

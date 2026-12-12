@@ -34,6 +34,9 @@ stockage</a>
 <ul>
 <li><a href="#91-certificat-https-dodoo"
 id="toc-91-certificat-https-dodoo">9.1 Certificat HTTPS d'Odoo</a></li>
+<li><a href="#92-certificat-cloudflare--renouvellement-depuis-odooguard"
+id="toc-92-certificat-cloudflare--renouvellement-depuis-odooguard">9.2
+Certificat Cloudflare : renouvellement depuis OdooGuard</a></li>
 </ul></li>
 <li><a href="#10-autres-réglages" id="toc-10-autres-réglages">10. Autres
 réglages</a></li>
@@ -461,6 +464,11 @@ nginx</td>
 <code>nginx -t</code> avant rechargement, ancien remis si refusé</td>
 </tr>
 <tr class="odd">
+<td>Cloudflare (certificat d'origine, émetteur « CloudFlare Origin
+»)</td>
+<td>OdooGuard le renouvelle lui-même, voir 9.2</td>
+</tr>
+<tr class="even">
 <td>Émis par une autorité</td>
 <td>rien : alerte seulement, à renouveler auprès de l'autorité</td>
 </tr>
@@ -475,6 +483,55 @@ sont trouvés dans la configuration nginx ; sinon les indiquer dans
 <code>CERT_KEY</code>). Avec un certificat autosigné renouvelé, les
 postes qui l'avaient importé comme certificat de confiance doivent
 importer le nouveau (même clé, mais nouveau certificat).</p>
+<h3 id="92-certificat-cloudflare--renouvellement-depuis-odooguard">9.2
+Certificat Cloudflare : renouvellement depuis OdooGuard</h3>
+<p>Carte <strong>Renouvellement d'un certificat Cloudflare</strong> de
+la page <strong>Surveillance</strong>. Dans les deux méthodes, une
+<strong>nouvelle clé privée est créée sur le serveur Odoo</strong> (elle
+n'en sort pas), l'ancien certificat et l'ancienne clé sont gardés à côté
+(<code>…_avant_renouvellement_&lt;date&gt;</code>),
+<code>nginx -t</code> est passé avant le rechargement et tout est remis
+en l'état s'il échoue. Chaque installation est notifiée et auditée.</p>
+<p><strong>A. Automatique, par l'API Cloudflare</strong>
+(recommandé)</p>
+<ol type="1">
+<li>Dans Cloudflare : <em>Mon profil → Jetons d'API → Créer un jeton →
+Modèle personnalisé</em>, droit <strong>Zone → SSL and Certificates →
+Edit</strong>, ressource : la zone du domaine d'Odoo.</li>
+<li>Dans OdooGuard : coller le jeton, choisir la durée (15 ans par
+défaut, comme dans Cloudflare), <strong>Enregistrer</strong>. Le jeton
+est stocké sur OdooGuard (<code>/etc/odooguard/cloudflare.token</code>,
+lisible par root seul), jamais affiché ni écrit dans l'historique.</li>
+<li><strong>Renouveler maintenant</strong> (cocher « Forcer » si
+l'échéance est lointaine) : OdooGuard fait créer la clé et la demande
+sur le serveur Odoo, demande le certificat à Cloudflare pour les mêmes
+noms, puis l'installe. Le renouvellement automatique fait de même quand
+il reste moins de 30 jours.</li>
+</ol>
+<p>OdooGuard doit joindre <code>api.cloudflare.com</code> (directement,
+ou par le proxy indiqué). L'ancien certificat reste valable chez
+Cloudflare : le révoquer dans <em>SSL/TLS → Serveur d'origine</em> une
+fois le nouveau en place.</p>
+<p><strong>B. À la main, depuis le tableau de bord Cloudflare</strong>
+(sans jeton)</p>
+<ol type="1">
+<li><strong>Générer la demande (CSR)</strong> : la demande s'affiche
+dans la carte.</li>
+<li>Dans Cloudflare : <em>SSL/TLS → Serveur d'origine → Créer un
+certificat</em>, option « Utiliser ma clé privée et ma CSR », coller la
+demande, choisir la durée, créer.</li>
+<li>Coller le certificat obtenu dans « Certificat d'origine (PEM) »,
+<strong>Installer le certificat</strong>. L'agent vérifie qu'il
+correspond à la clé créée à l'étape 1.</li>
+</ol>
+<p>Si le certificat a été créé avec l'option « Générer une clé privée et
+une CSR avec Cloudflare », coller aussi la clé privée (zone dépliable) :
+elle transite par OdooGuard sans y être enregistrée.</p>
+<p>Le certificat d'origine Cloudflare n'est reconnu que par Cloudflare :
+un navigateur qui se connecte directement au serveur (par l'adresse IP
+du réseau local) affiche un avertissement. Laisser « Vérifier la chaîne
+de confiance » décoché, ou indiquer l'autorité d'origine Cloudflare
+(fichier PEM publié par Cloudflare) dans « Autorité interne ».</p>
 <h2 id="10-autres-réglages">10. Autres réglages</h2>
 <table>
 <thead>

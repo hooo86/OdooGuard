@@ -32,8 +32,11 @@ def _secrets_dir(cfg: Config) -> str:
     return d
 
 
-def stash_secret(cfg: Config, value: str) -> str:
-    if len(value) > 512 or "\n" in value or "\x00" in value:
+def stash_secret(cfg: Config, value: str, *, multiline: bool = False) -> str:
+    if multiline:  # clé privée PEM
+        if len(value) > 16384 or "\x00" in value:
+            raise OdooGuardError("valeur secrète invalide (16 Kio au plus)", "usage")
+    elif len(value) > 512 or "\n" in value or "\x00" in value:
         raise OdooGuardError("valeur secrète invalide (une ligne, 512 caractères au plus)", "usage")
     token = secrets.token_hex(16)
     fd = os.open(os.path.join(_secrets_dir(cfg), token), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -489,15 +492,83 @@ def validate_certificate(p: dict) -> dict:
             "auto_renew": bool(p.get("auto_renew")), "renew_days": num("renew_days", 1, 180)}
 
 
+def _cert_section(cfg: Config, **over) -> dict:
+    """Section [certificate] complète (les deux formulaires n'en modifient qu'une partie)."""
+    ce = cfg.certificate
+    yn = {True: "yes", False: "no"}
+    v = {"enabled": ce.enabled, "url": ce.url, "http_url": ce.http_url, "verify": ce.verify, "ca_file": ce.ca_file,
+         "warn_days": ce.warn_days, "crit_days": ce.crit_days, "auto_renew": ce.auto_renew,
+         "renew_days": ce.renew_days, "cloudflare_auth": ce.cloudflare_auth,
+         "cloudflare_validity": ce.cloudflare_validity, "cloudflare_hostnames": ce.cloudflare_hostnames,
+         "cloudflare_token_file": ce.cloudflare_token_file, "https_proxy": ce.https_proxy, **over}
+    return {k: (yn[x] if isinstance(x, bool) else ", ".join(x) if isinstance(x, list) else x) for k, x in v.items()}
+
+
 def job_certificate_save(cfg: Config, params: dict) -> dict:
     v = validate_certificate(params)
-    yn = {True: "yes", False: "no"}
-    write_section(cfg.path, "certificate", {
-        "enabled": yn[v["enabled"]], "url": v["url"], "http_url": v["http_url"], "verify": yn[v["verify"]],
-        "ca_file": v["ca_file"], "warn_days": v["warn_days"], "crit_days": v["crit_days"],
-        "auto_renew": yn[v["auto_renew"]], "renew_days": v["renew_days"]},
-        comment="Certificat HTTPS d'Odoo - modifié depuis le tableau de bord")
+    write_section(cfg.path, "certificate", _cert_section(cfg, **v),
+                  comment="Certificat HTTPS d'Odoo - modifié depuis le tableau de bord")
     return {**v, "message": "certificat : réglages enregistrés ; prise en compte au prochain relevé (≤ 5 min)"}
+
+
+HOSTNAME_RE = re.compile(r"^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+
+
+def validate_cloudflare(p: dict) -> dict:
+    from odooguard.certcheck import CF_VALIDITY
+    auth = str(p.get("cloudflare_auth") or "token")
+    if auth not in ("token", "origin_ca_key"):
+        raise OdooGuardError("type d'authentification Cloudflare inconnu", "usage")
+    try:
+        validity = int(str(p.get("cloudflare_validity") or "5475"))
+    except ValueError:
+        validity = 0
+    if validity not in CF_VALIDITY:
+        raise OdooGuardError("durée Cloudflare : " + ", ".join(map(str, CF_VALIDITY)) + " jours", "usage")
+    raw = p.get("cloudflare_hostnames")
+    names = [n.lower() for n in (raw if isinstance(raw, list) else _split(raw))]
+    if len(names) > 50:
+        raise OdooGuardError("50 noms au plus", "usage")
+    for n in names:
+        if not HOSTNAME_RE.match(n):
+            raise OdooGuardError(f"nom invalide : {n}", "usage")
+    proxy = str(p.get("https_proxy") or "").strip()
+    if proxy and not re.match(r"^https?://[A-Za-z0-9.:@_-]{1,200}/?$", proxy):
+        raise OdooGuardError("proxy : http://hôte:port attendu", "usage")
+    return {"cloudflare_auth": auth, "cloudflare_validity": validity, "cloudflare_hostnames": names,
+            "https_proxy": proxy}
+
+
+def job_cloudflare_save(cfg: Config, params: dict) -> dict:
+    v = validate_cloudflare(params)
+    token = take_secret(cfg, params.get("token_token"))
+    if token:
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{20,300}", token):
+            raise OdooGuardError("jeton ou clé Cloudflare invalide", "usage")
+        write_secret_file(cfg.certificate.cloudflare_token_file, token)
+    if params.get("token_delete") and not token:
+        write_secret_file(cfg.certificate.cloudflare_token_file, "")
+    write_section(cfg.path, "certificate", _cert_section(cfg, **v),
+                  comment="Certificat HTTPS d'Odoo - modifié depuis le tableau de bord")
+    return {**v, "token_changed": bool(token),
+            "message": "Cloudflare : réglages enregistrés" + (" (jeton enregistré)" if token else "")}
+
+
+PEM_CERT_RE = re.compile(r"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----")
+PEM_KEY_RE = re.compile(r"-----BEGIN (RSA |EC )?PRIVATE KEY-----[A-Za-z0-9+/=\s]+-----END (RSA |EC )?PRIVATE KEY-----")
+
+
+def validate_cert_paste(cert: str, key: str = "") -> tuple[str, str]:
+    cert, key = (cert or "").strip().replace("\r", ""), (key or "").strip().replace("\r", "")
+    if len(cert) > 32768 or not PEM_CERT_RE.search(cert):
+        raise OdooGuardError("certificat : coller le bloc PEM complet (-----BEGIN CERTIFICATE----- …)", "usage")
+    certs = "\n".join(m.group(0) for m in PEM_CERT_RE.finditer(cert))
+    if key:
+        m = PEM_KEY_RE.search(key)
+        if len(key) > 16384 or not m:
+            raise OdooGuardError("clé privée : bloc PEM non chiffré attendu (-----BEGIN PRIVATE KEY----- …)", "usage")
+        key = m.group(0)
+    return certs, key
 
 
 # ------------------------------------------------------------------ bases protégées

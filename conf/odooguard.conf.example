@@ -112,6 +112,13 @@ crit_days = 7
 # Renouvellement par l'agent du serveur Odoo (certbot ou autosigné régénéré)
 auto_renew = yes
 renew_days = 30
+# Certificat d'origine Cloudflare : jeton d'API (droit Zone > SSL and Certificates > Edit)
+# saisi dans le tableau de bord, enregistré dans ce fichier (root, 600)
+# cloudflare_token_file = /etc/odooguard/cloudflare.token
+# cloudflare_auth = token            (ou origin_ca_key)
+# cloudflare_validity = 5475         (jours : 7, 30, 90, 365, 730, 1095, 5475)
+# cloudflare_hostnames =             (vide = noms du certificat actuel)
+# https_proxy =                      (vide = celui de [telegram])
 
 # ----------------------------------------------------------------- cibles
 # VM de test isolée (restaurations de contrôle, phase 3)

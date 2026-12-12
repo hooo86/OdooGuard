@@ -194,6 +194,13 @@ class CertificateSettings:
     crit_days: int = 7
     auto_renew: bool = True
     renew_days: int = 30  # renouvellement tenté à partir de ce nombre de jours restants
+    # Certificat d'origine Cloudflare (Origin CA) : renouvelé par OdooGuard via l'API Cloudflare
+    cloudflare_token_file: str = ""  # vide = <dossier de la configuration>/cloudflare.token
+    cloudflare_auth: str = "token"  # token (jeton d'API, Bearer) | origin_ca_key (clé Origin CA)
+    cloudflare_validity: int = 5475  # jours : 7, 30, 90, 365, 730, 1095 ou 5475 (15 ans)
+    cloudflare_hostnames: list[str] = field(default_factory=list)  # vide = noms du certificat actuel
+    cloudflare_api: str = "https://api.cloudflare.com/client/v4"
+    https_proxy: str = ""  # vide = celui de [telegram]
 
     def effective_url(self, host: str) -> str:
         return self.url or f"https://{host}/"
@@ -533,6 +540,13 @@ def load(path: str | None = None, *, strict_perms: bool = True) -> Config:
     ce.crit_days = r.int("certificate", "crit_days", ce.crit_days)
     ce.auto_renew = r.bool("certificate", "auto_renew", ce.auto_renew)
     ce.renew_days = r.int("certificate", "renew_days", ce.renew_days)
+    ce.cloudflare_token_file = (r.get("certificate", "cloudflare_token_file", "") or "").strip() or \
+        os.path.join(os.path.dirname(os.path.abspath(path)), "cloudflare.token")
+    ce.cloudflare_auth = r.get("certificate", "cloudflare_auth", ce.cloudflare_auth) or "token"
+    ce.cloudflare_validity = r.int("certificate", "cloudflare_validity", ce.cloudflare_validity)
+    ce.cloudflare_hostnames = _split(r.get("certificate", "cloudflare_hostnames", "") or "")
+    ce.cloudflare_api = r.get("certificate", "cloudflare_api", ce.cloudflare_api) or ce.cloudflare_api
+    ce.https_proxy = (r.get("certificate", "https_proxy", "") or "").strip()
     if not 0 <= ce.crit_days < ce.warn_days <= 365:
         raise ConfigError("[certificate] il faut 0 ≤ crit_days < warn_days ≤ 365")
 

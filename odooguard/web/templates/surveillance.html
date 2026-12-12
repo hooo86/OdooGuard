@@ -68,13 +68,14 @@
 {% set cf = cform or {} %}
 <section class="card wizard" id="certificat" aria-labelledby="cert-title">
   <h2 id="cert-title">{{ icon('lock') }}Certificat HTTPS d'Odoo</h2>
+  {% if cerror %}<p class="banner banner-critical" role="alert">{{ cerror }}</p>{% endif %}
   {% if cert.checked_at %}
   <p>{{ badge(cert.level) }} <strong>{{ cert.message }}</strong></p>
   <dl class="kv small">
     <dt>Adresse contrôlée</dt><dd class="mono">{{ cert.url }}</dd>
     {% if cert.not_after %}<dt>Expire le</dt><dd>{{ fmt_time(cert.not_after)[:16] }} <span class="muted">({{ cert.days_left|round|int }} jour(s))</span></dd>
     <dt>Sujet</dt><dd class="mono">{{ cert.subject }}</dd>
-    <dt>Émetteur</dt><dd class="mono">{{ cert.issuer }}{% if cert.self_signed %} <span class="chip">autosigné</span>{% endif %}</dd>
+    <dt>Émetteur</dt><dd class="mono">{{ cert.issuer }}{% if cert.self_signed %} <span class="chip">autosigné</span>{% endif %}{% if is_cloudflare %} <span class="chip">Cloudflare</span>{% endif %}</dd>
     <dt>Noms (SAN)</dt><dd class="mono">{{ ((cert.san_dns or []) + (cert.san_ip or []))|join(', ') or '—' }}{% if not cert.name_ok %} <span class="error">· l'adresse contrôlée n'y figure pas</span>{% endif %}</dd>
     <dt>Protocole</dt><dd class="mono">{{ cert.tls or '?' }}{% if cert.chain_ok is not none %} · chaîne {{ 'reconnue' if cert.chain_ok else 'refusée : ' ~ cert.chain_error }}{% endif %}</dd>{% endif %}
     {% if cert.http %}<dt>Port HTTP</dt><dd>{{ cert.http.message }}{% if cert.http.state in ('redirect', 'closed') %} <span class="muted">(correct)</span>{% endif %}</dd>{% endif %}
@@ -85,7 +86,7 @@
   <p class="small muted">Pas encore de relevé : le contrôle a lieu à chaque relevé de surveillance (toutes les 5 minutes).</p>
   {% endif %}
   {% if role == 'admin' %}
-  <form method="post" action="/surveillance/certificat/renouveler" class="inline-form"
+  <form method="post" action="/surveillance/certificat/renouveler" class="inline-form" hx-post="/surveillance/certificat/renouveler"
         hx-confirm="Renouveler maintenant le certificat HTTPS d'Odoo sur {{ cert_url }} ? L'ancien certificat est conservé sur le serveur Odoo et le serveur web est rechargé (sans coupure).">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label class="radio small"><input type="checkbox" name="force"> Forcer (même si l'échéance est lointaine)</label>
@@ -93,9 +94,65 @@
   </form>
   {% endif %}
 </section>
+<section class="card wizard" id="cloudflare" aria-labelledby="cf-title">
+  <h2 id="cf-title">{{ icon('sync') }}Renouvellement d'un certificat Cloudflare</h2>
+  <p class="small muted">Pour un <strong>certificat d'origine Cloudflare</strong> (émetteur « CloudFlare Origin »), installé dans nginx sur le serveur Odoo.{% if is_cloudflare %} <strong>C'est le cas du certificat actuel.</strong>{% endif %} Deux façons de le renouveler depuis OdooGuard ; dans les deux cas la nouvelle clé privée est créée <strong>sur le serveur Odoo</strong> et n'en sort pas, l'ancien certificat et l'ancienne clé sont gardés à côté, nginx est testé avant rechargement.</p>
+
+  <form method="post" action="/surveillance/certificat/cloudflare" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <fieldset {% if role != 'admin' %}disabled{% endif %}>
+      <legend>A. Automatique, par l'API Cloudflare</legend>
+      <p class="small muted">Le bouton « Renouveler maintenant » et le renouvellement automatique (seuil ci-dessous) demandent alors le nouveau certificat à Cloudflare. Jeton à créer dans Cloudflare : <em>Mon profil → Jetons d'API → Créer un jeton</em>, droit <code>Zone → SSL and Certificates → Edit</code> sur la zone du domaine. OdooGuard doit pouvoir joindre <code>api.cloudflare.com</code> (directement ou par le proxy).</p>
+      <div class="inline-fields">
+        <label>Authentification <select name="cloudflare_auth">
+          <option value="token" {% if ce.cloudflare_auth == 'token' %}selected{% endif %}>Jeton d'API</option>
+          <option value="origin_ca_key" {% if ce.cloudflare_auth == 'origin_ca_key' %}selected{% endif %}>Clé Origin CA (ancienne méthode)</option>
+        </select></label>
+        <label>Durée du certificat <select name="cloudflare_validity">
+          {% for d in cf_validity %}<option value="{{ d }}" {% if ce.cloudflare_validity == d %}selected{% endif %}>{{ {7: '7 jours', 30: '30 jours', 90: '90 jours', 365: '1 an', 730: '2 ans', 1095: '3 ans', 5475: '15 ans'}[d] }}</option>{% endfor %}
+        </select></label>
+      </div>
+      <label>Jeton (ou clé) <input type="password" name="token" autocomplete="new-password" placeholder="{{ 'configuré : laisser vide pour le garder' if cf_token_set else 'non configuré' }}"></label>
+      {% if cf_token_set %}<label class="radio small"><input type="checkbox" name="token_delete"> Effacer le jeton enregistré</label>{% endif %}
+      <label>Noms du certificat (facultatif, séparés par des virgules) <input name="cloudflare_hostnames" value="{{ ce.cloudflare_hostnames|join(', ') }}" placeholder="{{ ((cert.san_dns or [])|join(', ')) or 'noms du certificat actuel' }}"></label>
+      <label>Proxy HTTPS (facultatif) <input name="https_proxy" value="{{ ce.https_proxy }}" placeholder="vide : celui de Telegram, sinon direct"></label>
+    </fieldset>
+    {% if role == 'admin' %}<div class="actions"><span class="small muted">Jeton conservé sur OdooGuard (fichier lisible par root seul), jamais affiché.</span><button type="submit" class="primary">Enregistrer</button></div>{% endif %}
+  </form>
+
+  <fieldset {% if role != 'admin' %}disabled{% endif %}>
+    <legend>B. À la main, depuis le tableau de bord Cloudflare</legend>
+    <ol class="small steps">
+      <li>Générer une demande : nouvelle clé privée gardée sur le serveur Odoo, demande (CSR) aux noms du certificat actuel.</li>
+      <li>Dans Cloudflare : <em>SSL/TLS → Serveur d'origine → Créer un certificat</em>, choisir « Utiliser ma clé privée et ma CSR », coller la demande, choisir la durée, valider.</li>
+      <li>Coller ci-dessous le certificat obtenu (format PEM), puis « Installer ».</li>
+    </ol>
+    {% if role == 'admin' %}
+    <form method="post" action="/surveillance/certificat/csr" class="inline-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit">{{ 'Générer une nouvelle demande' if csr else 'Générer la demande (CSR)' }}</button>
+      {% if csr %}<span class="small muted">demande du {{ fmt_time(csr.at)[:16] }} pour <span class="mono">{{ csr.names }}</span> ; en générer une nouvelle remplace la clé en attente</span>{% endif %}
+    </form>
+    {% endif %}
+    {% if csr %}
+    <label>Demande à copier dans Cloudflare <textarea class="mono pem" rows="8" readonly>{{ csr.csr }}</textarea></label>
+    {% endif %}
+    {% if role == 'admin' %}
+    <form method="post" action="/surveillance/certificat/installer" hx-post="/surveillance/certificat/installer" hx-target="body"
+          hx-confirm="Installer ce certificat sur le serveur Odoo ? L'ancien certificat et l'ancienne clé sont gardés, nginx est testé puis rechargé." autocomplete="off">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>Certificat d'origine (PEM) <textarea class="mono pem" name="cert" rows="8" required placeholder="-----BEGIN CERTIFICATE-----"></textarea></label>
+      <details><summary class="small">Cloudflare a généré la clé privée (option « Générer une clé privée et une CSR avec Cloudflare »)</summary>
+        <label>Clé privée (PEM), seulement dans ce cas <textarea class="mono pem" name="key" rows="6" placeholder="-----BEGIN PRIVATE KEY-----"></textarea></label>
+        <p class="small muted">La clé transite par OdooGuard sans être enregistrée (fichier temporaire supprimé à l'installation). Préférer la demande (étape 1) : la clé ne quitte alors jamais le serveur Odoo.</p>
+      </details>
+      <div class="actions"><span></span><button type="submit" class="primary">Installer le certificat</button></div>
+    </form>
+    {% endif %}
+  </fieldset>
+</section>
 <form method="post" action="/surveillance/certificat" class="card wizard" autocomplete="off">
   <input type="hidden" name="csrf" value="{{ csrf }}">
-  {% if cerror %}<p class="banner banner-critical" role="alert">{{ cerror }}</p>{% endif %}
   <fieldset {% if role != 'admin' %}disabled{% endif %}>
     <legend><label class="radio"><input type="checkbox" name="enabled" {% if (cform and cf.enabled) or (not cform and ce.enabled) %}checked{% endif %}> Surveiller le certificat HTTPS d'Odoo</label></legend>
     <label>Adresse HTTPS d'Odoo <input name="url" value="{{ cf.url if cform else ce.url }}" placeholder="{{ cert_url }}" inputmode="url"></label>

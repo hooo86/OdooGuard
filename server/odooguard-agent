@@ -42,6 +42,12 @@
 #                                  autosigné (même clé, même sujet, mêmes SAN) ; l'ancien est
 #                                  gardé (« _avant_renouvellement_<date> »), configuration du
 #                                  serveur web testée avant rechargement
+#   cert-csr                       nouvelle clé privée (gardée sur ce serveur, à côté de la clé
+#                                  actuelle : « <clé>.odooguard-nouvelle ») et demande de
+#                                  certificat (CSR) aux noms du certificat actuel (JSON)
+#   cert-install [--with-key]      installe le certificat (PEM) lu sur l'entrée standard : clé
+#                                  de la dernière demande, clé actuelle, ou clé PEM fournie
+#                                  avec (--with-key) ; anciens gardés, nginx -t, rechargement
 #   monitor CURSEUR BASE...        surveillance, lecture seule : disques, services,
 #                                  connexions Odoo (journal), comptes Odoo (JSON) ;
 #                                  services : Odoo, PostgreSQL, nginx, cron, ssh + MONITOR_SERVICES
@@ -85,7 +91,7 @@ ALLOW_TEST_DROP=no
 # Certificat HTTPS d'Odoo (vides = lus dans la configuration nginx ou apache2)
 CERT_FILE=""
 CERT_KEY=""
-CERT_METHOD=auto   # auto | certbot | selfsigned | none
+CERT_METHOD=auto   # auto | certbot | cloudflare | selfsigned | none
 CERT_DAYS=397      # durée d'un certificat autosigné régénéré
 WEB_SERVICE=""     # vide = nginx, apache2 ou haproxy (le premier actif)
 # shellcheck source=/dev/null
@@ -177,11 +183,18 @@ cert_paths() {
     fi
     echo "${crt:--}" "${key:--}"
 }
+cert_names() {  # noms DNS (SAN) du certificat, à défaut son CN, séparés par des espaces
+    local n
+    n=$(openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr ',' '\n' | sed -n 's/^ *DNS://p' | paste -sd' ')
+    [[ -z "$n" ]] && n=$(cert_field "$1" subject | tr ',' '\n' | sed -n 's/^CN=//p' | head -1)
+    echo "$n"
+}
 cert_field() { openssl x509 -in "$1" -noout "-$2" -nameopt RFC2253 2>/dev/null | cut -d= -f2-; }
 # certbot | selfsigned | none
 cert_method() {
-    case "$CERT_METHOD" in certbot|selfsigned|none) echo "$CERT_METHOD"; return ;; esac
+    case "$CERT_METHOD" in certbot|cloudflare|selfsigned|none) echo "$CERT_METHOD"; return ;; esac
     if [[ "$1" == /etc/letsencrypt/* ]] && command -v certbot >/dev/null; then echo certbot; return; fi
+    if [[ -r "$1" && "$(cert_field "$1" issuer | tr '[:upper:]' '[:lower:]')" == *cloudflare* ]]; then echo cloudflare; return; fi
     if [[ -r "$1" && "$(cert_field "$1" subject)" == "$(cert_field "$1" issuer)" ]]; then echo selfsigned; return; fi
     echo none
 }
@@ -337,7 +350,8 @@ cert-status)
     echo "{\"found\": true, \"web\": $(json_str "$svc"), \"method\": $(json_str "$(cert_method "$crt")"),"\
 " \"file\": $(json_str "$crt"), \"key\": $(json_str "$key"),"\
 " \"not_after\": $(json_str "$(cert_field "$crt" enddate)"), \"subject\": $(json_str "$(cert_field "$crt" subject)"),"\
-" \"issuer\": $(json_str "$(cert_field "$crt" issuer)"),"\
+" \"issuer\": $(json_str "$(cert_field "$crt" issuer)"), \"names\": $(json_str "$(cert_names "$crt")"),"\
+" \"pending_key\": $([[ "$key" != "-" && -e "$key.odooguard-nouvelle" ]] && echo true || echo false),"\
 " \"certbot\": $(command -v certbot >/dev/null && echo true || echo false)}"
     ;;
 cert-renew)
@@ -381,6 +395,9 @@ cert-renew)
         cat "$tmp/new.pem" > "$crt"
         log "certificat autosigné régénéré : $crt (ancien : ${crt}_avant_renouvellement_$TS)"
         ;;
+    cloudflare)
+        die "certificat Cloudflare : renouvelé par OdooGuard (API Cloudflare, ou demande CSR puis certificat collé, page Surveillance)"
+        ;;
     *)
         die "certificat émis par une autorité (ni autosigné, ni certbot) : le renouveler auprès de l'autorité puis remplacer $crt (ou CERT_METHOD dans $CONF)"
         ;;
@@ -403,6 +420,73 @@ cert-renew)
     echo "{\"renewed\": $renewed, \"method\": $(json_str "$method"), \"file\": $(json_str "$crt"),"\
 " \"web\": $(json_str "$svc"), \"before\": $(json_str "$before"), \"after\": $(json_str "$after"),"\
 " \"message\": $(json_str "$msg")}"
+    ;;
+cert-csr)
+    read -r crt key <<< "$(cert_paths)"
+    [[ "$crt" != "-" && -r "$crt" ]] || die "certificat introuvable : renseigner CERT_FILE et CERT_KEY dans $CONF"
+    [[ "$key" != "-" && -r "$key" ]] || die "clé privée introuvable : renseigner CERT_KEY dans $CONF"
+    read -ra names <<< "$(cert_names "$crt")"
+    [[ ${#names[@]} -gt 0 ]] || die "aucun nom dans le certificat actuel"
+    pending="$key.odooguard-nouvelle"
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    (umask 077; openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/key.pem" 2>"$tmp/err") \
+        || die "génération de la clé impossible : $(tail -2 "$tmp/err" | tr '\n' ' ')"
+    san=$(printf 'DNS:%s,' "${names[@]}"); san=${san%,}
+    openssl req -new -key "$tmp/key.pem" -subj "/CN=${names[0]}" -addext "subjectAltName=$san" -out "$tmp/csr.pem" 2>"$tmp/err" \
+        || die "demande (CSR) impossible : $(tail -2 "$tmp/err" | tr '\n' ' ')"
+    cat "$tmp/key.pem" > "$tmp/pending" && chown --reference="$key" "$tmp/pending" && chmod 600 "$tmp/pending"
+    mv -f "$tmp/pending" "$pending"
+    log "certificat : nouvelle clé en attente ($pending) et demande pour ${names[*]}"
+    echo "{\"csr\": $(json_str "$(cat "$tmp/csr.pem")"), \"names\": $(json_str "${names[*]}"), \"pending\": $(json_str "$pending")}"
+    ;;
+cert-install)
+    with_key=no
+    for a in "$@"; do
+        case "$a" in --with-key) with_key=yes ;; *) die "option inconnue : $a" ;; esac
+    done
+    read -r crt key <<< "$(cert_paths)"
+    [[ "$crt" != "-" && -r "$crt" ]] || die "certificat introuvable : renseigner CERT_FILE et CERT_KEY dans $CONF"
+    [[ "$key" != "-" && -r "$key" ]] || die "clé privée introuvable : renseigner CERT_KEY dans $CONF"
+    svc=$(web_service)
+    pending="$key.odooguard-nouvelle"
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    chmod 700 "$tmp"
+    head -c 65536 > "$tmp/in.pem"
+    awk -v out="$tmp/cert.pem" '/-----BEGIN CERTIFICATE-----/{c=1} c{print > out} /-----END CERTIFICATE-----/{c=0}' "$tmp/in.pem"
+    [[ -s "$tmp/cert.pem" ]] || die "aucun certificat PEM (-----BEGIN CERTIFICATE-----) reçu"
+    openssl x509 -in "$tmp/cert.pem" -noout 2>/dev/null || die "certificat illisible"
+    openssl x509 -in "$tmp/cert.pem" -noout -checkend 0 >/dev/null 2>&1 || die "certificat déjà expiré : rien n'est changé"
+    certpub=$(openssl x509 -in "$tmp/cert.pem" -noout -pubkey)
+    newkey=""
+    if [[ "$with_key" == yes ]]; then
+        (umask 077; awk -v out="$tmp/key.pem" '/-----BEGIN [A-Z ]*PRIVATE KEY-----/{c=1} c{print > out} /-----END [A-Z ]*PRIVATE KEY-----/{c=0}' "$tmp/in.pem")
+        [[ -s "$tmp/key.pem" ]] || die "aucune clé privée PEM reçue"
+        openssl pkey -in "$tmp/key.pem" -passin pass: -noout 2>/dev/null || die "clé privée illisible (protégée par un mot de passe ?)"
+        [[ "$(openssl pkey -in "$tmp/key.pem" -pubout)" == "$certpub" ]] || die "la clé privée fournie ne correspond pas au certificat : rien n'est changé"
+        newkey="$tmp/key.pem"
+    elif [[ -r "$pending" && "$(openssl pkey -in "$pending" -pubout 2>/dev/null)" == "$certpub" ]]; then
+        newkey="$pending"
+    elif [[ "$(openssl pkey -in "$key" -pubout 2>/dev/null)" != "$certpub" ]]; then
+        die "le certificat ne correspond ni à la dernière demande (CSR) ni à la clé actuelle : refaire une demande, ou fournir la clé privée"
+    fi
+    before=$(cert_field "$crt" enddate)
+    cp -p -- "$crt" "${crt}_avant_renouvellement_$TS"
+    cp -p -- "$key" "${key}_avant_renouvellement_$TS"
+    cat "$tmp/cert.pem" > "$crt"
+    [[ -n "$newkey" ]] && cat "$newkey" > "$key"
+    if ! web_reload "$svc"; then
+        cat "${crt}_avant_renouvellement_$TS" > "$crt"
+        cat "${key}_avant_renouvellement_$TS" > "$key"
+        web_reload "$svc" || true
+        die "configuration de $svc refusée avec le nouveau certificat : ancien certificat et ancienne clé remis"
+    fi
+    [[ "$newkey" == "$pending" ]] && rm -f -- "$pending"   # désormais dans $key
+    after=$(cert_field "$crt" enddate)
+    log "certificat installé : $crt (expire $after ; anciens : *_avant_renouvellement_$TS)"
+    echo "{\"renewed\": true, \"method\": $(json_str "$(cert_method "$crt")"), \"file\": $(json_str "$crt"),"\
+" \"web\": $(json_str "$svc"), \"before\": $(json_str "$before"), \"after\": $(json_str "$after"),"\
+" \"new_key\": $([[ -n "$newkey" ]] && echo true || echo false),"\
+" \"message\": $(json_str "certificat installé${svc:+, $svc rechargé}")}"
     ;;
 odoo-status)
     systemctl is-active "$ODOO_SERVICE" || true
