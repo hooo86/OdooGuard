@@ -22,6 +22,7 @@ def cfg(tmp_path):
     path.write_text(text, encoding="utf-8")
     os.chmod(path, 0o600)
     c = config_mod.load(str(path))
+    c.certificate.enabled = False  # pas de connexion réseau vers le serveur Odoo d'exemple
     for d in (c.repo_path, c.wal_spool, c.mirror_dir, c.staging_dir, c.state_dir, c.restic_repo):
         os.makedirs(d, exist_ok=True)
     return c

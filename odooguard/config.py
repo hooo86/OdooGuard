@@ -42,6 +42,7 @@ NOTIFY_CATEGORIES = {
     "comptes": "Comptes Odoo créés, supprimés, archivés",
     "metier": "Activité Odoo (modules, paie, factures, paiements...) sans groupe de destinataires dédié",
     "test": "Rapport du test de restauration hebdomadaire",
+    "certificat": "Certificat HTTPS d'Odoo : expiration proche, invalide, renouvellement",
 }
 
 
@@ -181,6 +182,29 @@ class MonitoringSettings:
 
 
 @dataclass
+class CertificateSettings:
+    """Certificat HTTPS d'Odoo : contrôle et renouvellement automatique (section [certificate])."""
+
+    enabled: bool = True
+    url: str = ""  # vide = https://<hôte du serveur Odoo>/
+    http_url: str = ""  # vide = http://<hôte>:8069/ ; « - » = pas de contrôle de la redirection
+    verify: bool = False  # vérifier la chaîne de confiance (autorité reconnue ou ca_file)
+    ca_file: str = ""  # autorité interne (PEM) ; vide = autorités du système
+    warn_days: int = 21
+    crit_days: int = 7
+    auto_renew: bool = True
+    renew_days: int = 30  # renouvellement tenté à partir de ce nombre de jours restants
+
+    def effective_url(self, host: str) -> str:
+        return self.url or f"https://{host}/"
+
+    def effective_http_url(self, host: str) -> str:
+        if self.http_url == "-":
+            return ""
+        return self.http_url or f"http://{host}:8069/"
+
+
+@dataclass
 class RecipientGroup:
     """Groupe de destinataires des événements d'activité Odoo (section [groupe:<nom>])."""
 
@@ -265,6 +289,7 @@ class Config:
     web: WebSettings = field(default_factory=WebSettings)
     restore_test: RestoreTestSettings = field(default_factory=RestoreTestSettings)
     monitoring: MonitoringSettings = field(default_factory=MonitoringSettings)
+    certificate: CertificateSettings = field(default_factory=CertificateSettings)
     odoo_events: OdooEventsSettings = field(default_factory=OdooEventsSettings)
 
     # ------------------------------------------------------------------ accès
@@ -497,6 +522,19 @@ def load(path: str | None = None, *, strict_perms: bool = True) -> Config:
     m.keep_days = r.int("monitoring", "keep_days", m.keep_days)
     if not 1 <= m.disk_warn_pct < m.disk_crit_pct <= 100:
         raise ConfigError("[monitoring] il faut 1 ≤ disk_warn_pct < disk_crit_pct ≤ 100")
+
+    ce = cfg.certificate
+    ce.enabled = r.bool("certificate", "enabled", ce.enabled)
+    ce.url = (r.get("certificate", "url", "") or "").strip()
+    ce.http_url = (r.get("certificate", "http_url", "") or "").strip()
+    ce.verify = r.bool("certificate", "verify", ce.verify)
+    ce.ca_file = (r.get("certificate", "ca_file", "") or "").strip()
+    ce.warn_days = r.int("certificate", "warn_days", ce.warn_days)
+    ce.crit_days = r.int("certificate", "crit_days", ce.crit_days)
+    ce.auto_renew = r.bool("certificate", "auto_renew", ce.auto_renew)
+    ce.renew_days = r.int("certificate", "renew_days", ce.renew_days)
+    if not 0 <= ce.crit_days < ce.warn_days <= 365:
+        raise ConfigError("[certificate] il faut 0 ≤ crit_days < warn_days ≤ 365")
 
     oe = cfg.odoo_events
     oe.enabled = r.bool("odoo_events", "enabled", oe.enabled)

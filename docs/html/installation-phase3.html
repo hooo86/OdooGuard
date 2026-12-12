@@ -49,6 +49,10 @@ href="#5-quinquies-vm-de-test-neutralisation-bascule-activité-odoo-groupes-rét
 id="toc-5-quinquies-vm-de-test-neutralisation-bascule-activité-odoo-groupes-rétention-des-nas">5
 quinquies. VM de test (neutralisation, bascule), activité Odoo, groupes,
 rétention des NAS</a></li>
+<li><a
+href="#5-sexies-certificat-https-dodoo--supervision-et-renouvellement"
+id="toc-5-sexies-certificat-https-dodoo--supervision-et-renouvellement">5
+sexies. Certificat HTTPS d'Odoo : supervision et renouvellement</a></li>
 <li><a href="#6-retour-arrière" id="toc-6-retour-arrière">6. Retour
 arrière</a></li>
 <li><a href="#7-tests" id="toc-7-tests">7. Tests</a></li>
@@ -658,6 +662,33 @@ par module) :</p>
 <code>postgres</code>, en lecture seule (<code>readonly</code>) pour le
 relevé. Sans lui, la page Activité Odoo affiche « agent de server01 trop
 ancien » ; les sauvegardes ne sont pas concernées.</p>
+<h2
+id="5-sexies-certificat-https-dodoo--supervision-et-renouvellement">5
+sexies. Certificat HTTPS d'Odoo : supervision et renouvellement</h2>
+<p>Contrôle depuis OdooGuard (expiration, nom, chaîne, redirection du
+port 8069) et renouvellement par l'agent (verbes
+<code>cert-status</code>, <code>cert-renew</code>) : voir le guide,
+section 9.1. Réglages : <strong>Réglages → Surveillance</strong>, carte
+« Certificat HTTPS d'Odoo », ou section <code>[certificate]</code> de
+<code>odooguard.conf</code>.</p>
+<p>Sur server01, mettre l'agent à jour puis vérifier qu'il trouve le
+certificat :</p>
+<pre class="bash"><code>cd /root/odooguard-src &amp;&amp; sudo git pull &amp;&amp; sudo install -m 755 server/odooguard-agent server/odooguard-odoo /usr/local/sbin/ &amp;&amp; sudo /usr/local/sbin/odooguard-agent cert-status</code></pre>
+<p>La réponse doit contenir <code>"found": true</code>, le fichier du
+certificat, <code>"method"</code> (<code>certbot</code> ou
+<code>selfsigned</code>) et <code>"web": "nginx"</code>. Si
+<code>"found": false</code>, ajouter dans
+<code>/etc/odooguard-agent.conf</code> :</p>
+<pre class="bash"><code>CERT_FILE=/etc/ssl/odoo/odoo.crt
+CERT_KEY=/etc/ssl/odoo/odoo.key</code></pre>
+<p>(chemins des lignes <code>ssl_certificate</code> et
+<code>ssl_certificate_key</code> de la configuration nginx).
+<code>"method": "none"</code> signifie un certificat émis par une
+autorité : pas de renouvellement automatique, seulement les alertes.</p>
+<p>Test du renouvellement sans rien changer : <code>cert-renew</code>
+sans <code>--force</code> ne fait rien tant que l'échéance est à plus de
+30 jours (<code>--days=N</code>) :</p>
+<pre class="bash"><code>sudo /usr/local/sbin/odooguard-agent cert-renew</code></pre>
 <h2 id="6-retour-arrière">6. Retour arrière</h2>
 <pre class="bash"><code>sudo systemctl disable --now odooguard-restore-test.timer odooguard-jobs.service</code></pre>
 <p>Sans <code>odooguard-jobs</code>, l'assistant enregistre les demandes

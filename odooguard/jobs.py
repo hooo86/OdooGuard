@@ -38,7 +38,8 @@ ADMIN_JOBS = ("schedule", "notify-save", "notify-test", "telegram-discover", "us
               "monitoring-save", "databases-save", "nas-enable",
               "testvm-save", "testvm-test", "testvm-default", "testvm-delete", "thresholds-save",
               "restoretest-ignore",
-              "retention-save", "externals-save", "odooevents-save", "group-save", "group-delete", "group-test")
+              "retention-save", "externals-save", "odooevents-save", "group-save", "group-delete", "group-test",
+              "certificate-save")
 RECOVERY_JOBS = ("recovery-scan", "recovery-mount", "recovery-umount", "recovery-analyse", "recovery-start")
 
 # Sauvegardes lançables depuis le tableau de bord -> service systemd (le même que
@@ -277,6 +278,8 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
                 result = settings.job_databases_save(fresh, params)
             elif kind == "monitoring-save":
                 result = settings.job_monitoring_save(fresh, params)
+            elif kind == "certificate-save":
+                result = settings.job_certificate_save(fresh, params)
             elif kind == "user-save":
                 result = settings.job_user_save(fresh, params, job["user"])
             else:
@@ -286,6 +289,31 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
                 safe = {k: v for k, v in params.items() if not k.endswith("_token") and k != "confirm"}
                 auditor.record(kind, str(params.get("timer") or params.get("name") or "notifications"),
                                "success", **safe)
+        elif job["kind"] == "cert-renew":
+            # Renouvellement du certificat HTTPS d'Odoo demandé depuis la page Surveillance
+            if not can(job["role"], "admin"):
+                raise OdooGuardError("droits insuffisants (rôle admin requis)", "usage")
+            from odooguard import certcheck
+            from odooguard import config as config_mod
+            fresh = config_mod.load(cfg.path)
+            res = certcheck.renew(fresh, history, force=bool(params.get("force")),
+                                  days=fresh.certificate.renew_days)
+            if not res.get("ok"):
+                raise OdooGuardError(f"renouvellement impossible : {res.get('message')}", "command")
+            result = {**res, "message": res.get("message") or "fait"}
+            log.info("%s", result["message"])
+            try:
+                from odooguard import monitor
+                from odooguard import status as status_mod
+                comp, data = certcheck.collect(fresh, history, renew=False)
+                prev = monitor.read_previous(fresh) or {}
+                if prev.get("monitor") is not None:
+                    prev["monitor"]["certificate"] = data
+                    prev["components"] = [c for c in prev.get("components", []) if c.get("name") != comp["name"]]
+                    prev["components"].append(comp)
+                    status_mod.record(fresh, history, prev)
+            except Exception as exc:  # noqa: BLE001 - l'état est de toute façon relu dans 5 min
+                log.warning("actualisation du certificat : %s", exc)
         elif job["kind"] == "backup-start":
             if not can(job["role"], "operateur"):
                 raise OdooGuardError("droits insuffisants (rôle opérateur requis)", "usage")

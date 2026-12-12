@@ -509,3 +509,10 @@ a.button.btn-compact .icon { width: 16px; height: 16px; }
 .doc-toc ul { margin: 2px 0; padding-left: 18px; }
 .doc a[href^="#"] { text-decoration: none; }
 @media (max-width: 640px) { .doc { padding: 14px 12px; } }
+
+/* Certificat HTTPS d'Odoo (page Surveillance) */
+dl.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 18px; margin: 0 0 12px; }
+dl.kv dt { color: var(--on-surface-variant); }
+dl.kv dd { margin: 0; overflow-wrap: anywhere; }
+.inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+@media (max-width: 560px) { dl.kv { grid-template-columns: 1fr; gap: 2px; } dl.kv dd { margin-bottom: 6px; } }

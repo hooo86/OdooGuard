@@ -456,6 +456,50 @@ def job_monitoring_save(cfg: Config, params: dict) -> dict:
                             f"{v['disk_crit_pct']:g} %) ; prise en compte au prochain relevé (≤ 5 min)"}
 
 
+# ------------------------------------------------------------------ certificat HTTPS d'Odoo
+def validate_certificate(p: dict) -> dict:
+    from urllib.parse import urlsplit
+
+    def num(key, lo, hi):
+        try:
+            v = int(str(p.get(key, "")).strip())
+        except ValueError:
+            raise OdooGuardError(f"{key} : nombre entier attendu", "usage") from None
+        if not lo <= v <= hi:
+            raise OdooGuardError(f"{key} : entre {lo} et {hi}", "usage")
+        return v
+    url = str(p.get("url") or "").strip()
+    if url:
+        u = urlsplit(url)
+        if u.scheme != "https" or not u.hostname or any(ch in url for ch in " \"'<>"):
+            raise OdooGuardError("adresse HTTPS d'Odoo : https://nom-ou-ip[:port]/ attendu", "usage")
+    http_url = str(p.get("http_url") or "").strip()
+    if http_url and http_url != "-":
+        u = urlsplit(http_url)
+        if u.scheme != "http" or not u.hostname or any(ch in http_url for ch in " \"'<>"):
+            raise OdooGuardError("adresse HTTP à contrôler : http://nom-ou-ip:8069/ attendu (ou « - »)", "usage")
+    ca_file = str(p.get("ca_file") or "").strip()
+    if ca_file and not re.match(r"^/[A-Za-z0-9_./-]{1,250}$", ca_file):
+        raise OdooGuardError("fichier de l'autorité : chemin absolu attendu", "usage")
+    warn, crit = num("warn_days", 1, 365), num("crit_days", 0, 364)
+    if crit >= warn:
+        raise OdooGuardError("le seuil critique (jours) doit être inférieur au seuil d'avertissement", "usage")
+    return {"enabled": bool(p.get("enabled")), "url": url, "http_url": http_url, "verify": bool(p.get("verify")),
+            "ca_file": ca_file, "warn_days": warn, "crit_days": crit,
+            "auto_renew": bool(p.get("auto_renew")), "renew_days": num("renew_days", 1, 180)}
+
+
+def job_certificate_save(cfg: Config, params: dict) -> dict:
+    v = validate_certificate(params)
+    yn = {True: "yes", False: "no"}
+    write_section(cfg.path, "certificate", {
+        "enabled": yn[v["enabled"]], "url": v["url"], "http_url": v["http_url"], "verify": yn[v["verify"]],
+        "ca_file": v["ca_file"], "warn_days": v["warn_days"], "crit_days": v["crit_days"],
+        "auto_renew": yn[v["auto_renew"]], "renew_days": v["renew_days"]},
+        comment="Certificat HTTPS d'Odoo - modifié depuis le tableau de bord")
+    return {**v, "message": "certificat : réglages enregistrés ; prise en compte au prochain relevé (≤ 5 min)"}
+
+
 # ------------------------------------------------------------------ bases protégées
 DB_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$")
 

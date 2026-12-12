@@ -423,6 +423,39 @@ cd /root/odooguard-src && sudo git pull && sudo install -m 755 server/odooguard-
 relevé. Sans lui, la page Activité Odoo affiche « agent de server01 trop ancien » ; les
 sauvegardes ne sont pas concernées.
 
+## 5 sexies. Certificat HTTPS d'Odoo : supervision et renouvellement
+
+Contrôle depuis OdooGuard (expiration, nom, chaîne, redirection du port 8069) et
+renouvellement par l'agent (verbes `cert-status`, `cert-renew`) : voir le guide, section
+9.1. Réglages : **Réglages → Surveillance**, carte « Certificat HTTPS d'Odoo », ou section
+`[certificate]` de `odooguard.conf`.
+
+Sur server01, mettre l'agent à jour puis vérifier qu'il trouve le certificat :
+
+```bash
+cd /root/odooguard-src && sudo git pull && sudo install -m 755 server/odooguard-agent server/odooguard-odoo /usr/local/sbin/ && sudo /usr/local/sbin/odooguard-agent cert-status
+```
+
+La réponse doit contenir `"found": true`, le fichier du certificat, `"method"` (`certbot`
+ou `selfsigned`) et `"web": "nginx"`. Si `"found": false`, ajouter dans
+`/etc/odooguard-agent.conf` :
+
+```bash
+CERT_FILE=/etc/ssl/odoo/odoo.crt
+CERT_KEY=/etc/ssl/odoo/odoo.key
+```
+
+(chemins des lignes `ssl_certificate` et `ssl_certificate_key` de la configuration nginx).
+`"method": "none"` signifie un certificat émis par une autorité : pas de renouvellement
+automatique, seulement les alertes.
+
+Test du renouvellement sans rien changer : `cert-renew` sans `--force` ne fait rien tant
+que l'échéance est à plus de 30 jours (`--days=N`) :
+
+```bash
+sudo /usr/local/sbin/odooguard-agent cert-renew
+```
+
 ## 6. Retour arrière
 
 ```bash

@@ -136,7 +136,7 @@ point de défaillance.
 | `odooguard-verify-quick.timer` | tous les jours 06:10 | `pgbackrest check` + `restic check` (2 %) + NAS |
 | `odooguard-verify-full.timer` | samedi 13:00 | relecture intégrale (`pgbackrest verify`, restic 100 %) |
 | `odooguard-maintenance.timer` | dimanche 05:00 | rétention restic (`forget --prune`) sur OdooGuard, puis sur chaque NAS avec sa propre rétention (historique long de la base compris) |
-| `odooguard-status.timer` | toutes les 5 min | état, mesure du RPO, alertes ; surveillance du stockage, des services, de la sécurité et de l'activité Odoo |
+| `odooguard-status.timer` | toutes les 5 min | état, mesure du RPO, alertes ; surveillance du stockage, des services, de la sécurité, de l'activité Odoo et du certificat HTTPS (renouvellement automatique) |
 | `odooguard-restore-test.timer` | samedi 06:30 | test de restauration complet sur la VM de test, rapport (phase 3) |
 | `odooguard-web.service` / `odooguard-jobs.service` | permanents | tableau de bord ; exécution des demandes de l'assistant (phases 2 et 3) |
 

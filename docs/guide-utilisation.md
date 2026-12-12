@@ -224,6 +224,37 @@ services surveillés, seuil de connexions Odoo échouées, alerte sur les change
 comptes Odoo. Le menu **Sécurité Odoo** montre les connexions et les comptes ; les
 alertes correspondantes ont leurs propres types de notification.
 
+### 9.1 Certificat HTTPS d'Odoo
+
+Carte **Certificat HTTPS d'Odoo** de la page **Surveillance** (et ligne « Certificat » sous
+les services du tableau de bord). À chaque relevé (5 min), OdooGuard se connecte à Odoo
+en HTTPS comme un navigateur et contrôle :
+
+- la **date d'expiration** : avertissement à 21 jours, critique à 7 jours (réglables) ;
+- le **nom** : l'adresse contrôlée doit figurer dans le certificat (SAN). Si le certificat
+  porte un nom (`odoo.lnhc.local`) et pas l'adresse IP, renseigner ce nom dans
+  « Adresse HTTPS d'Odoo » ;
+- la **chaîne de confiance**, seulement si « Vérifier la chaîne » est coché (inutile pour
+  un certificat autosigné ; pour une autorité interne, indiquer son fichier PEM) ;
+- le **port 8069** : il doit rediriger vers HTTPS ou être fermé. S'il sert encore Odoo en
+  clair, avertissement.
+
+**Renouvellement automatique** : à partir de 30 jours restants (réglable), OdooGuard
+demande à l'agent du serveur Odoo de renouveler, au plus une fois toutes les 20 heures :
+
+| Certificat | Ce que fait l'agent |
+|---|---|
+| Let's Encrypt (`/etc/letsencrypt/...`) | `certbot renew` pour ce certificat, puis rechargement de nginx |
+| Autosigné | nouveau certificat avec la même clé, le même nom et les mêmes SAN (`CERT_DAYS` jours) ; l'ancien est gardé à côté (`…_avant_renouvellement_<date>`) ; `nginx -t` avant rechargement, ancien remis si refusé |
+| Émis par une autorité | rien : alerte seulement, à renouveler auprès de l'autorité |
+
+Chaque tentative est notifiée (type **certificat**, routable vers un groupe) et inscrite au
+journal d'audit. Bouton **Renouveler maintenant** (admin), avec « Forcer » pour renouveler
+même si l'échéance est lointaine. Le certificat et la clé sont trouvés dans la configuration
+nginx ; sinon les indiquer dans `/etc/odooguard-agent.conf` (`CERT_FILE`, `CERT_KEY`).
+Avec un certificat autosigné renouvelé, les postes qui l'avaient importé comme certificat
+de confiance doivent importer le nouveau (même clé, mais nouveau certificat).
+
 ## 10. Autres réglages
 
 | Page | Contenu |

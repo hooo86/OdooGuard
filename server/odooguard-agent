@@ -36,6 +36,12 @@
 #                                  modules, employés, contrats, paie, factures, paiements
 #   db-report NOM                  comptages de contrôle + lisibilité des pièces jointes (JSON)
 #   odoo-start | odoo-stop | odoo-status
+#   cert-status                    certificat HTTPS présenté par le serveur web (JSON, lecture seule)
+#   cert-renew [--force] [--days=N]  renouvelle le certificat HTTPS s'il expire dans N jours
+#                                  (30 par défaut) : certbot, ou régénération du certificat
+#                                  autosigné (même clé, même sujet, mêmes SAN) ; l'ancien est
+#                                  gardé (« _avant_renouvellement_<date> »), configuration du
+#                                  serveur web testée avant rechargement
 #   monitor CURSEUR BASE...        surveillance, lecture seule : disques, services,
 #                                  connexions Odoo (journal), comptes Odoo (JSON) ;
 #                                  services : Odoo, PostgreSQL, nginx, cron, ssh + MONITOR_SERVICES
@@ -76,6 +82,12 @@ IMPORT_PATHS="/etc/odoo:odoo:odoo"
 RECOVERY_TIMEOUT=21600
 # Seule la VM de test met ALLOW_TEST_DROP=yes : jamais sur server01.
 ALLOW_TEST_DROP=no
+# Certificat HTTPS d'Odoo (vides = lus dans la configuration nginx ou apache2)
+CERT_FILE=""
+CERT_KEY=""
+CERT_METHOD=auto   # auto | certbot | selfsigned | none
+CERT_DAYS=397      # durée d'un certificat autosigné régénéré
+WEB_SERVICE=""     # vide = nginx, apache2 ou haproxy (le premier actif)
 # shellcheck source=/dev/null
 [[ -r "$CONF" ]] && . "$CONF"
 
@@ -133,6 +145,55 @@ db_exists() { [[ "$(psql_q -v n="$1" <<< "select count(*) from pg_database where
 
 terminate_db() {
     psql_q -v n="$1" <<< "select pg_terminate_backend(pid) from pg_stat_activity where datname = :'n' and pid <> pg_backend_pid()" >/dev/null
+}
+
+# --- certificat HTTPS (frontal web d'Odoo) ------------------------------------
+web_service() {
+    if [[ -n "$WEB_SERVICE" ]]; then echo "$WEB_SERVICE"; return; fi
+    local s
+    for s in nginx apache2 haproxy; do
+        if systemctl is-active --quiet "$s" 2>/dev/null; then echo "$s"; return; fi
+    done
+    echo ""
+}
+# Affiche « certificat clé » : CERT_FILE/CERT_KEY, sinon la première déclaration nginx ou apache2
+cert_paths() {
+    local crt="$CERT_FILE" key="$CERT_KEY" f
+    if [[ -z "$crt" ]]; then
+        for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf /etc/nginx/nginx.conf; do
+            [[ -r "$f" ]] || continue
+            crt=$(awk '$1=="ssl_certificate"{gsub(/[;"]/,"",$2); print $2; exit}' "$f")
+            key=$(awk '$1=="ssl_certificate_key"{gsub(/[;"]/,"",$2); print $2; exit}' "$f")
+            [[ -n "$crt" ]] && break
+        done
+    fi
+    if [[ -z "$crt" ]]; then
+        for f in /etc/apache2/sites-enabled/*; do
+            [[ -r "$f" ]] || continue
+            crt=$(awk 'tolower($1)=="sslcertificatefile"{gsub(/"/,"",$2); print $2; exit}' "$f")
+            key=$(awk 'tolower($1)=="sslcertificatekeyfile"{gsub(/"/,"",$2); print $2; exit}' "$f")
+            [[ -n "$crt" ]] && break
+        done
+    fi
+    echo "${crt:--}" "${key:--}"
+}
+cert_field() { openssl x509 -in "$1" -noout "-$2" -nameopt RFC2253 2>/dev/null | cut -d= -f2-; }
+# certbot | selfsigned | none
+cert_method() {
+    case "$CERT_METHOD" in certbot|selfsigned|none) echo "$CERT_METHOD"; return ;; esac
+    if [[ "$1" == /etc/letsencrypt/* ]] && command -v certbot >/dev/null; then echo certbot; return; fi
+    if [[ -r "$1" && "$(cert_field "$1" subject)" == "$(cert_field "$1" issuer)" ]]; then echo selfsigned; return; fi
+    echo none
+}
+# Teste la configuration du serveur web puis le recharge (1 si la configuration est refusée)
+web_reload() {
+    case "$1" in
+        nginx) nginx -t >/dev/null 2>&1 || return 1 ;;
+        apache2) apache2ctl configtest >/dev/null 2>&1 || return 1 ;;
+        haproxy) haproxy -c -f /etc/haproxy/haproxy.cfg >/dev/null 2>&1 || return 1 ;;
+        "") return 0 ;;
+    esac
+    systemctl reload "$1"
 }
 
 case "$verb" in
@@ -265,6 +326,83 @@ db-drop-test)
     fi
     [[ -d "$FILESTORE/$1" ]] && rm -rf -- "${FILESTORE:?}/$1"
     echo "{\"dropped\": $(json_str "$1")}"
+    ;;
+cert-status)
+    read -r crt key <<< "$(cert_paths)"
+    svc=$(web_service)
+    if [[ "$crt" == "-" || ! -r "$crt" ]]; then
+        echo "{\"found\": false, \"web\": $(json_str "$svc"), \"file\": $(json_str "$crt")}"
+        exit 0
+    fi
+    echo "{\"found\": true, \"web\": $(json_str "$svc"), \"method\": $(json_str "$(cert_method "$crt")"),"\
+" \"file\": $(json_str "$crt"), \"key\": $(json_str "$key"),"\
+" \"not_after\": $(json_str "$(cert_field "$crt" enddate)"), \"subject\": $(json_str "$(cert_field "$crt" subject)"),"\
+" \"issuer\": $(json_str "$(cert_field "$crt" issuer)"),"\
+" \"certbot\": $(command -v certbot >/dev/null && echo true || echo false)}"
+    ;;
+cert-renew)
+    force=no; days=30
+    for a in "$@"; do
+        case "$a" in
+            --force) force=yes ;;
+            --days=*) days="${a#--days=}"; [[ "$days" =~ ^[0-9]{1,3}$ ]] || die "nombre de jours invalide" ;;
+            *) die "option inconnue : $a" ;;
+        esac
+    done
+    read -r crt key <<< "$(cert_paths)"
+    [[ "$crt" != "-" && -r "$crt" ]] || die "certificat introuvable : renseigner CERT_FILE et CERT_KEY dans $CONF"
+    svc=$(web_service)
+    method=$(cert_method "$crt")
+    before=$(cert_field "$crt" enddate)
+    if [[ "$force" != yes ]] && openssl x509 -in "$crt" -noout -checkend $((days * 86400)) >/dev/null 2>&1; then
+        echo "{\"renewed\": false, \"method\": $(json_str "$method"), \"file\": $(json_str "$crt"),"\
+" \"before\": $(json_str "$before"), \"message\": $(json_str "pas encore à renouveler (expire après $days jours)")}"
+        exit 0
+    fi
+    case "$method" in
+    certbot)
+        args=(renew --non-interactive --no-random-sleep-on-renew)
+        [[ "$force" == yes ]] && args+=(--force-renewal)
+        [[ "$crt" == /etc/letsencrypt/live/*/* ]] && args+=(--cert-name "$(basename "$(dirname "$crt")")")
+        log "certificat : certbot ${args[*]}"
+        out=$(certbot "${args[@]}" 2>&1) || die "certbot : $(tail -4 <<< "$out" | tr '\n' ' ')"
+        ;;
+    selfsigned)
+        [[ "$key" != "-" && -r "$key" ]] || die "clé privée introuvable : renseigner CERT_KEY dans $CONF"
+        [[ "$CERT_DAYS" =~ ^[0-9]{1,4}$ ]] || die "CERT_DAYS invalide dans $CONF"
+        tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+        openssl x509 -x509toreq -in "$crt" -signkey "$key" -copy_extensions copyall -out "$tmp/req.pem" 2>"$tmp/err" \
+            || die "régénération impossible : $(tail -2 "$tmp/err" | tr '\n' ' ')"
+        openssl x509 -req -in "$tmp/req.pem" -signkey "$key" -days "$CERT_DAYS" -sha256 -copy_extensions copyall \
+            -out "$tmp/new.pem" 2>"$tmp/err" || die "régénération impossible : $(tail -2 "$tmp/err" | tr '\n' ' ')"
+        [[ "$(openssl x509 -in "$tmp/new.pem" -noout -pubkey)" == "$(openssl pkey -in "$key" -pubout)" ]] \
+            || die "certificat régénéré incohérent avec la clé privée : rien n'est changé"
+        cp -p -- "$crt" "${crt}_avant_renouvellement_$TS"
+        cat "$tmp/new.pem" > "$crt"
+        log "certificat autosigné régénéré : $crt (ancien : ${crt}_avant_renouvellement_$TS)"
+        ;;
+    *)
+        die "certificat émis par une autorité (ni autosigné, ni certbot) : le renouveler auprès de l'autorité puis remplacer $crt (ou CERT_METHOD dans $CONF)"
+        ;;
+    esac
+    after=$(cert_field "$crt" enddate)
+    renewed=false
+    if [[ "$after" != "$before" ]]; then
+        renewed=true
+        if ! web_reload "$svc"; then
+            if [[ "$method" == selfsigned ]]; then
+                cat "${crt}_avant_renouvellement_$TS" > "$crt"
+                die "configuration de $svc refusée avec le nouveau certificat : ancien certificat remis"
+            fi
+            die "certificat renouvelé mais configuration de $svc refusée : vérifier « nginx -t »"
+        fi
+    fi
+    msg="certificat renouvelé, $svc rechargé"
+    [[ "$renewed" == false ]] && msg="certbot n'a rien renouvelé (échéance pas encore atteinte pour certbot)"
+    [[ -z "$svc" && "$renewed" == true ]] && msg="certificat renouvelé (aucun serveur web détecté à recharger : WEB_SERVICE)"
+    echo "{\"renewed\": $renewed, \"method\": $(json_str "$method"), \"file\": $(json_str "$crt"),"\
+" \"web\": $(json_str "$svc"), \"before\": $(json_str "$before"), \"after\": $(json_str "$after"),"\
+" \"message\": $(json_str "$msg")}"
     ;;
 odoo-status)
     systemctl is-active "$ODOO_SERVICE" || true

@@ -71,6 +71,8 @@ def agent(cmd):
     ("pg-control 15 ../main", "nom d'instance invalide"),
     ("fs-import /etc/shadow", "chemin non autorisé"),
     ("pg-restore-cluster 15 main lnhc 2026-11-22", "horodatage invalide"),
+    ("cert-renew --days=abc", "nombre de jours invalide"),
+    ("cert-renew --bad", "option inconnue"),
 ])
 def test_agent_refuses(cmd, msg):
     r = agent(cmd)

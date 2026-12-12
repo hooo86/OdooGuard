@@ -8,6 +8,8 @@ passage que l'état des sauvegardes), donc mêmes alertes sans rafale (``Alerter
   Seuils en pourcentage d'occupation : [monitoring] disk_warn_pct / disk_crit_pct.
 * **Services** : services OdooGuard importants (local, systemctl) et, sur le serveur
   Odoo, Odoo, PostgreSQL, serveur web, cron et ssh (liste établie par l'agent).
+* **Certificat HTTPS d'Odoo** : expiration, nom, redirection du port 8069,
+  renouvellement automatique (module ``certcheck``).
 * **Sécurité Odoo** : connexions réussies et échouées lues dans le journal d'Odoo
   (lignes « Login failed / Login successful », niveau de journal info), et comptes
   créés, supprimés, archivés ou réactivés (comparaison avec le relevé précédent).
@@ -309,6 +311,14 @@ def collect(cfg: Config, history: History, *, query_source: bool = True,
             msg = "service introuvable sur ce serveur (nom à vérifier dans les réglages)"
         comps.append(_comp(f"service:{s['host']}:{s['unit']}", s["level"],
                            f"Service {s['unit']} ({host})", msg))
+    if cfg.certificate.enabled:
+        from odooguard import certcheck
+        try:
+            comp, data["certificate"] = certcheck.collect(cfg, history, now)
+            comps.append(comp)
+        except Exception as exc:  # noqa: BLE001 - ne jamais bloquer l'état
+            log.warning("certificat : %s", exc)
+            comps.append(_comp(certcheck.COMPONENT, "warning", certcheck.LABEL, f"contrôle impossible : {exc}"[:300]))
     if cfg.monitoring.security:
         comps.append(security_component(cfg, history, now))
         day = now - 86400

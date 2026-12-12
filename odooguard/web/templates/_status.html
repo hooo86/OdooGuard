@@ -133,6 +133,12 @@
       </div>
       {% endif %}
       {% endfor %}
+      {% if mon.certificate and mon.certificate.checked_at %}{% set ct = mon.certificate %}
+      <footer class="panel-foot">
+        <span class="group-title">Certificat HTTPS d'Odoo</span>
+        <span class="small"><a href="/surveillance#certificat">{{ badge(ct.level) }} {% if ct.days_left is defined and ct.days_left is not none %}<strong>{{ ct.days_left|round|int }}</strong> jour(s) restant(s){% else %}{{ ct.message }}{% endif %}</a></span>
+      </footer>
+      {% endif %}
       {% if mon.security %}
       <footer class="panel-foot">
         <span class="group-title">Sécurité Odoo (24 h)</span>
