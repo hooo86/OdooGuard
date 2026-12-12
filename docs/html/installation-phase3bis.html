@@ -1,0 +1,244 @@
+<nav class="doc-toc" aria-label="Sommaire"><p class="doc-toc-title">Sommaire</p>
+<ul>
+<li><a href="#phase-3-bis--copie-hors-ligne-vers-g"
+id="toc-phase-3-bis--copie-hors-ligne-vers-g">Phase 3 bis : copie hors
+ligne vers G:\</a>
+<ul>
+<li><a href="#1-principe" id="toc-1-principe">1. Principe</a></li>
+<li><a href="#2-matériel" id="toc-2-matériel">2. Matériel</a></li>
+<li><a href="#3-mise-à-jour-dodooguard"
+id="toc-3-mise-à-jour-dodooguard">3. Mise à jour d'OdooGuard</a></li>
+<li><a href="#4-installation-sur-le-poste-windows"
+id="toc-4-installation-sur-le-poste-windows">4. Installation sur le
+poste Windows</a>
+<ul>
+<li><a href="#41-fichiers-et-compte-de-service"
+id="toc-41-fichiers-et-compte-de-service">4.1 Fichiers et compte de
+service</a></li>
+<li><a href="#42-premier-essai-à-la-main"
+id="toc-42-premier-essai-à-la-main">4.2 Premier essai, à la
+main</a></li>
+<li><a href="#43-tâche-planifiée" id="toc-43-tâche-planifiée">4.3 Tâche
+planifiée</a></li>
+<li><a href="#44-rotation-des-disques"
+id="toc-44-rotation-des-disques">4.4 Rotation des disques</a></li>
+</ul></li>
+<li><a
+href="#5-contrôle-périodique-du-contenu-recommandé-chaque-trimestre"
+id="toc-5-contrôle-périodique-du-contenu-recommandé-chaque-trimestre">5.
+Contrôle périodique du contenu (recommandé chaque trimestre)</a></li>
+<li><a href="#6-retour-arrière" id="toc-6-retour-arrière">6. Retour
+arrière</a></li>
+<li><a href="#7-tests" id="toc-7-tests">7. Tests</a></li>
+</ul></li>
+</ul>
+</nav>
+
+<div class="doc-body">
+<h1 id="phase-3-bis--copie-hors-ligne-vers-g">Phase 3 bis : copie hors
+ligne vers G:\</h1>
+<h2 id="1-principe">1. Principe</h2>
+<p>La copie hors ligne est le <strong>dernier recours</strong>. Elle
+sert si OdooGuard, server01 et les deux NAS sont perdus (incendie,
+rançongiciel qui a chiffré tout le réseau…). Elle ne protège que si le
+disque est <strong>déconnecté</strong> en dehors de la copie : disque
+débranché et rangé ailleurs, ou au minimum mis hors ligne par le
+script.</p>
+<pre><code>OdooGuard ──(copie horaire vérifiée + MANIFEST)──► NAS 192.168.8.30  \\…\odoo\odooguard
+                                               └─► NAS 192.168.3.19  \\…\Backups\odooguard
+Poste Windows ── Copy-OdooGuardOffline.ps1 (hebdomadaire) ──► G:\OdooGuard ── hors ligne
+       └── rapport ──► OdooGuard (tableau de bord, alertes, Zabbix : composant ext:offline)</code></pre>
+<p><code>deploy/windows/Copy-OdooGuardOffline.ps1</code> remplace
+l'ancien script de copie. Ce dernier ne m'a pas été transmis : le
+nouveau script est écrit à partir des besoins, et l'ancien peut tourner
+en parallèle pendant la transition (paramètre
+<code>-ExtraSources</code>, voir 4.3).</p>
+<p><strong>Ce que le script garantit :</strong></p>
+<table>
+<thead>
+<tr class="header">
+<th>Risque</th>
+<th>Parade</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Mauvais disque branché</td>
+<td>étiquette de volume vérifiée (<code>ODOOGUARD-A</code>,
+<code>ODOOGUARD-B</code>…)</td>
+</tr>
+<tr class="even">
+<td>Disque défaillant ou en lecture seule</td>
+<td>test d'écriture de 4 Mo avec relecture avant la copie</td>
+</tr>
+<tr class="odd">
+<td>Disque trop petit</td>
+<td>espace nécessaire calculé d'après le manifeste, plus une marge de 50
+Gio</td>
+</tr>
+<tr class="even">
+<td>NAS principal en panne ou en erreur d'E/S</td>
+<td>bascule automatique sur le NAS secondaire, avec avertissement</td>
+</tr>
+<tr class="odd">
+<td>Copie NAS ancienne (OdooGuard arrêté)</td>
+<td>âge du manifeste contrôlé (26 h max) : avertissement</td>
+</tr>
+<tr class="even">
+<td>Copie interrompue ou incohérente</td>
+<td><strong>vérification fichier par fichier</strong> contre le
+manifeste d'OdooGuard (présence et taille), seconde passe puis
+échec</td>
+</tr>
+<tr class="odd">
+<td>Dépôt copié pendant qu'OdooGuard l'alimente</td>
+<td>ordre de copie sûr (index avant données), puis vérification</td>
+</tr>
+<tr class="even">
+<td>Rançongiciel sur le poste Windows</td>
+<td>disque mis <strong>hors ligne</strong> après la copie (option),
+copie hebdomadaire seulement</td>
+</tr>
+<tr class="odd">
+<td>Copie qui ne tourne plus</td>
+<td>rapport à OdooGuard après chaque exécution ; sans rapport réussi
+depuis 8 jours, alerte critique</td>
+</tr>
+<tr class="even">
+<td>Données lisibles par qui trouve le disque</td>
+<td>dépôts chiffrés (AES-256) ; secrets sous pli scellé</td>
+</tr>
+</tbody>
+</table>
+<p>Le <strong>manifeste</strong> (<code>MANIFEST.json</code> +
+<code>MANIFEST.files.tsv</code>) est écrit par OdooGuard sur chaque NAS
+à la fin de chaque copie horaire, <strong>après</strong> vérification.
+Il liste chaque fichier des deux dépôts avec sa taille. Il est recopié
+sur G:\ avec la copie, ce qui permet d'en revérifier le contenu plus
+tard.</p>
+<h2 id="2-matériel">2. Matériel</h2>
+<ul>
+<li><p><strong>Deux disques externes</strong> au moins, en rotation :
+l'un branché pour la copie, l'autre hors site. Capacité ≥ 1,5 × la
+taille des dépôts OdooGuard (<code>total_bytes</code> de
+<code>MANIFEST.json</code>, ou page « Sauvegardes » du tableau de bord),
+soit environ 1 To au départ.</p></li>
+<li><p>Formatage NTFS. Étiquettes <code>ODOOGUARD-A</code>,
+<code>ODOOGUARD-B</code>, et lettre G: fixée dans
+<code>diskmgmt.msc</code>.</p></li>
+<li><p>Relever le numéro de série de chaque disque, pour la mise hors
+ligne automatique :</p>
+<pre class="powershell"><code>Get-Disk | Select-Object Number, FriendlyName, SerialNumber, Size</code></pre></li>
+</ul>
+<h2 id="3-mise-à-jour-dodooguard">3. Mise à jour d'OdooGuard</h2>
+<p>Le manifeste est produit par OdooGuard à partir de cette version
+:</p>
+<pre class="bash"><code>cd /root/odooguard-src &amp;&amp; git pull</code></pre>
+<pre class="bash"><code>sudo rsync -a --delete --exclude .git --exclude tests --exclude venv ./ /opt/odooguard/</code></pre>
+<pre class="bash"><code>sudo systemctl start odooguard-copy.service</code></pre>
+<p>Vérifier ensuite la présence de
+<code>\\192.168.8.30\odoo\odooguard\MANIFEST.json</code>. Le manifeste
+est réécrit à chaque copie horaire.</p>
+<h2 id="4-installation-sur-le-poste-windows">4. Installation sur le
+poste Windows</h2>
+<h3 id="41-fichiers-et-compte-de-service">4.1 Fichiers et compte de
+service</h3>
+<ol type="1">
+<li><p>Créer <code>C:\OdooGuard\</code> et y copier les quatre scripts
+de <code>deploy\windows\</code> :
+<code>Copy-OdooGuardOffline.ps1</code>,
+<code>Send-OdooGuardReport.ps1</code>,
+<code>Register-OdooGuardOfflineTask.ps1</code> et
+<code>Get-VeeamStatus.ps1</code>.</p></li>
+<li><p>Copier le jeton <code>/etc/odooguard/tokens/offline</code>
+d'OdooGuard dans <code>C:\OdooGuard\offline.token</code>, puis en
+restreindre l'accès :</p>
+<pre class="powershell"><code>icacls C:\OdooGuard\offline.token /inheritance:r /grant:r &quot;SYSTEM:R&quot; &quot;Administrateurs:R&quot; &quot;svc-odooguard:R&quot;</code></pre></li>
+<li><p>Créer un compte local dédié <code>svc-odooguard</code>, membre
+des Administrateurs : la mise en ligne et hors ligne du disque l'exige.
+Mot de passe long, rangé avec les autres secrets.</p></li>
+<li><p>Sur les NAS, donner à un compte l'accès <strong>en lecture
+seule</strong> aux dossiers <code>odoo\odooguard</code> et
+<code>Backups\odooguard</code>.</p></li>
+<li><p>Enregistrer l'identifiant NAS <strong>avec le compte de
+service</strong>. Il est chiffré par DPAPI et lisible uniquement par ce
+compte, sur ce poste :</p>
+<pre class="powershell"><code>runas /user:.\svc-odooguard &quot;powershell -NoProfile -ExecutionPolicy Bypass -File C:\OdooGuard\Copy-OdooGuardOffline.ps1 -SaveNasCredential -CredentialFile C:\OdooGuard\nas.cred.xml&quot;</code></pre></li>
+</ol>
+<h3 id="42-premier-essai-à-la-main">4.2 Premier essai, à la main</h3>
+<p>Le disque G: étant branché, dans une console PowerShell
+<strong>administrateur</strong> :</p>
+<pre class="powershell"><code>C:\OdooGuard\Copy-OdooGuardOffline.ps1 -CredentialFile C:\OdooGuard\nas.cred.xml -AllowedVolumeLabels ODOOGUARD-A,ODOOGUARD-B -CertThumbprint &lt;EMPREINTE SHA-1 d&#39;install-phase2.sh&gt; -Verbose</code></pre>
+<p>La première copie transfère tout, de l'ordre de 300 Gio à 1 To selon
+l'historique : compter plusieurs heures. Les suivantes ne copient que
+les nouveaux fichiers. En fin de copie :</p>
+<ul>
+<li><code>G:\OdooGuard\DERNIERE_COPIE.txt</code> résume la copie ;</li>
+<li><code>C:\OdooGuard\logs\</code> contient le journal et le détail
+robocopy ;</li>
+<li>la page d'état d'OdooGuard affiche « Copie hors ligne G:\ » en
+OK.</li>
+</ul>
+<p>Codes de retour du script : <code>0</code> réussi, <code>1</code>
+réussi avec avertissements (NAS secondaire utilisé, source ancienne…),
+<code>2</code> échec.</p>
+<h3 id="43-tâche-planifiée">4.3 Tâche planifiée</h3>
+<pre class="powershell"><code>C:\OdooGuard\Register-OdooGuardOfflineTask.ps1 -Account &#39;.\svc-odooguard&#39; -Day Saturday -At &#39;10:00&#39; -Arguments &quot;-CredentialFile C:\OdooGuard\nas.cred.xml -AllowedVolumeLabels ODOOGUARD-A,ODOOGUARD-B -DiskSerialNumbers &lt;SÉRIE-A&gt;,&lt;SÉRIE-B&gt; -CertThumbprint &lt;EMPREINTE&gt;&quot;</code></pre>
+<ul>
+<li><code>-DiskSerialNumbers</code> active la mise <strong>en
+ligne</strong> du disque au début et <strong>hors ligne</strong> à la
+fin. Le disque peut ainsi rester branché sans être exposé. Le débrancher
+et l'échanger reste préférable.</li>
+<li>Transition : pour continuer à copier les anciennes archives
+d'<code>odoo_backup.sh</code>, ajouter
+<code>-ExtraSources @{ancien='\\192.168.8.30\odoo\&lt;dossier des anciennes sauvegardes&gt;'}</code>.
+Ce paramètre ne passe pas par <code>-File</code> ; utiliser plutôt une
+petite surcouche <code>C:\OdooGuard\copie.ps1</code> qui appelle le
+script avec ce paramètre.</li>
+<li>Rythme : hebdomadaire par défaut. S'il change, ajuster
+<code>[external:offline] max_age</code> dans
+<code>/etc/odooguard/odooguard.conf</code> (8 jours par défaut).</li>
+</ul>
+<h3 id="44-rotation-des-disques">4.4 Rotation des disques</h3>
+<p>Chaque semaine (par exemple le lundi) :</p>
+<ol type="1">
+<li>vérifier au tableau de bord que la copie du samedi est OK ;</li>
+<li>débrancher le disque en service et le ranger <strong>hors
+site</strong> (coffre, autre bâtiment) ;</li>
+<li>brancher l'autre disque.</li>
+</ol>
+<p>Le contenu de <code>DERNIERE_COPIE.txt</code> indique de quand date
+chaque disque. Le rapport précise aussi l'étiquette du disque
+utilisé.</p>
+<h2 id="5-contrôle-périodique-du-contenu-recommandé-chaque-trimestre">5.
+Contrôle périodique du contenu (recommandé chaque trimestre)</h2>
+<p>La vérification par manifeste garantit une copie
+<strong>complète</strong>. Pour garantir aussi que les données sont
+<strong>lisibles</strong>, on peut tester restic depuis Windows avec
+<code>restic.exe</code> (binaire officiel Windows) et le mot de passe
+restic du pli scellé :</p>
+<pre class="powershell"><code>restic.exe -r G:\OdooGuard\restic check --read-data-subset=5%</code></pre>
+<p>Le test complet, une restauration réelle depuis le disque, est décrit
+dans <code>docs/restauration.md</code>, partie B4.</p>
+<h2 id="6-retour-arrière">6. Retour arrière</h2>
+<pre class="powershell"><code>Unregister-ScheduledTask -TaskName &#39;OdooGuard - copie hors ligne G&#39; -Confirm:$false</code></pre>
+<p>Réactiver ensuite l'ancien script de copie. Côté OdooGuard, le
+manifeste est inoffensif et peut rester. Pour supprimer l'alerte « pas
+de rapport », mettre <code>[external:offline] enabled = no</code>.</p>
+<h2 id="7-tests">7. Tests</h2>
+<ul>
+<li><strong>OdooGuard</strong> (<code>python3 -m pytest -q</code>) :
+écriture du manifeste. Il contient les deux dépôts, mais ni les verrous
+restic ni les fichiers temporaires. Le TSV est exact et son empreinte
+SHA-256 figure dans l'en-tête.</li>
+<li><strong>Scripts PowerShell</strong> : <strong>pas encore
+exécutés.</strong> Je n'ai pas pu installer PowerShell dans mon
+environnement de développement. Seuls ont été vérifiés l'équilibre des
+délimiteurs, l'encodage UTF-8 avec BOM et la compatibilité avec Windows
+PowerShell 5.1 (pas d'opérateur <code>?.</code>, <code>??</code>, etc.).
+Le premier essai manuel (4.2) sert donc de test d'acceptation. Faire
+aussi un essai avec le NAS principal débranché, pour vérifier la
+bascule, et un avec un disque d'étiquette non autorisée, qui doit être
+refusé.</li>
+</ul>
+</div>

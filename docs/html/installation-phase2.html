@@ -1,0 +1,359 @@
+<nav class="doc-toc" aria-label="Sommaire"><p class="doc-toc-title">Sommaire</p>
+<ul>
+<li><a
+href="#phase-2--tableau-de-bord-alertes-zabbix-veeam-et-copie-hors-ligne"
+id="toc-phase-2--tableau-de-bord-alertes-zabbix-veeam-et-copie-hors-ligne">Phase
+2 : tableau de bord, alertes, Zabbix, Veeam et copie hors ligne</a>
+<ul>
+<li><a href="#1-ce-qui-est-livré" id="toc-1-ce-qui-est-livré">1. Ce qui
+est livré</a></li>
+<li><a href="#2-installation-odooguard"
+id="toc-2-installation-odooguard">2. Installation (OdooGuard)</a>
+<ul>
+<li><a href="#21-comptes-du-tableau-de-bord"
+id="toc-21-comptes-du-tableau-de-bord">2.1 Comptes du tableau de
+bord</a></li>
+<li><a href="#22-e-mail" id="toc-22-e-mail">2.2 E-mail</a></li>
+<li><a href="#23-telegram" id="toc-23-telegram">2.3 Telegram</a></li>
+<li><a href="#24-vérification-des-alertes"
+id="toc-24-vérification-des-alertes">2.4 Vérification des
+alertes</a></li>
+</ul></li>
+<li><a href="#3-zabbix" id="toc-3-zabbix">3. Zabbix</a>
+<ul>
+<li><a href="#certificat-du-tableau-de-bord--non-sécurisé-"
+id="toc-certificat-du-tableau-de-bord--non-sécurisé-">Certificat du
+tableau de bord (« Non sécurisé »)</a></li>
+</ul></li>
+<li><a href="#4-veeam-et-copie-hors-ligne-g-windows"
+id="toc-4-veeam-et-copie-hors-ligne-g-windows">4. Veeam et copie hors
+ligne G:\ (Windows)</a>
+<ul>
+<li><a href="#41-veeam-br" id="toc-41-veeam-br">4.1 Veeam
+B&amp;R</a></li>
+<li><a href="#42-copie-hors-ligne-vers-g"
+id="toc-42-copie-hors-ligne-vers-g">4.2 Copie hors ligne vers
+G:\</a></li>
+</ul></li>
+<li><a href="#5-retour-arrière-phase-2"
+id="toc-5-retour-arrière-phase-2">5. Retour arrière (phase 2)</a></li>
+<li><a href="#6-tests" id="toc-6-tests">6. Tests</a></li>
+</ul></li>
+</ul>
+</nav>
+
+<div class="doc-body">
+<h1
+id="phase-2--tableau-de-bord-alertes-zabbix-veeam-et-copie-hors-ligne">Phase
+2 : tableau de bord, alertes, Zabbix, Veeam et copie hors ligne</h1>
+<h2 id="1-ce-qui-est-livré">1. Ce qui est livré</h2>
+<table>
+<thead>
+<tr class="header">
+<th>Brique</th>
+<th>Rôle</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Tableau de bord</strong>
+<code>https://192.168.8.81:8443</code></td>
+<td>État global, perte de données max. actuelle (base / fichiers),
+dernière sauvegarde réussie par composant (âge, taille, ajouté, durée),
+courbes de perte de données sur 7 jours, sauvegardes disponibles
+(fenêtre de restauration), historique, alertes, audit. <strong>Lecture
+seule.</strong></td>
+</tr>
+<tr class="even">
+<td><strong>Alertes e-mail + Telegram</strong></td>
+<td>Un message groupé par changement : nouveau problème, aggravation ou
+atténuation, rappel toutes les 4 h, « résolu ». Échecs de sauvegarde
+(<code>OnFailure</code>) envoyés immédiatement.</td>
+</tr>
+<tr class="odd">
+<td><strong>Zabbix</strong></td>
+<td><code>odooguard-zabbix</code> + <code>UserParameter</code> + modèle
+avec découverte automatique des composants et déclencheurs.</td>
+</tr>
+<tr class="even">
+<td><strong>Veeam / copie G:\</strong></td>
+<td>Scripts PowerShell qui envoient un rapport après chaque exécution.
+L'absence de rapport réussi est elle-même une alerte.</td>
+</tr>
+</tbody>
+</table>
+<p>Principes :</p>
+<ul>
+<li>le tableau de bord ne lance aucune opération. Il peut être arrêté
+sans effet sur les sauvegardes, qui restent pilotées par les timers
+systemd ;</li>
+<li>si l'e-mail et Telegram tombent tous les deux, le composant « Chaîne
+d'alerte » passe en critique, et Zabbix et le tableau de bord le
+montrent ;</li>
+<li>Zabbix ne lit qu'une copie publique de l'état
+(<code>/var/lib/odooguard-public/status.json</code>, sans secret). Son
+compte n'a aucun droit sur les sauvegardes ni sur l'historique.</li>
+</ul>
+<pre><code> timers systemd ── odooguard status --check --record (5 min) ──► status.json (privé)
+                                    │                         └► /var/lib/odooguard-public/status.json ─► Zabbix agent 2
+                                    └► Alerter ─► journal + e-mail + Telegram (changements seulement)
+ Veeam (Windows) ─ Get-VeeamStatus.ps1 ─┐
+ Copie G:\ (Windows) ─ Send-OdooGuardReport.ps1 ─┴► POST /api/v1/report/&lt;nom&gt; (jeton dédié) ─► historique
+ Navigateur ──HTTPS──► odooguard-web (FastAPI, lecture seule) ◄── status.json + historique SQLite</code></pre>
+<p><img src="/documentation/img/tableau-de-bord.png"
+alt="Tableau de bord (données d&#39;exemple)" /></p>
+<h2 id="2-installation-odooguard">2. Installation (OdooGuard)</h2>
+<p>Prérequis : la phase 1 est installée et fonctionne
+(<code>sudo odooguard status</code>).</p>
+<pre class="bash"><code>cd /root/odooguard-src &amp;&amp; git pull</code></pre>
+<pre class="bash"><code>sudo OG_IP=192.168.8.81 ./install/install-phase2.sh</code></pre>
+<p>Le script effectue les opérations suivantes :</p>
+<ul>
+<li>met à jour <code>/opt/odooguard</code> ;</li>
+<li>crée l'environnement Python <code>/opt/odooguard/venv</code> avec
+les versions figées de <code>requirements-web.txt</code> ;</li>
+<li>génère le certificat HTTPS auto-signé (10 ans) et les jetons Veeam
+et copie hors ligne ;</li>
+<li>ajoute les sections de la phase 2 à <code>odooguard.conf</code>,
+après en avoir fait une copie <code>.avant-phase2</code> ;</li>
+<li>active <code>odooguard-web</code> ;</li>
+<li>installe le <code>UserParameter</code> Zabbix si l'agent 2 est
+présent.</li>
+</ul>
+<p>Sans accès Internet sur OdooGuard, préparer les paquets Python sur un
+autre poste :</p>
+<pre class="bash"><code>pip download -r requirements-web.txt -d wheels</code></pre>
+<p>Copier le dossier <code>wheels</code>, puis :</p>
+<pre class="bash"><code>sudo WHEELHOUSE=/root/wheels ./install/install-phase2.sh</code></pre>
+<h3 id="21-comptes-du-tableau-de-bord">2.1 Comptes du tableau de
+bord</h3>
+<pre class="bash"><code>sudo odooguard web-user add admin</code></pre>
+<pre class="bash"><code>sudo odooguard web-user list</code></pre>
+<p>Le mot de passe fait au moins 12 caractères et il est stocké haché
+(PBKDF2-SHA256, 600 000 itérations) dans
+<code>/etc/odooguard/web/users</code>. Cinq échecs depuis une même
+adresse bloquent les connexions pendant 10 min. Chaque connexion est
+tracée dans l'audit.</p>
+<p>Pare-feu : n'ouvrir le port 8443 qu'au réseau d'administration.</p>
+<pre class="bash"><code>sudo ufw allow from 192.168.8.0/24 to any port 8443 proto tcp</code></pre>
+<h3 id="22-e-mail">2.2 E-mail</h3>
+<p>Dans <code>/etc/odooguard/odooguard.conf</code>, section
+<code>[smtp]</code> : <code>host</code>, <code>port</code>,
+<code>security</code> (<code>starttls</code>, <code>ssl</code> ou
+<code>none</code>), <code>user</code>, <code>from</code> et
+<code>to</code> (plusieurs adresses séparées par des virgules). Le mot
+de passe va dans un fichier séparé :</p>
+<pre class="bash"><code>sudoedit /etc/odooguard/smtp.pass</code></pre>
+<p>Cas courants :</p>
+<table>
+<thead>
+<tr class="header">
+<th>Relais</th>
+<th>Réglages</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Relais interne sans authentification</td>
+<td><code>port = 25</code>, <code>security = none</code>,
+<code>user =</code> vide</td>
+</tr>
+<tr class="even">
+<td>Office 365</td>
+<td><code>host = smtp.office365.com</code>, <code>port = 587</code>,
+<code>security = starttls</code>, compte de messagerie dédié (SMTP AUTH
+activé pour ce compte)</td>
+</tr>
+<tr class="odd">
+<td>Gmail / Google Workspace</td>
+<td><code>smtp.gmail.com</code>, <code>587</code>,
+<code>starttls</code>, mot de passe d'application</td>
+</tr>
+</tbody>
+</table>
+<h3 id="23-telegram">2.3 Telegram</h3>
+<ol type="1">
+<li><p>Dans Telegram, ouvrir <code>@BotFather</code>, envoyer
+<code>/newbot</code> et noter le jeton.</p></li>
+<li><p>Créer un groupe « Alertes OdooGuard », y ajouter le bot et y
+envoyer un message.</p></li>
+<li><p>Récupérer l'identifiant du groupe depuis un poste ayant accès à
+Internet. Il commence par <code>-100</code> :</p>
+<pre class="bash"><code>curl -s &quot;https://api.telegram.org/bot&lt;JETON&gt;/getUpdates&quot; | python3 -m json.tool | grep -A3 &#39;&quot;chat&quot;&#39;</code></pre></li>
+<li><p>Enregistrer le jeton sur OdooGuard :</p>
+<pre class="bash"><code>sudoedit /etc/odooguard/telegram.token</code></pre>
+<p>Puis renseigner <code>[telegram] chat_ids = -100…</code>, et
+<code>https_proxy</code> si la sortie Internet passe par un proxy.
+OdooGuard doit pouvoir joindre
+<code>api.telegram.org:443</code>.</p></li>
+</ol>
+<h3 id="24-vérification-des-alertes">2.4 Vérification des alertes</h3>
+<pre class="bash"><code>sudo odooguard alert-test</code></pre>
+<p>La sortie doit ressembler à :</p>
+<pre><code>journal    ok
+email      ok
+telegram   ok</code></pre>
+<p>Réglages, section <code>[alerts]</code> :</p>
+<ul>
+<li><code>min_level</code> : <code>warning</code> ou
+<code>critical</code>, niveau minimal envoyé par e-mail et Telegram
+;</li>
+<li><code>repeat_hours</code> : intervalle des rappels ;</li>
+<li><code>send_resolved</code> : envoi du message « résolu ».</li>
+</ul>
+<p>Le journal système reçoit tout :</p>
+<pre class="bash"><code>journalctl -t odooguard-alert</code></pre>
+<h2 id="3-zabbix">3. Zabbix</h2>
+<ol type="1">
+<li><p>Sur OdooGuard, installer l'agent 2 (paquet
+<code>zabbix-agent2</code>, dépôt officiel Zabbix à la version du
+serveur) et le déclarer vers le serveur Zabbix. Relancer ensuite
+<code>install-phase2.sh</code>, qui dépose
+<code>/etc/zabbix/zabbix_agent2.d/userparameter_odooguard.conf</code>.</p></li>
+<li><p>Vérifier en local :</p>
+<pre class="bash"><code>sudo -u zabbix /usr/local/bin/odooguard-zabbix overall</code></pre>
+<pre class="bash"><code>zabbix_agent2 -t odooguard.discovery</code></pre></li>
+<li><p>Dans Zabbix : <em>Configuration → Modèles → Importer</em>
+<code>deploy/zabbix/zbx_template_odooguard.yaml</code> (format 6.0,
+importable en 6.0, 6.4 et 7.0). Lier le modèle « OdooGuard by Zabbix
+agent 2 » à l'hôte OdooGuard.</p></li>
+</ol>
+<table>
+<thead>
+<tr class="header">
+<th>Élément</th>
+<th>Clé</th>
+<th>Déclencheur</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>État global (0 OK, 1 avert., 2 crit., 3 inconnu)</td>
+<td><code>odooguard.overall</code></td>
+<td>=2 HAUTE ; =3 HAUTE</td>
+</tr>
+<tr class="even">
+<td>Âge de l'état</td>
+<td><code>odooguard.status.age</code></td>
+<td>&gt; 20 min, ou pas de donnée depuis 15 min : HAUTE</td>
+</tr>
+<tr class="odd">
+<td>Perte de données max. base / fichiers</td>
+<td><code>odooguard.rpo[db]</code>,
+<code>odooguard.rpo[files]</code></td>
+<td>&gt; 1 h</td>
+</tr>
+<tr class="even">
+<td>Par composant découvert : niveau, âge, taille, durée, message</td>
+<td><code>odooguard.component[&lt;nom&gt;,level|age|size|duration|message]</code></td>
+<td>critique : HAUTE ; avertissement : AVERTISSEMENT</td>
+</tr>
+</tbody>
+</table>
+<p>Un état absent ou périmé renvoie toujours « inconnu » (3), jamais «
+OK ». Si la VM OdooGuard ou son contrôle s'arrête, Zabbix alerte de son
+côté, indépendamment des alertes d'OdooGuard.</p>
+<h3 id="certificat-du-tableau-de-bord--non-sécurisé-">Certificat du
+tableau de bord (« Non sécurisé »)</h3>
+<p>Le certificat doit contenir <strong>exactement</strong> le nom tapé
+dans le navigateur. Le recréer avec ce nom :</p>
+<pre class="bash"><code>cd /root/odooguard-src &amp;&amp; sudo OG_NAMES=&quot;odooguard.lnhc.dz&quot; OG_IP=192.168.8.81 ./install/web-cert.sh</code></pre>
+<p>Puis l'installer sur chaque poste Windows dans les <strong>autorités
+de certification racines de confiance</strong> de l'ordinateur
+(PowerShell administrateur), et redémarrer le navigateur :</p>
+<pre class="powershell"><code>Import-Certificate -FilePath .\odooguard.crt -CertStoreLocation Cert:\LocalMachine\Root</code></pre>
+<p>L'empreinte change : mettre à jour <code>-CertThumbprint</code> des
+tâches planifiées Windows (Veeam).</p>
+<h2 id="4-veeam-et-copie-hors-ligne-g-windows">4. Veeam et copie hors
+ligne G:\ (Windows)</h2>
+<p>Sur chaque machine Windows concernée, créer
+<code>C:\OdooGuard\</code> et y copier <code>deploy/windows/*.ps1</code>
+ainsi que le jeton du composant :</p>
+<ul>
+<li><code>/etc/odooguard/tokens/veeam</code> sur le serveur Veeam ;</li>
+<li><code>/etc/odooguard/tokens/offline</code> sur le poste de copie
+G:.</li>
+</ul>
+<p>Restreindre ensuite les droits du fichier <code>.token</code> au
+compte de la tâche planifiée :</p>
+<pre class="powershell"><code>icacls C:\OdooGuard\veeam.token /inheritance:r /grant:r &quot;SYSTEM:R&quot; &quot;Administrateurs:R&quot;</code></pre>
+<p>Le certificat est auto-signé : utiliser
+<code>-CertThumbprint &lt;empreinte SHA-1&gt;</code>, affichée par
+<code>install-phase2.sh</code>, ou importer
+<code>/etc/odooguard/web/odooguard.crt</code> dans les autorités racines
+de confiance de la machine.</p>
+<h3 id="41-veeam-br">4.1 Veeam B&amp;R</h3>
+<p>Test manuel, en PowerShell administrateur sur le serveur Veeam :</p>
+<pre class="powershell"><code>C:\OdooGuard\Get-VeeamStatus.ps1 -TokenFile C:\OdooGuard\veeam.token -CertThumbprint &lt;EMPREINTE&gt; -Verbose</code></pre>
+<p>Puis créer une tâche planifiée <strong>toutes les heures</strong>,
+avec un compte qui a au moins le rôle « Veeam Backup Viewer ». Action
+:</p>
+<pre><code>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\OdooGuard\Get-VeeamStatus.ps1 -TokenFile C:\OdooGuard\veeam.token -CertThumbprint &lt;EMPREINTE&gt;</code></pre>
+<p>Le script remonte chaque travail planifié : résultat, fin et
+taille.</p>
+<ul>
+<li><code>failed</code> si un travail a échoué ou n'a pas tourné depuis
+26 h (<code>-MaxAgeHours</code>) ;</li>
+<li><code>warning</code> si un travail s'est terminé avec avertissements
+;</li>
+<li><code>success</code> sinon.</li>
+</ul>
+<p><code>-JobNames</code> restreint le relevé à certains travaux.
+<strong>[À VÉRIFIER]</strong> Les propriétés utilisées
+(<code>FindLastSession()</code>, <code>Result</code>,
+<code>EndTime</code>, <code>BackupStats.BackupSize</code>) sont celles
+de VBR 12 : faire le test manuel ci-dessus sur la version installée.</p>
+<h3 id="42-copie-hors-ligne-vers-g">4.2 Copie hors ligne vers G:\</h3>
+<p><strong>Remplacé par la phase 3 bis</strong>
+(<code>docs/installation-phase3bis.md</code>) : le script
+<code>Copy-OdooGuardOffline.ps1</code> envoie lui-même son rapport. Le
+bloc ci-dessous ne sert que si l'on garde un autre script de copie.
+Ajouter à la fin de ce script :</p>
+<pre class="powershell"><code># $ok, $taille, $debut : à alimenter par le script de copie
+&amp; C:\OdooGuard\Send-OdooGuardReport.ps1 -Name offline `
+    -Status $(if ($ok) { &#39;success&#39; } else { &#39;failed&#39; }) `
+    -Message &quot;Copie G: $(if ($ok) { &#39;terminée&#39; } else { &#39;en échec&#39; })&quot; `
+    -SizeBytes $taille -DurationSeconds ((Get-Date) - $debut).TotalSeconds `
+    -TokenFile C:\OdooGuard\offline.token -CertThumbprint &lt;EMPREINTE&gt;</code></pre>
+<p>Ajuster <code>[external:offline] max_age</code> au rythme réel de la
+copie : 8 jours par défaut, pour une copie hebdomadaire.</p>
+<h2 id="5-retour-arrière-phase-2">5. Retour arrière (phase 2)</h2>
+<p>Le retour arrière n'a aucun effet sur les sauvegardes. La phase 1
+continue de fonctionner : alertes dans le journal,
+<code>OnFailure</code> et <code>status --check</code>.</p>
+<pre class="bash"><code>sudo systemctl disable --now odooguard-web</code></pre>
+<pre class="bash"><code>sudo rm -f /etc/zabbix/zabbix_agent2.d/userparameter_odooguard.conf &amp;&amp; sudo systemctl restart zabbix-agent2</code></pre>
+<p>Revenir à la configuration de la phase 1 (alertes dans le journal
+seulement) :</p>
+<pre class="bash"><code>sudo cp -a /etc/odooguard/odooguard.conf.avant-phase2 /etc/odooguard/odooguard.conf</code></pre>
+<p>Supprimer le modèle dans Zabbix et désactiver les tâches planifiées
+Windows. Les tables ajoutées à l'historique SQLite (<code>alerts</code>,
+<code>notifications</code>, <code>external_reports</code>) sont ignorées
+par la phase 1 : inutile de les supprimer.</p>
+<h2 id="6-tests">6. Tests</h2>
+<ul>
+<li>Tests unitaires, sans dépendance externe :
+<code>python3 -m pytest -q</code>. Ils couvrent la politique anti-rafale
+(nouveau, silence, rappel, résolu, aggravation, regroupement, niveau
+minimal), la panne d'un canal, l'e-mail, Telegram (jeton jamais dans les
+erreurs), les rapports extérieurs et leurs jetons, les réponses Zabbix
+(état périmé jamais OK), et l'application web : authentification, cookie
+<code>HttpOnly</code>/<code>Secure</code>/<code>SameSite</code>, blocage
+après 5 échecs, échappement HTML, CSP, bandeau d'état périmé, API de
+rapport.</li>
+<li>Test de bout en bout <code>tests/integration/lab.sh</code> :
+<strong>49 contrôles OK sur 49</strong>.
+<ul>
+<li>Il installe réellement la phase 2 : venv et dépendances figées.</li>
+<li>Il fait passer les messages de test et d'état par un faux serveur
+SMTP et une fausse API Telegram : une seule alerte groupée pour le NAS
+absent, aucun nouvel envoi au contrôle suivant, message « résolu » au
+retour du NAS.</li>
+<li>Il interroge Zabbix sous le compte <code>nobody</code>, qui ne peut
+pas lire l'historique privé.</li>
+<li>Il teste le tableau de bord en HTTPS, la page Sauvegardes sur un
+vrai dépôt pgBackRest, et le refus d'un rapport Veeam muni d'un mauvais
+jeton.</li>
+</ul></li>
+</ul>
+</div>

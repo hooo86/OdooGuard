@@ -1,0 +1,1264 @@
+#!/bin/bash
+# =============================================================================
+# odooguard-agent - agent à liste blanche exécuté sur les serveurs Odoo
+#                   (server01 et VM de test), en root, via SSH :
+#
+#   /root/.ssh/authorized_keys :
+#     restrict,from="<IP OdooGuard>",command="/usr/local/sbin/odooguard-agent" ssh-ed25519 ... odooguard
+#   /etc/ssh/sshd_config.d/odooguard.conf :
+#     PermitRootLogin forced-commands-only
+#
+# Chaque appel est journalisé (journal système, étiquette odooguard-agent).
+# Les arguments sont validés : uniquement [A-Za-z0-9_.:+/=-], aucun shell.
+# Rien n'est jamais supprimé : ce qui est remplacé est d'abord renommé
+# « <nom>_avant_restauration_<AAAAMMJJ-HHMMSS> ». Seule exception : db-drop-unused,
+# demandé par un administrateur (nom retapé), pour une base présente dans une sauvegarde.
+#
+# Verbes :
+#   rsync --server --sender ...   lecture seule (rrsync -ro), sauvegarde des fichiers
+#   pg-control VER CLUSTER         contenu binaire de global/pg_control
+#   wal-status VER CLUSTER         état du flux WAL vers OdooGuard (JSON)
+#   export                         met à jour /var/lib/odooguard-export (versions, pip...)
+#   db-exists NOM                  {"exists": true|false}
+#   db-sizes                       {"total": octets, "databases": [{"name","bytes"}]}
+#   db-drop-unused NOM             supprime une base inutile et ses pièces jointes ; refusé
+#                                  pour les bases système, db_name d'odoo.conf et PROTECTED_DBS
+#   db-import NOM [--replace] [--private]  pg_restore depuis l'entrée standard
+#                                  (--private : base fermée à Odoo jusqu'à db-promote)
+#   db-promote NOUVELLE PROD       met NOUVELLE en production sous le nom PROD (Odoo
+#                                  arrêté le temps de la bascule ; l'ancienne est renommée)
+#   filestore-import NOM [--replace]  tar depuis l'entrée standard
+#   fs-import CHEMIN               tar depuis l'entrée standard (chemins autorisés)
+#   neutralize NOM                 odoo neutralize, RÉVERSIBLE : ce que les requêtes de
+#                                  neutralisation changent est noté dans la base (odooguard-odoo)
+#   db-unneutralize NOM [--legacy] [--base-url=URL]  fin de la neutralisation : tâches
+#                                  planifiées, messagerie, paiements rétablis, bandeau retiré,
+#                                  base ouverte à Odoo                       [VM de test]
+#   vm-set-production              la VM de test devient la production : plus aucune
+#                                  suppression de base (ALLOW_TEST_DROP=no)  [VM de test]
+#   odoo-events BASE=DEPUIS... [--model=MODELE...]  événements métier (lecture seule) :
+#                                  modules, employés, contrats, paie, factures, paiements
+#   db-report NOM                  comptages de contrôle + lisibilité des pièces jointes (JSON)
+#   odoo-start | odoo-stop | odoo-status
+#   cert-status                    certificats HTTPS du serveur web (JSON, lecture seule) :
+#                                  échéance, noms, méthode, validation certbot
+#   cert-renew [--cert=NOM] [--force] [--days=N]  renouvelle chaque certificat (ou NOM) s'il expire dans N jours
+#                                  (30 par défaut) : certbot, ou régénération du certificat
+#                                  autosigné (même clé, même sujet, mêmes SAN) ; l'ancien est
+#                                  gardé (« _avant_renouvellement_<date> »), configuration du
+#                                  serveur web testée avant rechargement
+#   cert-test [--cert=NOM]         essai à blanc du renouvellement certbot (rien n'est changé)
+#   cert-dns-cloudflare [--cert=NOM]  validation certbot par l'API DNS Cloudflare (jeton sur
+#                                  l'entrée standard) ; certificat redemandé, crochet de rechargement
+#   cert-csr [--cert=NOM]          nouvelle clé privée (gardée sur ce serveur, à côté de la clé
+#                                  actuelle : « <clé>.odooguard-nouvelle ») et demande de
+#                                  certificat (CSR) aux noms du certificat actuel (JSON)
+#   cert-install [--cert=NOM] [--with-key]  installe le certificat (PEM) lu sur l'entrée standard : clé
+#                                  de la dernière demande, clé actuelle, ou clé PEM fournie
+#                                  avec (--with-key) ; anciens gardés, nginx -t, rechargement
+#   monitor CURSEUR BASE...        surveillance, lecture seule : disques, services,
+#                                  connexions Odoo (journal), comptes Odoo (JSON) ;
+#                                  services : Odoo, PostgreSQL, nginx, cron, ssh + MONITOR_SERVICES
+#   pg-restore-cluster VER CLUSTER STANZA HORODATAGE|latest
+#   create-slot VER CLUSTER        (re)crée le slot de réplication « odooguard »
+#   db-list-test                   bases de test « ogtest_* » (JSON)          [VM de test]
+#   db-list-copies                 toutes les bases + pièces jointes orphelines [VM de test]
+#   db-drop-copy NOM               supprime une base et ses pièces jointes    [VM de test]
+#   db-drop-test NOM               supprime une base de test « ogtest_* »     [VM de test]
+#                                  et son filestore ; refusé sauf ALLOW_TEST_DROP=yes
+#   sysinfo                        inventaire en lecture seule (JSON) : système, Odoo,
+#                                  PostgreSQL, wkhtmltopdf, addons_path, paquets Python
+#   odoo-package                   paquet Odoo installé, reconstitué (tar sur la sortie :
+#                                  DEBIAN/ + fichiers du paquet, SANS /etc), lecture seule
+#   agent-update                   remplace l'agent, odooguard-provision et odooguard-odoo (tar sur
+#                                  l'entrée standard)                         [VM de test]
+#   provision                      prépare la VM à l'image de server01 (tar du plan sur
+#                                  l'entrée standard, voir odooguard-provision) [VM de test]
+# =============================================================================
+set -euo pipefail
+umask 027
+# Répertoire neutre : runuser -u postgres ne peut pas lire /root (avertissement psql)
+cd /
+
+CONF=/etc/odooguard-agent.conf
+ODOO_USER=odoo
+ODOO_DB_USER=odoo
+ODOO_SERVICE=odoo
+ODOO_CONF=/etc/odoo/odoo.conf
+ODOO_BIN=/usr/bin/odoo
+FILESTORE=/var/lib/odoo/.local/share/Odoo/filestore
+EXPORT_DIR=/var/lib/odooguard-export
+SLOT=odooguard
+APPNAME=odooguard
+HELPER=/usr/local/sbin/odooguard-odoo
+# Chemins réinstallables par fs-import : "chemin:propriétaire:groupe" séparés par des espaces
+IMPORT_PATHS="/etc/odoo:odoo:odoo"
+RECOVERY_TIMEOUT=21600
+# Seule la VM de test met ALLOW_TEST_DROP=yes : jamais sur server01.
+ALLOW_TEST_DROP=no
+# Bases que db-drop-unused ne supprime jamais (en plus de db_name d'odoo.conf), séparées par des espaces
+PROTECTED_DBS=""
+# Certificats HTTPS d'Odoo (vides = lus dans la configuration nginx ou apache2) ; plusieurs :
+# chemins séparés par des espaces, clés dans le même ordre
+CERT_FILE=""
+CERT_KEY=""
+CERT_METHOD=auto   # auto | certbot | cloudflare | selfsigned | none
+CERT_DAYS=397      # durée d'un certificat autosigné régénéré
+WEB_SERVICE=""     # vide = nginx, apache2 ou haproxy (le premier actif)
+# shellcheck source=/dev/null
+[[ -r "$CONF" ]] && . "$CONF"
+
+TS=$(date +%Y%m%d-%H%M%S)
+cmd="${SSH_ORIGINAL_COMMAND:-$*}"
+
+log()  { logger -t odooguard-agent -p daemon.info -- "$*" 2>/dev/null || true; }
+die()  { logger -t odooguard-agent -p daemon.err -- "ERREUR: $*" 2>/dev/null || true; echo "odooguard-agent: $*" >&2; exit 1; }
+json_str() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
+as_pg() { runuser -u postgres -- "$@"; }
+# Cause probable d'un arrêt de PostgreSQL pendant un chargement (sur stderr) :
+# disque plein, mémoire (OOM killer), dernières lignes graves du journal.
+pg_failure_diag() {
+    local dir free mem oom pglog
+    dir=$(as_pg psql -XAtc 'show data_directory' 2>/dev/null || echo /var/lib/postgresql)
+    free=$(df -h --output=avail,pcent "$dir" 2>/dev/null | tail -1 | awk '{print $1" libres ("$2" occupé)"}')
+    mem=$(free -h 2>/dev/null | awk '/^Mem:/{print "RAM "$2", dispo "$7} /^Swap:/{print "swap "$2}' | paste -sd";" - | sed "s/;/, /")
+    echo "diagnostic : disque PostgreSQL ${free:-?} ; ${mem:-mémoire ?}" >&2
+    if [[ "$(df --output=pcent "$dir" 2>/dev/null | tail -1 | tr -dc 0-9)" -ge 98 ]] 2>/dev/null; then
+        echo "cause probable : DISQUE PLEIN sur la machine cible ($dir)" >&2
+    fi
+    oom=$(journalctl -k --since "-6h" --no-pager -q 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -2)
+    [[ -n "$oom" ]] && { echo "cause probable : MÉMOIRE INSUFFISANTE (OOM killer) :" >&2; echo "$oom" >&2; }
+    pglog=$(ls -t /var/log/postgresql/postgresql-*.log 2>/dev/null | head -1)
+    [[ -n "$pglog" ]] && grep -E "PANIC|FATAL|terminated by signal|No space left|out of memory" "$pglog" | tail -4 | sed 's/^/journal PostgreSQL : /' >&2
+    return 0
+}
+psql_q() { as_pg psql -XAtq "$@"; }
+# Verbes réservés à la VM de test : ALLOW_TEST_DROP=yes ET pas d'archivage pgBackRest
+# (server01 archive ses WAL : jamais de préparation ni de mise à jour sur la production).
+testvm_only() {
+    [[ "$ALLOW_TEST_DROP" == "yes" ]] || die "$1 réservé à la VM de test (ALLOW_TEST_DROP=yes)"
+    if as_pg psql -XAtc "show archive_command" 2>/dev/null | grep -q pgbackrest; then
+        die "$1 refusé : cette machine archive ses WAL avec pgBackRest (production)"
+    fi
+}
+
+log "appel : ${cmd:0:300}"
+
+# --- rsync en lecture seule (sauvegarde des fichiers) -----------------------
+if [[ "$cmd" == "rsync --server --sender "* ]]; then
+    exec nice -n 10 ionice -c2 -n7 /usr/bin/rrsync -ro /
+fi
+
+[[ "$cmd" =~ ^[A-Za-z0-9_.:+/=\ -]+$ ]] || die "caractères interdits dans la commande"
+read -ra argv <<< "$cmd"
+verb="${argv[0]:-}"
+set -- "${argv[@]:1}"
+
+valid_db()      { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$ ]] || die "nom de base invalide : $1"; }
+valid_ver()     { [[ "$1" =~ ^[0-9]{2}$ ]] || die "version PostgreSQL invalide : $1"; }
+valid_cluster() { [[ "$1" =~ ^[a-z0-9_]{1,32}$ ]] || die "nom d'instance invalide : $1"; }
+
+db_exists() { [[ "$(psql_q -v n="$1" <<< "select count(*) from pg_database where datname = :'n'")" == "1" ]]; }
+
+terminate_db() {
+    psql_q -v n="$1" <<< "select pg_terminate_backend(pid) from pg_stat_activity where datname = :'n' and pid <> pg_backend_pid()" >/dev/null
+}
+
+# --- certificats HTTPS (frontal web d'Odoo) -----------------------------------
+web_service() {
+    if [[ -n "$WEB_SERVICE" ]]; then echo "$WEB_SERVICE"; return; fi
+    local s
+    for s in nginx apache2 haproxy; do
+        if systemctl is-active --quiet "$s" 2>/dev/null; then echo "$s"; return; fi
+    done
+    echo ""
+}
+# Certificats servis : une ligne « certificat clé » par certificat, sans doublon.
+# CERT_FILE / CERT_KEY (listes séparées par des espaces, dans le même ordre), sinon nginx ou apache2.
+cert_list() {
+    local f i
+    if [[ -n "$CERT_FILE" ]]; then
+        read -ra cf <<< "$CERT_FILE"; read -ra ck <<< "$CERT_KEY"
+        for i in "${!cf[@]}"; do echo "${cf[$i]} ${ck[$i]:--}"; done
+        return
+    fi
+    {
+        for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf /etc/nginx/nginx.conf; do
+            [[ -r "$f" ]] || continue
+            awk '/^[ \t]*#/{next} {gsub(/[;"]/,"")} $1=="server"{c="";k=""}
+                 $1=="ssl_certificate"{c=$2} $1=="ssl_certificate_key"{k=$2}
+                 c!="" && k!=""{print c, k; c=""; k=""}' "$f"
+        done
+        for f in /etc/apache2/sites-enabled/*; do
+            [[ -r "$f" ]] || continue
+            awk '/^[ \t]*#/{next} {gsub(/"/,"")} tolower($1)=="sslcertificatefile"{c=$2}
+                 tolower($1)=="sslcertificatekeyfile"{k=$2} c!="" && k!=""{print c, k; c=""; k=""}' "$f"
+        done
+    } | awk '!seen[$1]++'
+}
+# Identifiant d'un certificat : nom certbot (/etc/letsencrypt/live/<nom>/), sinon nom du fichier
+cert_id() {
+    if [[ "$1" == /etc/letsencrypt/live/*/* ]]; then basename "$(dirname "$1")"; else local b; b=$(basename "$1"); echo "${b%.*}"; fi
+}
+# pick_cert ID : renseigne crt et key (ID vide : le seul certificat, sinon refus)
+pick_cert() {
+    local c k n=0
+    crt=""; key=""
+    while read -r c k; do
+        [[ -n "$c" ]] || continue
+        n=$((n + 1))
+        if [[ -z "$1" || "$(cert_id "$c")" == "$1" ]]; then crt="$c"; key="$k"; [[ -n "$1" ]] && break; fi
+    done <<< "$(cert_list)"
+    [[ -n "$crt" ]] || die "certificat introuvable${1:+ : $1} (configuration nginx, ou CERT_FILE et CERT_KEY dans $CONF)"
+    [[ -n "$1" || "$n" -eq 1 ]] || die "plusieurs certificats : préciser --cert=NOM"
+    [[ -r "$crt" ]] || die "certificat illisible : $crt"
+}
+valid_cert_id() { [[ "$1" =~ ^[A-Za-z0-9_.-]{1,100}$ ]] || die "nom de certificat invalide : $1"; }
+cert_names() {  # noms DNS (SAN) du certificat, à défaut son CN, séparés par des espaces
+    local n
+    n=$(openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr ',' '\n' | sed -n 's/^ *DNS://p' | paste -sd' ')
+    [[ -z "$n" ]] && n=$(cert_field "$1" subject | tr ',' '\n' | sed -n 's/^CN=//p' | head -1)
+    echo "$n"
+}
+cert_field() { openssl x509 -in "$1" -noout "-$2" -nameopt RFC2253 2>/dev/null | cut -d= -f2-; }
+# certbot | cloudflare | selfsigned | none
+cert_method() {
+    case "$CERT_METHOD" in certbot|cloudflare|selfsigned|none) echo "$CERT_METHOD"; return ;; esac
+    if [[ "$1" == /etc/letsencrypt/* ]] && command -v certbot >/dev/null; then echo certbot; return; fi
+    if [[ -r "$1" && "$(cert_field "$1" issuer | tr '[:upper:]' '[:lower:]')" == *cloudflare* ]]; then echo cloudflare; return; fi
+    if [[ -r "$1" && "$(cert_field "$1" subject)" == "$(cert_field "$1" issuer)" ]]; then echo selfsigned; return; fi
+    echo none
+}
+# Validation certbot (renewal/<nom>.conf) : dns-cloudflare, manual, nginx, webroot, standalone...
+cert_authenticator() {
+    [[ "$1" == /etc/letsencrypt/live/*/* ]] || return 0
+    awk -F' *= *' '$1=="authenticator"{print $2; exit}' "/etc/letsencrypt/renewal/$(cert_id "$1").conf" 2>/dev/null || true
+}
+cert_manual_hook() {
+    grep -q '^manual_auth_hook' "/etc/letsencrypt/renewal/$(cert_id "$1").conf" 2>/dev/null && echo true || echo false
+}
+# Fichier d'identifiants de la validation DNS (dns_cloudflare_credentials...) : chemin et droits
+cert_credentials() {
+    local f
+    f=$(awk -F' *= *' '$1 ~ /^dns_[a-z0-9_]+_credentials$/{print $2; exit}' "/etc/letsencrypt/renewal/$(cert_id "$1").conf" 2>/dev/null || true)
+    [[ -n "$f" ]] || return 0
+    echo "$f $(stat -c %a "$f" 2>/dev/null || echo absent)"
+}
+cert_json() {  # $1 certificat, $2 clé : une ligne JSON
+    local crt="$1" key="$2" cred credf credm
+    cred=$(cert_credentials "$crt"); credf="${cred% *}"; credm="${cred##* }"
+    echo "{\"id\": $(json_str "$(cert_id "$crt")"), \"file\": $(json_str "$crt"), \"key\": $(json_str "$key"),"\
+" \"readable\": $([[ -r "$crt" ]] && echo true || echo false), \"method\": $(json_str "$(cert_method "$crt")"),"\
+" \"not_after\": $(json_str "$(cert_field "$crt" enddate)"), \"subject\": $(json_str "$(cert_field "$crt" subject)"),"\
+" \"issuer\": $(json_str "$(cert_field "$crt" issuer)"), \"names\": $(json_str "$(cert_names "$crt")"),"\
+" \"authenticator\": $(json_str "$(cert_authenticator "$crt")"), \"manual_hook\": $(cert_manual_hook "$crt"),"\
+" \"credentials\": $(json_str "$credf"), \"credentials_mode\": $(json_str "$credm"),"\
+" \"pending_key\": $([[ "$key" != "-" && -e "$key.odooguard-nouvelle" ]] && echo true || echo false)}"
+}
+# Teste la configuration du serveur web puis le recharge (1 si la configuration est refusée)
+web_reload() {
+    case "$1" in
+        nginx) nginx -t >/dev/null 2>&1 || return 1 ;;
+        apache2) apache2ctl configtest >/dev/null 2>&1 || return 1 ;;
+        haproxy) haproxy -c -f /etc/haproxy/haproxy.cfg >/dev/null 2>&1 || return 1 ;;
+        "") return 0 ;;
+    esac
+    systemctl reload "$1"
+}
+DEPLOY_HOOK=/etc/letsencrypt/renewal-hooks/deploy/odooguard-reload-web
+# Après un renouvellement par le minuteur de certbot, le serveur web doit être rechargé
+ensure_deploy_hook() {
+    local svc test
+    svc=$(web_service)
+    [[ -d /etc/letsencrypt && -n "$svc" && ! -e "$DEPLOY_HOOK" ]] || return 0
+    case "$svc" in nginx) test="nginx -t -q" ;; apache2) test="apache2ctl configtest" ;; *) test="true" ;; esac
+    mkdir -p "$(dirname "$DEPLOY_HOOK")"
+    printf '#!/bin/sh\n# Installé par odooguard-agent : recharge %s après un renouvellement certbot\n%s && systemctl reload %s\n' \
+        "$svc" "$test" "$svc" > "$DEPLOY_HOOK"
+    chmod 755 "$DEPLOY_HOOK"
+    log "certificat : crochet certbot installé ($DEPLOY_HOOK)"
+}
+# for_each_cert VERBE [OPTIONS] : un appel de l'agent par certificat (chacun dans son propre
+# processus), résultats regroupés en une ligne JSON. Entrée standard : fichier $FE_STDIN.
+for_each_cert() {
+    local v="$1"; shift
+    local c k id out res="" fe
+    fe=$(mktemp -d)
+    while read -r c k; do
+        [[ -n "$c" ]] || continue
+        id=$(cert_id "$c")
+        if out=$(SSH_ORIGINAL_COMMAND="$v --cert=$id${*:+ $*}" bash "$0" <"${FE_STDIN:-/dev/null}" 2>"$fe/err" | grep '^{' | tail -1) && [[ -n "$out" ]]; then
+            res+="$out"$'\n'
+        else
+            res+="{\"id\": $(json_str "$id"), \"ok\": false, \"error\": $(json_str "$(tail -3 "$fe/err" | sed 's/^odooguard-agent: //' | tr '\n' ' ')")}"$'\n'
+        fi
+    done <<< "$(cert_list)"
+    rm -rf "$fe"
+    python3 -c '
+import json, sys
+rs = [json.loads(l) for l in sys.stdin.read().splitlines() if l.startswith("{")]
+bad = [r for r in rs if r.get("error") or r.get("ok") is False]
+print(json.dumps({"results": rs, "renewed": any(r.get("renewed") for r in rs), "ok": bool(rs) and not bad,
+                  "errors": ["%s : %s" % (r.get("id"), r.get("error") or r.get("message")) for r in bad],
+                  "message": " ; ".join("%s : %s" % (r.get("id"), r.get("error") or r.get("message") or "") for r in rs)
+                             or "aucun certificat trouvé"}))' <<< "$res"
+}
+cert_opt() {  # options communes : --cert=NOM --force --days=N --with-key
+    cert=""; force=no; days=30; with_key=no
+    for a in "$@"; do
+        case "$a" in
+            --cert=*) cert="${a#--cert=}"; valid_cert_id "$cert" ;;
+            --force) force=yes ;;
+            --days=*) days="${a#--days=}"; [[ "$days" =~ ^[0-9]{1,3}$ ]] || die "nombre de jours invalide" ;;
+            --with-key) with_key=yes ;;
+            *) die "option inconnue : $a" ;;
+        esac
+    done
+}
+
+case "$verb" in
+# --------------------------------------------------------------- lecture
+pg-control)
+    valid_ver "$1"; valid_cluster "$2"
+    exec cat "/var/lib/postgresql/$1/$2/global/pg_control"
+    ;;
+wal-status)
+    valid_ver "$1"; valid_cluster "$2"
+    psql_q <<SQL
+select json_build_object(
+  'streaming', exists(select 1 from pg_stat_replication where application_name = '$APPNAME' and state = 'streaming'),
+  'flush_lag_s', (select extract(epoch from coalesce(flush_lag, interval '0')) from pg_stat_replication where application_name = '$APPNAME' limit 1),
+  'lag_bytes', (select pg_wal_lsn_diff(pg_current_wal_lsn(), flush_lsn) from pg_stat_replication where application_name = '$APPNAME' limit 1),
+  'slot_active', (select active from pg_replication_slots where slot_name = '$SLOT'),
+  'slot_wal_status', (select wal_status from pg_replication_slots where slot_name = '$SLOT'),
+  'slot_retained_bytes', (select pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) from pg_replication_slots where slot_name = '$SLOT'),
+  'server_time', now())
+SQL
+    ;;
+export)
+    exec /usr/local/sbin/odooguard-export
+    ;;
+db-exists)
+    valid_db "$1"
+    if db_exists "$1"; then echo '{"exists": true}'; else echo '{"exists": false}'; fi
+    ;;
+db-sizes)
+    # Taille de chaque base (hors modèles) et de toute l'instance (= sauvegarde complète)
+    psql_q <<'SQL'
+select json_build_object(
+  'total', (select sum(pg_database_size(datname)) from pg_database),
+  'databases', coalesce((select json_agg(json_build_object('name', datname, 'bytes', pg_database_size(datname))
+                                  order by pg_database_size(datname) desc)
+                         from pg_database where not datistemplate and datallowconn), '[]'))
+SQL
+    ;;
+db-drop-unused)
+    # Base devenue inutile sur le serveur Odoo (copie, essai) : la confirmation (nom retapé),
+    # le refus des bases suivies et la présence dans la dernière sauvegarde sont vérifiés
+    # par OdooGuard ; ici, garde-fous propres au serveur.
+    valid_db "$1"
+    case "$1" in postgres|template0|template1) die "base système : refusé" ;; esac
+    conf_db=$(sed -n 's/^[[:space:]]*db_name[[:space:]]*=[[:space:]]*//p' "$ODOO_CONF" 2>/dev/null | tr ',' ' ')
+    for p in $conf_db $PROTECTED_DBS; do
+        if [[ "$1" == "$p" ]]; then die "$1 est protégée (db_name d'odoo.conf ou PROTECTED_DBS) : refusé"; fi
+    done
+    db_exists "$1" || die "base absente du serveur : $1"
+    log "suppression de la base inutile $1 (demandée depuis OdooGuard)"
+    terminate_db "$1"
+    as_pg dropdb --force "$1"
+    fs=false
+    if [[ -d "$FILESTORE/$1" ]]; then rm -rf -- "${FILESTORE:?}/$1"; fs=true; fi
+    echo "{\"dropped\": $(json_str "$1"), \"filestore\": $fs}"
+    ;;
+db-report)
+    valid_db "$1"
+    db="$1"
+    db_exists "$db" || die "base absente : $db"
+    report=$(as_pg psql -XAtq -d "$db" <<'SQL'
+select json_build_object(
+  'partners',     (select count(*) from res_partner),
+  'users',        (select count(*) from res_users),
+  'companies',    (select count(*) from res_company),
+  'account_moves',(select case when to_regclass('account_move') is null then null else
+                    (xpath('/row/c/text()', query_to_xml('select count(*) as c from account_move', false, true, '')))[1]::text::bigint end),
+  'sale_orders',  (select case when to_regclass('sale_order') is null then null else
+                    (xpath('/row/c/text()', query_to_xml('select count(*) as c from sale_order', false, true, '')))[1]::text::bigint end),
+  'attachments',  (select count(*) from ir_attachment),
+  'attachments_in_filestore', (select count(*) from ir_attachment where store_fname is not null),
+  'last_write',   (select max(write_date) from res_partner),
+  'neutralized',  (select value from ir_config_parameter where key = 'database.is_neutralized'),
+  'modules_installed', (select count(*) from ir_module_module where state = 'installed'),
+  'last_activity', (select case when to_regclass('mail_message') is null then
+                      (select max(write_date) from res_partner) else
+                      (xpath('/row/c/text()', query_to_xml('select max(create_date) as c from mail_message', false, true, '')))[1]::text::timestamp end))
+SQL
+)
+    # Lisibilité des pièces jointes : échantillon de 200 fichiers au hasard
+    total=0; missing=0
+    while IFS= read -r f; do
+        [[ -z "$f" ]] && continue
+        total=$((total + 1))
+        if ! runuser -u "$ODOO_USER" -- test -r "$FILESTORE/$db/$f"; then missing=$((missing + 1)); fi
+    done < <(as_pg psql -XAtq -d "$db" -c "select store_fname from ir_attachment where store_fname is not null order by random() limit 200")
+    python3 - "$report" "$total" "$missing" <<'PY'
+import json, sys
+r = json.loads(sys.argv[1]); r["attachments_sampled"] = int(sys.argv[2]); r["attachments_missing"] = int(sys.argv[3])
+print(json.dumps(r))
+PY
+    ;;
+db-list-test)
+    [[ "$ALLOW_TEST_DROP" == "yes" ]] || die "db-list-test réservé à la VM de test (ALLOW_TEST_DROP=yes)"
+    psql_q <<< "select coalesce(json_agg(datname order by datname), '[]') from pg_database where datname like 'ogtest\_%'" \
+        | python3 -c 'import json,sys; print(json.dumps({"databases": json.loads(sys.stdin.read() or "[]")}))'
+    ;;
+db-list-copies)
+    # Toutes les bases de la VM de test (copies de la production) : taille, pièces jointes,
+    # neutralisation ; et les dossiers de pièces jointes orphelins (sans base).
+    testvm_only db-list-copies
+    python3 - "$FILESTORE" <<'PY'
+import json, os, subprocess, sys
+fs = sys.argv[1]
+def q(sql, db="postgres"):
+    r = subprocess.run(["runuser", "-u", "postgres", "--", "psql", "-XAtq", "-d", db, "-c", sql],
+                       capture_output=True, text=True, cwd="/")
+    return r.stdout.strip() if r.returncode == 0 else ""
+def du(path):
+    try:
+        r = subprocess.run(["du", "-sb", path], capture_output=True, text=True, timeout=300)
+        return int(r.stdout.split()[0])
+    except Exception:
+        return None
+rows = q("select datname || '|' || pg_database_size(datname) || '|' || datconnlimit from pg_database "
+         "where datallowconn and datname not in ('postgres') and not datistemplate order by datname")
+dbs, names = [], set()
+for line in rows.splitlines():
+    name, size, limit = line.split("|")
+    names.add(name)
+    neut = q("select value from ir_config_parameter where key = 'database.is_neutralized'", name)
+    rev = q("select count(*) from odooguard_neutralization", name)
+    path = os.path.join(fs, name)
+    dbs.append({"name": name, "size": int(size), "neutralized": neut.lower() == "true",
+                "reversible": rev not in ("", "0"),
+                "closed": limit == "0", "filestore": du(path) if os.path.isdir(path) else 0,
+                "mtime": os.path.getmtime(path) if os.path.isdir(path) else None})
+orphans = []
+if os.path.isdir(fs):
+    for d in sorted(os.listdir(fs)):
+        p = os.path.join(fs, d)
+        if os.path.isdir(p) and d not in names:
+            orphans.append({"name": d, "filestore": du(p), "mtime": os.path.getmtime(p)})
+print(json.dumps({"databases": dbs, "orphans": orphans}))
+PY
+    ;;
+db-drop-copy)
+    # Supprime une base de la VM de test et ses pièces jointes (ou un dossier orphelin).
+    testvm_only db-drop-copy
+    valid_db "$1"
+    case "$1" in postgres|template0|template1) die "base système : refusé" ;; esac
+    log "suppression de la copie $1 (VM de test)"
+    if db_exists "$1"; then
+        terminate_db "$1"
+        as_pg dropdb "$1"
+    fi
+    if [[ -d "$FILESTORE/$1" ]]; then rm -rf -- "${FILESTORE:?}/$1"; fi
+    echo "{\"dropped\": $(json_str "$1")}"
+    ;;
+db-drop-test)
+    [[ "$ALLOW_TEST_DROP" == "yes" ]] || die "db-drop-test réservé à la VM de test (ALLOW_TEST_DROP=yes)"
+    valid_db "$1"
+    [[ "$1" == ogtest_* ]] || die "seules les bases ogtest_* peuvent être supprimées"
+    log "suppression de la base de test $1"
+    if db_exists "$1"; then
+        terminate_db "$1"
+        as_pg dropdb "$1"
+    fi
+    [[ -d "$FILESTORE/$1" ]] && rm -rf -- "${FILESTORE:?}/$1"
+    echo "{\"dropped\": $(json_str "$1")}"
+    ;;
+cert-status)
+    svc=$(web_service)
+    {
+        while read -r crt key; do
+            [[ -n "$crt" ]] && cert_json "$crt" "$key"
+        done <<< "$(cert_list)"
+    } | python3 -c '
+import json, sys
+certs = [json.loads(l) for l in sys.stdin.read().splitlines() if l.startswith("{")]
+out = {"found": any(c["readable"] for c in certs), "web": sys.argv[1], "certbot": sys.argv[2] == "yes",
+       "timer": sys.argv[3], "deploy_hook": sys.argv[4] == "yes", "certs": certs}
+if certs:  # compatibilité : premier certificat au premier niveau
+    out.update({k: v for k, v in certs[0].items() if k not in out})
+print(json.dumps(out))' "$svc" "$(command -v certbot >/dev/null && echo yes || echo no)" \
+        "$(systemctl is-active certbot.timer 2>/dev/null || true)" "$([[ -e "$DEPLOY_HOOK" ]] && echo yes || echo no)"
+    ;;
+cert-renew)
+    # Sans --cert : chaque certificat (un processus par certificat)
+    cert_opt "$@"
+    if [[ -z "$cert" ]]; then for_each_cert cert-renew "$@"; exit 0; fi
+    pick_cert "$cert"
+    svc=$(web_service)
+    method=$(cert_method "$crt")
+    before=$(cert_field "$crt" enddate)
+    if [[ "$force" != yes ]] && openssl x509 -in "$crt" -noout -checkend $((days * 86400)) >/dev/null 2>&1; then
+        [[ "$method" == certbot ]] && ensure_deploy_hook
+        echo "{\"id\": $(json_str "$cert"), \"renewed\": false, \"method\": $(json_str "$method"), \"file\": $(json_str "$crt"),"\
+" \"before\": $(json_str "$before"), \"message\": $(json_str "pas encore à renouveler (expire après $days jours)")}"
+        exit 0
+    fi
+    case "$method" in
+    certbot)
+        auth=$(cert_authenticator "$crt")
+        if [[ "$auth" == manual && "$(cert_manual_hook "$crt")" == false ]]; then
+            die "validation manuelle (enregistrement DNS ajouté à la main) : renouvellement automatique impossible ; passer la validation au DNS Cloudflare (page Surveillance)"
+        fi
+        args=(renew --non-interactive --no-random-sleep-on-renew --cert-name "$cert")
+        [[ "$force" == yes ]] && args+=(--force-renewal)
+        log "certificat : certbot ${args[*]}"
+        out=$(certbot "${args[@]}" 2>&1) || die "certbot : $(tail -4 <<< "$out" | tr '\n' ' ')"
+        ensure_deploy_hook
+        ;;
+    selfsigned)
+        [[ "$key" != "-" && -r "$key" ]] || die "clé privée introuvable : renseigner CERT_KEY dans $CONF"
+        [[ "$CERT_DAYS" =~ ^[0-9]{1,4}$ ]] || die "CERT_DAYS invalide dans $CONF"
+        tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+        openssl x509 -x509toreq -in "$crt" -signkey "$key" -copy_extensions copyall -out "$tmp/req.pem" 2>"$tmp/err" \
+            || die "régénération impossible : $(tail -2 "$tmp/err" | tr '\n' ' ')"
+        openssl x509 -req -in "$tmp/req.pem" -signkey "$key" -days "$CERT_DAYS" -sha256 -copy_extensions copyall \
+            -out "$tmp/new.pem" 2>"$tmp/err" || die "régénération impossible : $(tail -2 "$tmp/err" | tr '\n' ' ')"
+        [[ "$(openssl x509 -in "$tmp/new.pem" -noout -pubkey)" == "$(openssl pkey -in "$key" -pubout)" ]] \
+            || die "certificat régénéré incohérent avec la clé privée : rien n'est changé"
+        cp -p -- "$crt" "${crt}_avant_renouvellement_$TS"
+        cat "$tmp/new.pem" > "$crt"
+        log "certificat autosigné régénéré : $crt (ancien : ${crt}_avant_renouvellement_$TS)"
+        ;;
+    cloudflare)
+        die "certificat d'origine Cloudflare : renouvelé par OdooGuard (API Cloudflare, ou demande CSR puis certificat collé, page Surveillance)"
+        ;;
+    *)
+        die "certificat émis par une autorité (ni autosigné, ni certbot) : le renouveler auprès de l'autorité puis remplacer $crt (ou CERT_METHOD dans $CONF)"
+        ;;
+    esac
+    after=$(cert_field "$crt" enddate)
+    renewed=false
+    [[ "$after" != "$before" ]] && renewed=true
+    # certbot : rechargement même sans renouvellement (certificat renouvelé par le minuteur de
+    # certbot mais pas encore servi par le serveur web)
+    if [[ "$renewed" == true || "$method" == certbot ]]; then
+        if ! web_reload "$svc"; then
+            if [[ "$method" == selfsigned && "$renewed" == true ]]; then
+                cat "${crt}_avant_renouvellement_$TS" > "$crt"
+                die "configuration de $svc refusée avec le nouveau certificat : ancien certificat remis"
+            fi
+            die "configuration de $svc refusée : vérifier « nginx -t »"
+        fi
+    fi
+    msg="certificat renouvelé${svc:+, $svc rechargé}"
+    [[ "$renewed" == false ]] && msg="certbot n'a rien renouvelé (échéance pas encore atteinte pour certbot)${svc:+ ; $svc rechargé}"
+    echo "{\"id\": $(json_str "$cert"), \"renewed\": $renewed, \"method\": $(json_str "$method"), \"file\": $(json_str "$crt"),"\
+" \"web\": $(json_str "$svc"), \"before\": $(json_str "$before"), \"after\": $(json_str "$after"),"\
+" \"message\": $(json_str "$msg")}"
+    ;;
+cert-test)
+    # Essai à blanc du renouvellement certbot (serveur de test de Let's Encrypt, rien n'est changé)
+    cert_opt "$@"
+    if [[ -z "$cert" ]]; then for_each_cert cert-test; exit 0; fi
+    pick_cert "$cert"
+    method=$(cert_method "$crt")
+    if [[ "$method" != certbot ]]; then
+        echo "{\"id\": $(json_str "$cert"), \"method\": $(json_str "$method"), \"message\": $(json_str "essai à blanc réservé aux certificats certbot")}"
+        exit 0
+    fi
+    ok=true
+    out=$(certbot renew --dry-run --non-interactive --no-random-sleep-on-renew --cert-name "$cert" 2>&1) || ok=false
+    if [[ "$ok" == true ]]; then msg="essai à blanc réussi : le renouvellement automatique fonctionnera"
+    else msg="essai à blanc en échec : $(grep -iE 'error|fail|problem|detail' <<< "$out" | tail -3 | tr '\n' ' ')"; fi
+    echo "{\"id\": $(json_str "$cert"), \"ok\": $ok, \"method\": \"certbot\", \"authenticator\": $(json_str "$(cert_authenticator "$crt")"),"\
+" \"message\": $(json_str "${msg:0:600}")}"
+    ;;
+cert-dns-cloudflare)
+    # Validation DNS par l'API Cloudflare pour un certificat certbot : jeton sur l'entrée standard
+    # (gardé dans /etc/letsencrypt/odooguard-cloudflare.ini, 600), certificat redemandé avec
+    # ce mode de validation (certbot le retient pour les renouvellements suivants).
+    cert_opt "$@"
+    ini=/etc/letsencrypt/odooguard-cloudflare.ini
+    if [[ -z "$cert" ]]; then
+        FE_STDIN=$(mktemp); trap 'rm -f "$FE_STDIN"' EXIT
+        head -c 600 > "$FE_STDIN"
+        for_each_cert cert-dns-cloudflare
+        exit 0
+    fi
+    pick_cert "$cert"
+    method=$(cert_method "$crt")
+    if [[ "$method" != certbot ]]; then
+        echo "{\"id\": $(json_str "$cert"), \"method\": $(json_str "$method"), \"message\": $(json_str "non concerné (pas un certificat certbot)")}"
+        exit 0
+    fi
+    token=$(head -c 600 | tr -d '\r\n ')
+    if [[ -n "$token" ]]; then
+        [[ "$token" =~ ^[A-Za-z0-9_-]{20,200}$ ]] || die "jeton Cloudflare invalide"
+        (umask 077; printf 'dns_cloudflare_api_token = %s\n' "$token" > "$ini.tmp"); mv -f "$ini.tmp" "$ini"
+    fi
+    [[ -s "$ini" ]] || die "jeton Cloudflare absent"
+    certbot plugins --text 2>/dev/null | grep -q dns-cloudflare \
+        || die "greffon certbot absent : apt install python3-certbot-dns-cloudflare"
+    read -ra names <<< "$(cert_names "$crt")"
+    dargs=(); for n in "${names[@]}"; do dargs+=(-d "$n"); done
+    before=$(cert_field "$crt" enddate)
+    log "certificat $cert : validation DNS Cloudflare (${names[*]})"
+    out=$(certbot certonly --non-interactive --dns-cloudflare --dns-cloudflare-credentials "$ini" \
+          --dns-cloudflare-propagation-seconds 30 --cert-name "$cert" --force-renewal "${dargs[@]}" 2>&1) \
+        || die "certbot (DNS Cloudflare) : $(grep -iE 'error|fail|problem|detail' <<< "$out" | tail -3 | tr '\n' ' ')"
+    ensure_deploy_hook
+    svc=$(web_service)
+    web_reload "$svc" || die "certificat obtenu mais configuration de $svc refusée : vérifier « nginx -t »"
+    echo "{\"id\": $(json_str "$cert"), \"renewed\": true, \"method\": \"certbot\", \"authenticator\": $(json_str "$(cert_authenticator "$crt")"),"\
+" \"before\": $(json_str "$before"), \"after\": $(json_str "$(cert_field "$crt" enddate)"),"\
+" \"message\": $(json_str "validation DNS Cloudflare en place, certificat renouvelé${svc:+, $svc rechargé}")}"
+    ;;
+cert-csr)
+    cert_opt "$@"
+    pick_cert "$cert"
+    cert=$(cert_id "$crt")
+    [[ "$key" != "-" && -r "$key" ]] || die "clé privée introuvable : renseigner CERT_KEY dans $CONF"
+    read -ra names <<< "$(cert_names "$crt")"
+    [[ ${#names[@]} -gt 0 ]] || die "aucun nom dans le certificat actuel"
+    pending="$key.odooguard-nouvelle"
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    (umask 077; openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/key.pem" 2>"$tmp/err") \
+        || die "génération de la clé impossible : $(tail -2 "$tmp/err" | tr '\n' ' ')"
+    san=$(printf 'DNS:%s,' "${names[@]}"); san=${san%,}
+    openssl req -new -key "$tmp/key.pem" -subj "/CN=${names[0]}" -addext "subjectAltName=$san" -out "$tmp/csr.pem" 2>"$tmp/err" \
+        || die "demande (CSR) impossible : $(tail -2 "$tmp/err" | tr '\n' ' ')"
+    cat "$tmp/key.pem" > "$tmp/pending" && chown --reference="$key" "$tmp/pending" && chmod 600 "$tmp/pending"
+    mv -f "$tmp/pending" "$pending"
+    log "certificat $cert : nouvelle clé en attente ($pending) et demande pour ${names[*]}"
+    echo "{\"id\": $(json_str "$cert"), \"csr\": $(json_str "$(cat "$tmp/csr.pem")"), \"names\": $(json_str "${names[*]}"), \"pending\": $(json_str "$pending")}"
+    ;;
+cert-install)
+    cert_opt "$@"
+    pick_cert "$cert"
+    cert=$(cert_id "$crt")
+    [[ "$key" != "-" && -r "$key" ]] || die "clé privée introuvable : renseigner CERT_KEY dans $CONF"
+    svc=$(web_service)
+    pending="$key.odooguard-nouvelle"
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    chmod 700 "$tmp"
+    head -c 65536 > "$tmp/in.pem"
+    awk -v out="$tmp/cert.pem" '/-----BEGIN CERTIFICATE-----/{c=1} c{print > out} /-----END CERTIFICATE-----/{c=0}' "$tmp/in.pem"
+    [[ -s "$tmp/cert.pem" ]] || die "aucun certificat PEM (-----BEGIN CERTIFICATE-----) reçu"
+    openssl x509 -in "$tmp/cert.pem" -noout 2>/dev/null || die "certificat illisible"
+    openssl x509 -in "$tmp/cert.pem" -noout -checkend 0 >/dev/null 2>&1 || die "certificat déjà expiré : rien n'est changé"
+    certpub=$(openssl x509 -in "$tmp/cert.pem" -noout -pubkey)
+    newkey=""
+    if [[ "$with_key" == yes ]]; then
+        (umask 077; awk -v out="$tmp/key.pem" '/-----BEGIN [A-Z ]*PRIVATE KEY-----/{c=1} c{print > out} /-----END [A-Z ]*PRIVATE KEY-----/{c=0}' "$tmp/in.pem")
+        [[ -s "$tmp/key.pem" ]] || die "aucune clé privée PEM reçue"
+        openssl pkey -in "$tmp/key.pem" -passin pass: -noout 2>/dev/null || die "clé privée illisible (protégée par un mot de passe ?)"
+        [[ "$(openssl pkey -in "$tmp/key.pem" -pubout)" == "$certpub" ]] || die "la clé privée fournie ne correspond pas au certificat : rien n'est changé"
+        newkey="$tmp/key.pem"
+    elif [[ -r "$pending" && "$(openssl pkey -in "$pending" -pubout 2>/dev/null)" == "$certpub" ]]; then
+        newkey="$pending"
+    elif [[ "$(openssl pkey -in "$key" -pubout 2>/dev/null)" != "$certpub" ]]; then
+        die "le certificat ne correspond ni à la dernière demande (CSR) ni à la clé actuelle : refaire une demande, ou fournir la clé privée"
+    fi
+    before=$(cert_field "$crt" enddate)
+    cp -p -- "$crt" "${crt}_avant_renouvellement_$TS"
+    cp -p -- "$key" "${key}_avant_renouvellement_$TS"
+    cat "$tmp/cert.pem" > "$crt"
+    [[ -n "$newkey" ]] && cat "$newkey" > "$key"
+    if ! web_reload "$svc"; then
+        cat "${crt}_avant_renouvellement_$TS" > "$crt"
+        cat "${key}_avant_renouvellement_$TS" > "$key"
+        web_reload "$svc" || true
+        die "configuration de $svc refusée avec le nouveau certificat : ancien certificat et ancienne clé remis"
+    fi
+    [[ "$newkey" == "$pending" ]] && rm -f -- "$pending"   # désormais dans $key
+    after=$(cert_field "$crt" enddate)
+    log "certificat $cert installé : $crt (expire $after ; anciens : *_avant_renouvellement_$TS)"
+    echo "{\"id\": $(json_str "$cert"), \"renewed\": true, \"method\": $(json_str "$(cert_method "$crt")"), \"file\": $(json_str "$crt"),"\
+" \"web\": $(json_str "$svc"), \"before\": $(json_str "$before"), \"after\": $(json_str "$after"),"\
+" \"new_key\": $([[ -n "$newkey" ]] && echo true || echo false),"\
+" \"message\": $(json_str "certificat installé${svc:+, $svc rechargé}")}"
+    ;;
+odoo-status)
+    systemctl is-active "$ODOO_SERVICE" || true
+    ;;
+monitor)
+    # Surveillance (lecture seule) : disques, services, connexions Odoo, comptes Odoo.
+    #   monitor CURSEUR BASE [BASE...]
+    # CURSEUR : position de lecture du journal d'Odoo renvoyée par l'appel précédent
+    # (« - » au premier appel). Aucun état n'est conservé sur ce serveur.
+    cursor="${1:--}"; shift || true
+    [[ "$cursor" =~ ^(-|f:[0-9]{1,20}:[0-9]{1,20}|j:[0-9]{1,12})$ ]] || die "curseur invalide"
+    for db in "$@"; do valid_db "$db"; done
+    users_json="{"
+    sep=""
+    for db in "$@"; do
+        if db_exists "$db"; then
+            u=$(as_pg psql -XAtq -d "$db" <<'SQL' 2>/dev/null || echo '[]'
+select coalesce(json_agg(json_build_object(
+  'id', u.id, 'login', u.login, 'name', p.name, 'active', u.active, 'share', u.share,
+  'created', extract(epoch from u.create_date), 'written', extract(epoch from u.write_date),
+  'created_by', cu.login, 'written_by', wu.login,
+  'last_login', (select extract(epoch from max(l.create_date)) from res_users_log l where l.create_uid = u.id)
+) order by u.id), '[]')
+from res_users u
+join res_partner p on p.id = u.partner_id
+left join res_users cu on cu.id = u.create_uid
+left join res_users wu on wu.id = u.write_uid
+SQL
+)
+        else
+            u='null'
+        fi
+        users_json+="$sep$(json_str "$db"): ${u:-[]}"
+        sep=", "
+    done
+    users_json+="}"
+    logfile=$(sed -n 's/^[[:space:]]*logfile[[:space:]]*=[[:space:]]*//p' "$ODOO_CONF" 2>/dev/null | tail -1 | tr -d '[:space:]')
+    [[ "$logfile" =~ ^(False|false|None)?$ ]] && logfile=""
+    pgdata="/var/lib/postgresql"
+    MONITOR_SERVICES="${MONITOR_SERVICES:-}"
+    # Liste des comptes par fichier : elle dépasse vite la taille maximale d'un argument (128 Kio)
+    users_file=$(mktemp /tmp/odooguard-monitor.XXXXXX)
+    trap 'rm -f "$users_file"' EXIT
+    printf '%s' "$users_json" > "$users_file"
+    python3 - "$cursor" "$logfile" "$ODOO_SERVICE" "$FILESTORE" "$pgdata" "$MONITOR_SERVICES" "$users_file" <<'PY'
+import datetime as dt, json, os, re, subprocess, sys
+cursor, logfile, odoo_service, filestore, pgdata, extra_services, users_file = sys.argv[1:8]
+out = {"version": 1}
+
+# ---- disques : systèmes de fichiers des chemins importants (sans doublon)
+disks, seen = [], set()
+for label, path in (("système", "/"), ("PostgreSQL", pgdata), ("filestore Odoo", filestore),
+                    ("journaux", "/var/log")):
+    if not os.path.exists(path):
+        continue
+    st = os.statvfs(path)
+    dev = os.stat(path).st_dev
+    if dev in seen:
+        continue
+    seen.add(dev)
+    mnt = path
+    while not os.path.ismount(mnt):
+        mnt = os.path.dirname(mnt)
+    total = st.f_blocks * st.f_frsize
+    free = st.f_bavail * st.f_frsize
+    disks.append({"label": label, "mount": mnt, "total": total, "free": free,
+                  "used": total - st.f_bfree * st.f_frsize})
+out["disks"] = disks
+
+# ---- services : Odoo, PostgreSQL (instances), serveur web, cron, ssh + liste locale
+def show(unit):
+    r = subprocess.run(["systemctl", "show", unit, "-p",
+                        "Id,LoadState,ActiveState,SubState,ActiveEnterTimestamp,NRestarts,Description,UnitFileState"],
+                       capture_output=True, text=True, timeout=20)
+    return dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+OPTIONAL = ("nginx.service", "cron.service", "ssh.service")
+units = [odoo_service + ".service"]
+r = subprocess.run(["systemctl", "list-units", "--all", "--plain", "--no-legend", "postgresql@*.service"],
+                   capture_output=True, text=True, timeout=20)
+units += [l.split()[0] for l in r.stdout.splitlines() if l.strip()]
+for u in ("nginx.service", "cron.service", "ssh.service"):
+    units.append(u)
+units += [u if "." in u else u + ".service" for u in extra_services.split()]
+services, done = [], set()
+for u in units:
+    if u in done:
+        continue
+    done.add(u)
+    s = show(u)
+    if s.get("LoadState") != "loaded" and u not in (odoo_service + ".service",) and u not in extra_services.split():
+        continue  # service facultatif absent de ce serveur
+    if u in OPTIONAL and s.get("ActiveState") != "active" and s.get("UnitFileState") != "enabled":
+        continue  # installé mais volontairement désactivé
+    services.append({"unit": u, "description": s.get("Description", ""), "load": s.get("LoadState"),
+                     "active": s.get("ActiveState"), "sub": s.get("SubState"),
+                     "since": s.get("ActiveEnterTimestamp", ""), "restarts": s.get("NRestarts"),
+                     "enabled": s.get("UnitFileState")})
+r = subprocess.run(["systemctl", "list-units", "--state=failed", "--plain", "--no-legend"],
+                   capture_output=True, text=True, timeout=20)
+out["services"] = services
+out["failed_units"] = [l.split()[0] for l in r.stdout.splitlines() if l.strip()][:30]
+
+# ---- connexions Odoo (journal d'Odoo, heures en UTC)
+LOGIN = re.compile(r"Login (failed|successful) for db:(\S*) login:(.*?) from (\S+)")
+STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+events, MAXEV = [], 5000
+
+def take(line, ts=None):
+    m = LOGIN.search(line)
+    if not m or len(events) >= MAXEV:
+        return
+    if ts is None:
+        s = STAMP.match(line)
+        if not s:
+            return
+        ts = dt.datetime.strptime(s.group(1), "%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone.utc).timestamp()
+    events.append({"ts": ts, "ok": m.group(1) == "successful", "db": m.group(2),
+                   "login": m.group(3)[:120], "ip": m.group(4).rstrip(".,")[:64]})
+
+def read_from(path, offset):
+    with open(path, "rb") as fh:
+        fh.seek(offset)
+        for raw in fh:
+            take(raw.decode("utf-8", "replace"))
+        return fh.tell()
+
+auth = {"source": "", "cursor": cursor}
+if logfile and os.path.isfile(logfile):
+    auth["source"] = "fichier " + logfile
+    st = os.stat(logfile)
+    ino, off = st.st_ino, max(0, st.st_size - 2 * 1024 * 1024)  # 1er appel : 2 Mio les plus récents
+    if cursor.startswith("f:"):
+        _, c_ino, c_off = cursor.split(":")
+        c_ino, c_off = int(c_ino), int(c_off)
+        if c_ino == ino and c_off <= st.st_size:
+            off = c_off
+        else:
+            # Fichier remplacé (rotation) : fin de l'ancien fichier s'il est encore là, puis le nouveau
+            for old in (logfile + ".1", logfile + ".0"):
+                try:
+                    if os.stat(old).st_ino == c_ino:
+                        read_from(old, c_off)
+                except OSError:
+                    pass
+            off = 0
+    end = read_from(logfile, off)
+    auth["cursor"] = f"f:{ino}:{end}"
+else:
+    auth["source"] = "journal systemd (" + odoo_service + ")"
+    # Fenêtre [curseur, maintenant[ en secondes entières : chaque ligne lue une seule fois
+    import time
+    now = int(time.time())
+    since = int(cursor[2:]) if cursor.startswith("j:") else now - 7200
+    cmd = ["journalctl", "-u", odoo_service, "-o", "json", "--no-pager",
+           "--since", f"@{since}", "--until", f"@{now}"]
+    r = subprocess.run(cmd + ["-g", "Login (failed|successful) for db:"], capture_output=True,
+                       text=True, timeout=120)
+    if r.returncode != 0:  # journalctl sans recherche par motif : filtrage ici
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    for l in r.stdout.splitlines():
+        try:
+            e = json.loads(l)
+        except ValueError:
+            continue
+        msg = e.get("MESSAGE")
+        if isinstance(msg, str):
+            take(msg, int(e.get("__REALTIME_TIMESTAMP", "0")) / 1e6)
+    auth["cursor"] = f"j:{now}"
+auth["events"] = events
+auth["truncated"] = len(events) >= MAXEV
+out["auth"] = auth
+if os.path.isfile(users_file):
+    with open(users_file, encoding="utf-8") as fh:
+        out["users"] = json.load(fh)
+else:  # appel direct du script (tests) : JSON en argument
+    out["users"] = json.loads(users_file)
+
+# ---- taille des bases (pg_database_size) et de leur filestore (du, au plus 1 fois / 6 h)
+sizes = {}
+for db, users in out["users"].items():
+    if users is None:
+        continue
+    try:
+        r = subprocess.run(["runuser", "-u", "postgres", "--", "psql", "-XAtq", "-d", db, "-c",
+                            "select pg_database_size(current_database())"],
+                           capture_output=True, text=True, timeout=60, cwd="/")
+        sizes[db] = {"db": int(r.stdout.strip())}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        sizes[db] = {"db": None}
+# Taille du filestore : « du » peut durer plusieurs minutes, il tourne en arrière-plan
+# (au plus toutes les 6 h) et ce relevé lit le dernier résultat.
+cache = "/var/lib/odooguard-export/filestore-sizes.tsv"
+running = cache + ".running"
+fs, measured = {}, None
+try:
+    measured = os.stat(cache).st_mtime
+    for line in open(cache):
+        db, _, size = line.rstrip("\n").partition("\t")
+        if size.isdigit():
+            fs[db] = int(size)
+except OSError:
+    pass
+import shlex, time as _t
+busy = os.path.exists(running) and _t.time() - os.stat(running).st_mtime < 3600
+if not busy and (measured is None or _t.time() - measured > 6 * 3600):
+    parts = [f"touch {shlex.quote(running)}", f": > {shlex.quote(cache + '.new')}"]
+    for db in sizes:
+        path = os.path.join(filestore, db)
+        parts.append(f"[ -d {shlex.quote(path)} ] && printf '%s\\t%s\\n' {shlex.quote(db)} "
+                     f"\"$(nice -n 19 ionice -c3 du -sb {shlex.quote(path)} | cut -f1)\" >> {shlex.quote(cache + '.new')}")
+    parts += [f"mv {shlex.quote(cache + '.new')} {shlex.quote(cache)}", f"rm -f {shlex.quote(running)}"]
+    os.makedirs(os.path.dirname(cache), exist_ok=True)
+    subprocess.Popen(["sh", "-c", " ; ".join(parts)], start_new_session=True, cwd="/",
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+for db in sizes:
+    sizes[db]["filestore"] = fs.get(db)
+sizes["_filestore_measured_at"] = measured
+out["db_sizes"] = sizes
+print(json.dumps(out))
+PY
+    ;;
+# --------------------------------------------------------------- écriture
+odoo-stop)  log "arrêt d'Odoo";     systemctl stop "$ODOO_SERVICE" ;;
+odoo-start) log "démarrage d'Odoo"; systemctl start "$ODOO_SERVICE" ;;
+create-slot)
+    valid_ver "$1"; valid_cluster "$2"
+    psql_q <<< "select pg_create_physical_replication_slot('$SLOT') where not exists (select 1 from pg_replication_slots where slot_name = '$SLOT')" >/dev/null
+    echo '{"slot": "ok"}'
+    ;;
+db-import)
+    valid_db "$1"
+    db="$1"; replace=""; private=""
+    for opt in "${@:2}"; do
+        case "$opt" in
+            --replace) replace="--replace" ;;
+            # Base fermée à Odoo (CONNECTION LIMIT 0 pour son rôle) jusqu'à sa mise en
+            # production : ses tâches planifiées ne peuvent pas tourner avant la bascule.
+            --private) private=1 ;;
+            *) die "option inconnue : $opt" ;;
+        esac
+    done
+    if db_exists "$db"; then
+        [[ "$replace" == "--replace" ]] || die "la base $db existe déjà (remplacement non demandé)"
+        old="${db}_avant_restauration_${TS}"
+        log "base $db renommée en $old avant restauration"
+        terminate_db "$db"
+        psql_q -v a="$db" -v b="$old" <<< 'alter database :"a" rename to :"b"'
+    fi
+    log "création de la base $db"
+    as_pg createdb -O "$ODOO_DB_USER" -E UTF8 -T template0 "$db"
+    [[ -n "$private" ]] && psql_q -v n="$db" <<< 'alter database :"n" connection limit 0' >/dev/null
+    # pg_restore lit le flux pg_dump sur l'entrée standard
+    if ! as_pg pg_restore --no-owner --no-acl --role="$ODOO_DB_USER" -d "$db"; then
+        pg_failure_diag
+        die "pg_restore en erreur pour $db (base laissée en place pour diagnostic)"
+    fi
+    as_pg vacuumdb --analyze-only -d "$db" >/dev/null 2>&1 || true
+    log "base $db restaurée"
+    echo "{\"db\": $(json_str "$db"), \"status\": \"ok\"}"
+    ;;
+db-promote)
+    # Mise en production d'une base restaurée à côté : NOUVELLE prend le nom de PROD.
+    # Coupure d'Odoo limitée à la bascule ; l'ancienne PROD (base et filestore) est
+    # renommée « <PROD>_avant_restauration_<date> », jamais supprimée.
+    valid_db "$1"; valid_db "$2"
+    new="$1"; prod="$2"
+    [[ "$new" != "$prod" ]] || die "les deux noms sont identiques"
+    db_exists "$new" || die "base à mettre en production absente : $new"
+    old="${prod}_avant_restauration_${TS}"
+    log "mise en production de $new sous le nom $prod (ancienne : $old)"
+    systemctl stop "$ODOO_SERVICE" || true
+    if db_exists "$prod"; then
+        terminate_db "$prod"
+        psql_q -v a="$prod" -v b="$old" <<< 'alter database :"a" rename to :"b"'
+    else
+        old=""
+    fi
+    terminate_db "$new"
+    psql_q -v a="$new" -v b="$prod" <<< 'alter database :"a" rename to :"b"'
+    psql_q -v n="$prod" <<< 'alter database :"n" connection limit -1' >/dev/null
+    if [[ -e "$FILESTORE/$prod" ]]; then
+        mv "$FILESTORE/$prod" "$FILESTORE/${prod}_avant_restauration_${TS}"
+    fi
+    [[ -e "$FILESTORE/$new" ]] && mv "$FILESTORE/$new" "$FILESTORE/$prod"
+    systemctl start "$ODOO_SERVICE" || true
+    log "$prod en production (ancienne base : ${old:-aucune})"
+    echo "{\"promoted\": $(json_str "$prod"), \"previous\": $(json_str "$old")}"
+    ;;
+filestore-import)
+    valid_db "$1"
+    dest="$FILESTORE/$1"; replace="${2:-}"
+    if [[ -e "$dest" ]]; then
+        [[ "$replace" == "--replace" ]] || die "le filestore $dest existe déjà (remplacement non demandé)"
+        mv "$dest" "${dest}_avant_restauration_${TS}"
+        log "filestore $dest renommé avant restauration"
+    fi
+    install -d -o "$ODOO_USER" -g "$ODOO_USER" -m 750 "$dest"
+    tar -x -C "$dest" --no-same-owner -f -
+    chown -R "$ODOO_USER:$ODOO_USER" "$dest"
+    echo "{\"filestore\": $(json_str "$dest"), \"files\": $(find "$dest" -type f | wc -l)}"
+    ;;
+fs-import)
+    path="${1:-}"
+    owner=""
+    for entry in $IMPORT_PATHS; do
+        p="${entry%%:*}"; rest="${entry#*:}"
+        if [[ "$path" == "$p" ]]; then owner="$rest"; fi
+    done
+    [[ -n "$owner" ]] || die "chemin non autorisé pour fs-import : $path"
+    if [[ -e "$path" ]]; then
+        if [[ "$ALLOW_TEST_DROP" == "yes" ]]; then
+            # VM de test : copie de la production, rien à conserver (évite l'accumulation
+            # d'anciennes copies des modules à chaque test)
+            rm -rf -- "$path"
+        else
+            mv "$path" "${path}.avant_restauration_${TS}"
+            log "$path renommé avant restauration"
+        fi
+    fi
+    install -d -m 755 "$path"
+    tar -x -C "$path" --no-same-owner -f -
+    chown -R "$owner" "$path"
+    echo "{\"path\": $(json_str "$path"), \"status\": \"ok\"}"
+    ;;
+neutralize)
+    valid_db "$1"
+    log "neutralisation de $1"
+    # Requêtes de neutralisation d'Odoo (data/neutralize.sql des modules installés), appliquées
+    # par odooguard-odoo qui note ce qu'elles changent : neutralisation réversible (bascule en
+    # production d'une copie). À défaut : « odoo neutralize » classique, non réversible.
+    snap=""
+    if [[ -x "$HELPER" ]]; then
+        qf=$(mktemp /tmp/odooguard-neutralize.XXXXXX)
+        trap 'rm -f "$qf"' EXIT
+        mods=$(as_pg psql -XAtq -d "$1" -c "select name from ir_module_module where state in ('installed', 'to upgrade', 'to remove')" 2>/dev/null | tr '\n' ' ')
+        # shellcheck disable=SC2086
+        if [[ -n "$mods" ]] && runuser -u "$ODOO_USER" -- python3 - "$ODOO_CONF" $mods > "$qf" 2>/dev/null <<'PY'
+import sys
+import odoo
+odoo.tools.config.parse_config(["-c", sys.argv[1]])
+from odoo.modules import neutralize
+for query in neutralize.get_neutralization_queries(sys.argv[2:]):
+    print(query.strip().rstrip(";") + ";")
+PY
+        then
+            chmod 644 "$qf"
+            [[ -s "$qf" ]] && snap=$(as_pg python3 "$HELPER" neutralize "$1" "$qf" 2>/dev/null) || snap=""
+        fi
+    fi
+    if [[ -z "$snap" ]]; then
+        runuser -u "$ODOO_USER" -- "$ODOO_BIN" neutralize -c "$ODOO_CONF" -d "$1" >/dev/null
+        snap='{"reversible": false}'
+    fi
+    # Règles d'interface (ir_asset) laissées actives par un module désinstallé depuis :
+    # elles réclament ses fichiers et font échouer toutes les pages (« Unallowed to fetch
+    # files from addon X ») avec les versions récentes d'Odoo. Désactivées sur la copie.
+    orphans=$(as_pg psql -XAtq -d "$1" <<'SQL' 2>/dev/null || true
+with o as (
+  update ir_asset a set active = false
+    from ir_model_data d, ir_module_module m
+   where d.model = 'ir.asset' and d.res_id = a.id and m.name = d.module
+     and a.active and m.state <> 'installed'
+  returning d.module || ':' || a.path as p)
+select coalesce(string_agg(p, ' '), '') from o;
+SQL
+)
+    as_pg psql -XAtq -d "$1" -c "delete from ir_attachment where url like '/web/assets/%'" >/dev/null 2>&1 || true
+    [[ -n "$orphans" ]] && log "règles d'interface orphelines désactivées sur $1 : $orphans"
+    echo "{\"neutralized\": $(json_str "$1"), \"orphan_assets\": $(json_str "$orphans"), \"snapshot\": $snap}"
+    ;;
+db-unneutralize)
+    # Fin de la neutralisation d'une copie (avant sa mise en production) : rétablit ce que
+    # la neutralisation avait changé, retire le bandeau rouge, ouvre la base à Odoo.
+    testvm_only db-unneutralize
+    valid_db "$1"
+    db="$1"; opts=()
+    for o in "${@:2}"; do
+        case "$o" in
+            --legacy) opts+=("--legacy") ;;
+            --base-url=*) [[ "${o#--base-url=}" =~ ^https?://[A-Za-z0-9.:/_-]+$ ]] || die "adresse invalide : $o"
+                          opts+=("$o") ;;
+            *) die "option inconnue : $o" ;;
+        esac
+    done
+    db_exists "$db" || die "base absente : $db"
+    [[ -x "$HELPER" ]] || die "odooguard-odoo absent (mettre l'agent à jour)"
+    log "fin de la neutralisation de $db"
+    systemctl stop "$ODOO_SERVICE" || true
+    terminate_db "$db"
+    if ! r=$(as_pg python3 "$HELPER" unneutralize "$db" "${opts[@]}" 2>&1); then
+        systemctl start "$ODOO_SERVICE" || true
+        die "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("error", sys.argv[1]))' "$r" 2>/dev/null || echo "$r" | tail -1)"
+    fi
+    psql_q -v n="$db" <<< 'alter database :"n" connection limit -1' >/dev/null
+    systemctl start "$ODOO_SERVICE" || true
+    log "$db n'est plus neutralisée"
+    echo "$r"
+    ;;
+vm-set-production)
+    # La VM de test devient la production (bascule) : plus aucun verbe de suppression.
+    testvm_only vm-set-production
+    tmp=$(mktemp)
+    grep -v -E '^(ALLOW_TEST_DROP|ROLE)=' "$CONF" > "$tmp" 2>/dev/null || true
+    {
+        echo "# Machine mise en production par OdooGuard le $TS : suppressions de bases interdites"
+        echo "ROLE=production"
+        echo "ALLOW_TEST_DROP=no"
+    } >> "$tmp"
+    install -m 644 "$tmp" "$CONF"
+    rm -f "$tmp"
+    log "machine mise en production : suppressions de bases désactivées"
+    echo '{"production": true}'
+    ;;
+odoo-events)
+    # Événements métier (lecture seule) : odoo-events BASE=DEPUIS [BASE=DEPUIS...] [--model=MODELE...]
+    # DEPUIS : horodatage (epoch) du relevé précédent pour cette base, « - » au premier relevé.
+    models=(); pairs=()
+    for a in "$@"; do
+        case "$a" in
+            --model=*) m="${a#--model=}"
+                       [[ "$m" =~ ^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$ ]] || die "modèle invalide : $m"
+                       models+=("$m") ;;
+            *=*) valid_db "${a%%=*}"
+                 [[ "${a#*=}" =~ ^(-|[0-9]{1,12}(\.[0-9]{1,6})?)$ ]] || die "horodatage invalide : $a"
+                 pairs+=("$a") ;;
+            *) die "argument invalide : $a" ;;
+        esac
+    done
+    [[ -x "$HELPER" ]] || die "odooguard-odoo absent : réinstaller l'agent (install-server01.sh)"
+    printf '{'
+    sep=""
+    for p in "${pairs[@]}"; do
+        db="${p%%=*}"; since="${p#*=}"
+        if db_exists "$db"; then
+            r=$(as_pg python3 "$HELPER" events "$db" "$since" "${models[@]}" 2>/tmp/odooguard-events.err) || true
+            [[ "$r" == "{"* ]] || r="{\"error\": $(json_str "$(tail -1 /tmp/odooguard-events.err 2>/dev/null)")}"
+        else
+            r=null
+        fi
+        printf '%s%s: %s' "$sep" "$(json_str "$db")" "$r"
+        sep=", "
+    done
+    echo '}'
+    ;;
+pg-restore-cluster)
+    valid_ver "$1"; valid_cluster "$2"
+    ver="$1"; cluster="$2"; stanza="$3"; target="$4"
+    [[ "$stanza" =~ ^[a-z0-9_-]+$ ]] || die "stanza invalide"
+    datadir="/var/lib/postgresql/$ver/$cluster"
+    opts=("--stanza=$stanza")
+    if [[ "$target" == "latest" ]]; then
+        opts+=("--type=default")
+    else
+        [[ "$target" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}[+-][0-9]{4}$ ]] || die "horodatage invalide : $target"
+        opts+=("--type=time" "--target=${target/T/ }" "--target-action=promote")
+    fi
+    # Espace : l'ancien répertoire est conservé, il faut donc la place d'une 2e copie.
+    used=$(du -sb "$datadir" 2>/dev/null | cut -f1 || echo 0)
+    free=$(df -B1 --output=avail "$(dirname "$datadir")" | tail -1)
+    (( free > used * 11 / 10 )) || die "espace insuffisant pour conserver l'ancienne instance ($used o utilisés, $free o libres)"
+    log "restauration de l'instance $ver/$cluster ($target)"
+    systemctl stop "$ODOO_SERVICE" || true
+    systemctl stop "postgresql@$ver-$cluster" || true
+    old=""
+    if [[ -d "$datadir" ]] && [[ -n "$(ls -A "$datadir")" ]]; then
+        old="${datadir}.avant_restauration_${TS}"
+        mv "$datadir" "$old"
+    fi
+    install -d -o postgres -g postgres -m 700 "$datadir"
+    as_pg pgbackrest "${opts[@]}" restore
+    systemctl start "postgresql@$ver-$cluster"
+    deadline=$((SECONDS + RECOVERY_TIMEOUT))
+    until [[ "$(psql_q -c 'select pg_is_in_recovery()' 2>/dev/null)" == "f" ]]; do
+        (( SECONDS < deadline )) || die "délai de rejeu des WAL dépassé"
+        sleep 5
+    done
+    point=$(grep -h -E "recovery stopping|last completed transaction" "/var/log/postgresql/postgresql-$ver-$cluster.log" 2>/dev/null | tail -1 || true)
+    log "instance restaurée ; ancienne instance : ${old:-aucune}"
+    echo "{\"status\": \"ok\", \"old_datadir\": $(json_str "$old"), \"recovery_point\": $(json_str "$point")}"
+    ;;
+sysinfo)
+    python3 - "$ODOO_CONF" <<'PY'
+import json, os, re, shutil, subprocess, sys
+def sh(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=120).stdout.strip()
+    except Exception:
+        return ""
+osr = {}
+try:
+    for line in open("/etc/os-release"):
+        k, _, v = line.strip().partition("=")
+        osr[k] = v.strip('"')
+except OSError:
+    pass
+pkgs = {}
+for line in sh("dpkg-query", "-W", "-f=${Package}\t${Version}\t${db:Status-Abbrev}\n").splitlines():
+    parts = line.split("\t")
+    if len(parts) == 3 and parts[2].startswith("ii"):
+        pkgs[parts[0]] = parts[1]
+addons = ""
+try:
+    for line in open(sys.argv[1]):
+        m = re.match(r"\s*addons_path\s*=\s*(.+)", line)
+        if m:
+            addons = m.group(1).strip()
+except OSError:
+    pass
+wk = next((p for p in ("wkhtmltox", "wkhtmltopdf") if p in pkgs), "")
+free = {}
+for d in ("/var/lib/postgresql", "/var/lib/odoo", "/"):
+    if os.path.isdir(d):
+        free[d] = shutil.disk_usage(d).free
+print(json.dumps({
+    "os_id": osr.get("ID", ""), "version_id": osr.get("VERSION_ID", ""),
+    "codename": osr.get("VERSION_CODENAME", ""), "arch": sh("dpkg", "--print-architecture"),
+    "odoo": pkgs.get("odoo", ""),
+    "pg_versions": sorted(d for d in os.listdir("/usr/lib/postgresql") if d.isdigit())
+                   if os.path.isdir("/usr/lib/postgresql") else [],
+    "wkhtml_pkg": wk, "wkhtml_version": pkgs.get(wk, ""),
+    "addons_path": addons,
+    "apt_python": sorted(p for p in pkgs if p.startswith("python3-")),
+    "pip": sh("python3", "-m", "pip", "freeze", "--all").splitlines(),
+    "free": free,
+}))
+PY
+    ;;
+odoo-package)
+    # Reconstitue le paquet Odoo installé (comme dpkg-repack) pour l'installer à
+    # l'identique sur la VM de test quand cette version n'est plus téléchargeable.
+    # Rien sous /etc (configuration et mots de passe de la production) ; lecture seule.
+    dpkg-query -W -f='${db:Status-Abbrev}' odoo 2>/dev/null | grep -q '^ii' || die "Odoo n'est pas installé par paquet"
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    install -d "$tmp/DEBIAN"
+    dpkg-query -s odoo | awk '/^[A-Za-z-]+:/{skip=($1=="Status:"||$1=="Conffiles:")} !skip' > "$tmp/DEBIAN/control"
+    for f in preinst postinst prerm postrm; do
+        [[ -f "/var/lib/dpkg/info/odoo.$f" ]] && install -m 755 "/var/lib/dpkg/info/odoo.$f" "$tmp/DEBIAN/$f"
+    done
+    dpkg -L odoo | grep -vE '^/etc(/|$)|^/\.$' | while IFS= read -r f; do
+        # Lien vers un dossier (/lib -> usr/lib sous Debian « merged-usr ») : non archivé ;
+        # ses fichiers le sont à leur chemin, et l'extraction recrée de vrais dossiers.
+        if [[ -L "$f" && -d "$f" ]]; then continue; fi
+        if [[ -e "$f" || -L "$f" ]]; then printf '%s\n' "${f#/}"; fi
+    done > "$tmp/list"
+    log "paquet Odoo $(dpkg-query -W -f='${Version}' odoo) reconstitué pour la VM de test ($(wc -l < "$tmp/list") entrées)"
+    tar -cf - -C "$tmp" DEBIAN -C / --no-recursion -T "$tmp/list"
+    ;;
+agent-update)
+    testvm_only agent-update
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    tar -x -C "$tmp" --no-same-owner -f -
+    files=(odooguard-agent odooguard-provision)
+    [[ -f "$tmp/odooguard-odoo" ]] && files+=(odooguard-odoo)
+    for f in "${files[@]}"; do
+        [[ -f "$tmp/$f" ]] || die "agent-update : $f absent du paquet"
+        if [[ "$f" == odooguard-odoo ]]; then
+            head -1 "$tmp/$f" | grep -q '^#!/usr/bin/python3' || die "agent-update : $f invalide"
+            python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$tmp/$f" || die "agent-update : $f a une erreur de syntaxe"
+        else
+            head -1 "$tmp/$f" | grep -q '^#!/bin/bash' || die "agent-update : $f invalide"
+            bash -n "$tmp/$f" || die "agent-update : $f a une erreur de syntaxe"
+        fi
+    done
+    for f in "${files[@]}"; do
+        # copie puis renommage : le script en cours d'exécution n'est pas modifié sur place
+        install -m 755 "$tmp/$f" "/usr/local/sbin/.$f.new"
+        mv -f "/usr/local/sbin/.$f.new" "/usr/local/sbin/$f"
+    done
+    log "agent mis à jour (${files[*]})"
+    echo "{\"agent_update\": \"ok\", \"helper\": $([[ -x "$HELPER" ]] && echo true || echo false)}"
+    ;;
+provision)
+    testvm_only provision
+    [[ -x /usr/local/sbin/odooguard-provision ]] || die "odooguard-provision absent (lancer agent-update)"
+    tmp=$(mktemp -d -p /var/tmp odooguard-provision.XXXXXX); trap 'rm -rf "$tmp"' EXIT
+    tar -x -C "$tmp" --no-same-owner -f -
+    log "préparation de la VM de test"
+    /usr/local/sbin/odooguard-provision "$tmp"
+    ;;
+*)
+    die "verbe inconnu : $verb"
+    ;;
+esac

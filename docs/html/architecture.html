@@ -1,0 +1,443 @@
+<nav class="doc-toc" aria-label="Sommaire"><p class="doc-toc-title">Sommaire</p>
+<ul>
+<li><a href="#odooguard--architecture-phase-1"
+id="toc-odooguard--architecture-phase-1">OdooGuard — architecture (phase
+1)</a>
+<ul>
+<li><a href="#1-vue-densemble" id="toc-1-vue-densemble">1. Vue
+d'ensemble</a></li>
+<li><a
+href="#2-modèle--pull--strict--pourquoi-les-wal-ne-sont-pas-poussés"
+id="toc-2-modèle--pull--strict--pourquoi-les-wal-ne-sont-pas-poussés">2.
+Modèle « pull » strict : pourquoi les WAL ne sont pas poussés</a></li>
+<li><a href="#3-dépôt-pgbackrest--disque-local-dodooguard-et-pas-nfs"
+id="toc-3-dépôt-pgbackrest--disque-local-dodooguard-et-pas-nfs">3. Dépôt
+pgBackRest : disque local d'OdooGuard (et pas NFS)</a></li>
+<li><a href="#4-planification-systemd-timers"
+id="toc-4-planification-systemd-timers">4. Planification (systemd
+timers)</a>
+<ul>
+<li><a href="#rétention--odooguard-et-nas"
+id="toc-rétention--odooguard-et-nas">Rétention : OdooGuard et
+NAS</a></li>
+</ul></li>
+<li><a
+href="#5-ce-qui-garantit-quune-sauvegarde-partielle-nest-jamais--valide-"
+id="toc-5-ce-qui-garantit-quune-sauvegarde-partielle-nest-jamais--valide-">5.
+Ce qui garantit qu'une sauvegarde partielle n'est jamais « valide
+»</a></li>
+<li><a href="#6-versions--ubuntu-odooguard-et-debian-server01"
+id="toc-6-versions--ubuntu-odooguard-et-debian-server01">6. Versions :
+Ubuntu (OdooGuard) et Debian (server01)</a></li>
+<li><a href="#7-objectifs-de-reprise-estimations-à-confirmer-en-recette"
+id="toc-7-objectifs-de-reprise-estimations-à-confirmer-en-recette">7.
+Objectifs de reprise (estimations à confirmer en recette)</a></li>
+</ul></li>
+</ul>
+</nav>
+
+<div class="doc-body">
+<h1 id="odooguard--architecture-phase-1">OdooGuard — architecture (phase
+1)</h1>
+<h2 id="1-vue-densemble">1. Vue d'ensemble</h2>
+<pre><code>                       server01 (Debian, 192.168.8.80)                 OdooGuard (Ubuntu 24.04, 192.168.8.81)
+                 ┌───────────────────────────────────────┐        ┌──────────────────────────────────────────────┐
+                 │ Odoo 17 ── PostgreSQL 15 (pgdg)       │        │                                              │
+                 │                │                      │  (1)   │ pg_receivewal ─► /srv/odooguard/wal-spool    │
+                 │                └─ flux de réplication ◄────────┤   (slot « odooguard », --synchronous)        │
+                 │                   (rôle odooguard_repl)│        │        │ odooguard wal-ingest (archive-push)│
+                 │                                       │        │        ▼                                     │
+                 │ postgres : clé forcée                 │  (2)   │ pgBackRest ─► /srv/odooguard/pgbackrest      │
+                 │   odooguard-pgbr-gate pg  ◄────────────────────┤  full / diff / incr (pull SSH)  [chiffré]    │
+                 │                                       │        │                                              │
+                 │ root : clé forcée                     │  (3)   │ rsync ─► /srv/odooguard/mirror               │
+                 │   odooguard-agent  (rrsync -ro)  ◄─────────────┤ restic ─► /srv/odooguard/restic   [chiffré]  │
+                 │                                       │        │                                              │
+                 │ restaurations : postgres ─────────────────────►│ pgbr-reader (LECTURE SEULE, groupe r-x)     │
+                 └───────────────────────────────────────┘  (4)   │                                              │
+                                                                  │ odooguard backup copy (horaire, vérifié)     │
+                                                                  └──────┬───────────────────────┬───────────────┘
+                                                                         ▼                       ▼
+                                                              NAS 192.168.8.30 (CIFS)   NAS 192.168.3.19 (Backups)
+                                                              odooguard/pgbackrest      odooguard/pgbackrest
+                                                              odooguard/restic          odooguard/restic</code></pre>
+<p>Flux (toutes les connexions sont <strong>initiées par
+OdooGuard</strong>, sauf (4)) :</p>
+<ol type="1">
+<li><strong>WAL en continu</strong> : <code>pg_receivewal</code> reçoit
+le flux de réplication de server01 et l'écrit, synchronisé sur disque,
+dans un tampon local. <code>odooguard wal-ingest</code> verse chaque
+segment terminé dans le dépôt pgBackRest (<code>archive-push</code>
+local).</li>
+<li><strong>Sauvegardes physiques</strong> : pgBackRest, lancé sur
+OdooGuard, lit les fichiers de PostgreSQL via SSH
+(<code>postgres@server01</code>, commande forcée
+<code>odooguard-pgbr-gate pg</code>).</li>
+<li><strong>Fichiers</strong> : rsync tire le filestore, les modules et
+la configuration (agent : <code>rrsync -ro</code>, lecture seule) dans
+un miroir ; restic en fait un instantané dédupliqué et chiffré.</li>
+<li><strong>Restauration</strong> : server01 (ou la VM de test) lit le
+dépôt via le compte <code>pgbr-reader</code>, qui n'a <strong>aucun
+droit d'écriture</strong> sur le dépôt.</li>
+</ol>
+<h2 id="2-modèle--pull--strict--pourquoi-les-wal-ne-sont-pas-poussés">2.
+Modèle « pull » strict : pourquoi les WAL ne sont pas poussés</h2>
+<p>La configuration classique de pgBackRest avec un hôte de dépôt fait
+pousser les WAL par server01
+(<code>archive_command = pgbackrest archive-push</code>) via SSH vers
+l'hôte du dépôt. Le protocole distant de pgBackRest permet alors à
+server01 d'écrire, et en pratique de supprimer, des fichiers du dépôt.
+Cela contredit l'exigence « server01 n'a aucun droit d'écriture ni de
+suppression sur les sauvegardes » : un rançongiciel sur server01
+pourrait détruire les sauvegardes.</p>
+<p>OdooGuard inverse donc le sens :</p>
+<table>
+<thead>
+<tr class="header">
+<th>Élément</th>
+<th>Mécanisme</th>
+<th>Droits de server01 sur OdooGuard</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>WAL</td>
+<td><code>pg_receivewal</code> (OdooGuard) + slot de réplication +
+<code>archive-push</code> <strong>local</strong></td>
+<td>aucun</td>
+</tr>
+<tr class="even">
+<td>Sauvegardes full/diff/incr</td>
+<td>pgBackRest sur OdooGuard, lecture via SSH</td>
+<td>aucun</td>
+</tr>
+<tr class="odd">
+<td>Fichiers</td>
+<td>rsync pull + <code>rrsync -ro</code></td>
+<td>aucun</td>
+</tr>
+<tr class="even">
+<td>Restauration</td>
+<td>compte <code>pgbr-reader</code>, groupe en lecture seule</td>
+<td><strong>lecture</strong> du dépôt (chiffré)</td>
+</tr>
+</tbody>
+</table>
+<p>Détails validés en laboratoire
+(<code>tests/integration/lab.sh</code>, 31 contrôles) :</p>
+<ul>
+<li>pgBackRest exige <code>archive_mode=on</code> et un
+<code>archive_command</code> contenant « pgbackrest ». On utilise
+<code>archive_command = '/bin/true # pgbackrest : …'</code> : la
+commande réussit toujours, PostgreSQL recycle ses WAL normalement, et
+c'est le <strong>slot</strong> qui retient les WAL non encore reçus,
+avec la borne <code>max_slot_wal_keep_size</code> pour protéger le
+disque de server01.</li>
+<li><code>archive-push</code> vérifie l'identifiant système de
+l'instance : OdooGuard garde une copie de <code>pg_control</code>
+(<code>/var/lib/odooguard/pgshadow</code>), récupérée en lecture via
+l'agent.</li>
+<li><code>archive_timeout = 300</code> force une bascule de segment au
+plus toutes les 5 min : le dépôt n'a jamais plus de 5 min de retard,
+même quand Odoo est peu actif. Le segment en cours
+(<code>.partial</code>) est de toute façon déjà sur OdooGuard. Les
+restaurations faites sur OdooGuard (<code>restore db</code>) l'utilisent
+: <strong>perte ≈ quelques secondes</strong>, vérifiée en labo.</li>
+<li><code>pgbr-reader</code> est membre du groupe
+<code>odooguard</code>. Les fichiers du dépôt sont en 0640/0750, donc ce
+compte n'a jamais le droit w. Même en contournant le filtre SSH, il ne
+peut ni écrire ni supprimer (vérifié en labo). Le filtre n'autorise en
+plus que <code>restore</code>, <code>archive-get</code>,
+<code>info</code> et <code>verify</code>.</li>
+</ul>
+<p><strong>Point d'attention.</strong> <code>pgbr-reader</code> détient
+la phrase de chiffrement, puisque le déchiffrement se fait côté dépôt.
+Un attaquant maître de server01 peut donc <strong>lire</strong> les
+sauvegardes. Ce sont les données de server01 lui-même : risque jugé
+acceptable. Il ne peut pas les altérer.</p>
+<h2 id="3-dépôt-pgbackrest--disque-local-dodooguard-et-pas-nfs">3. Dépôt
+pgBackRest : disque local d'OdooGuard (et pas NFS)</h2>
+<p><strong>Choix : un disque virtuel dédié (VMDK) monté sur
+<code>/srv/odooguard</code>, en ext4.</strong></p>
+<table>
+<thead>
+<tr class="header">
+<th>Critère</th>
+<th>Disque local (VMDK)</th>
+<th>NFS (NAS 192.168.8.30)</th>
+<th>CIFS</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Sémantique POSIX (verrous, fsync, renommage atomique)</td>
+<td>garantie</td>
+<td>correcte en NFSv4 bien configuré (<code>hard</code>)</td>
+<td><strong>non garantie</strong> → exclu</td>
+</tr>
+<tr class="even">
+<td>Dépendance au NAS déjà sujet aux erreurs d'E/S</td>
+<td>aucune</td>
+<td>chaque WAL en dépend : un NAS qui flanche bloque l'archivage et fait
+monter le RPO</td>
+<td>—</td>
+</tr>
+<tr class="odd">
+<td>Débit de restauration (≈ 100 Go)</td>
+<td>celui du datastore</td>
+<td>limité par le réseau et le NAS</td>
+<td>—</td>
+</tr>
+<tr class="even">
+<td>Indépendance vis-à-vis de server01</td>
+<td>même hôte ESXi (voir mitigation)</td>
+<td>matériel distinct</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<p>Le RPO dépend du chemin d'écriture des WAL. On ne le fait donc pas
+dépendre d'un NAS qui a déjà renvoyé des erreurs d'E/S. Le risque du
+disque local, perdre le même hôte ESXi ou le même datastore que
+server01, est couvert par :</p>
+<ul>
+<li>une <strong>copie horaire vérifiée</strong> des deux dépôts sur
+<strong>deux NAS</strong> (8.30 et 3.19). Chaque copie est elle-même un
+dépôt utilisable sans OdooGuard ;</li>
+<li>Veeam (sauvegarde de la VM OdooGuard) et la copie hors ligne G:\
+(phase 3 bis) ;</li>
+<li>la recommandation de placer le VMDK des dépôts sur <strong>un autre
+datastore</strong> que server01 si l'ESXi en possède un. [À
+VÉRIFIER]</li>
+</ul>
+<p>Si le NAS principal propose un export NFSv4 fiable, on peut l'ajouter
+plus tard comme <code>repo2</code> pgBackRest : multi-dépôt natif,
+toujours alimenté depuis OdooGuard. Ce n'est pas nécessaire en phase
+1.</p>
+<p><strong>Dimensionnement indicatif du VMDK</strong> (à ajuster après
+la 1re semaine avec <code>odooguard list</code>) :</p>
+<table>
+<thead>
+<tr class="header">
+<th>Poste</th>
+<th>Estimation</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>pgBackRest : 4 complètes (zstd) + différentielles + WAL de 4
+semaines</td>
+<td>150 à 250 Go</td>
+</tr>
+<tr class="even">
+<td>restic : filestore + modules + config (≈ 60 Go dédupliqués) +
+historique</td>
+<td>80 à 120 Go</td>
+</tr>
+<tr class="odd">
+<td>Miroir rsync (filestore, modules, config)</td>
+<td>≈ 60 Go</td>
+</tr>
+<tr class="even">
+<td>Zone de travail des restaurations (une base)</td>
+<td>≈ 60 Go</td>
+</tr>
+<tr class="odd">
+<td><strong>Total recommandé</strong></td>
+<td><strong>1 To</strong> (provisionnement dynamique accepté)</td>
+</tr>
+</tbody>
+</table>
+<p>Exclure ce VMDK de Veeam (mode <em>independent-persistent</em>), sauf
+choix contraire : les NAS en ont déjà deux copies.</p>
+<h2 id="4-planification-systemd-timers">4. Planification (systemd
+timers)</h2>
+<p>On utilise les <strong>timers systemd</strong> plutôt qu'APScheduler
+: ils fonctionnent même si le tableau de bord web (phase 2) est arrêté,
+rattrapent les exécutions manquées (<code>Persistent=true</code>) et
+journalisent dans journald. Le tableau de bord n'est donc pas un point
+de défaillance.</p>
+<table>
+<thead>
+<tr class="header">
+<th>Unité</th>
+<th>Planification</th>
+<th>Rôle</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>odooguard-walreceiver.service</code></td>
+<td>permanent</td>
+<td>réception des WAL</td>
+</tr>
+<tr class="even">
+<td><code>odooguard-walingest.service</code></td>
+<td>permanent</td>
+<td>versement des WAL dans le dépôt</td>
+</tr>
+<tr class="odd">
+<td><code>odooguard-backup-db-full.timer</code></td>
+<td>dimanche 01:00</td>
+<td>complète</td>
+</tr>
+<tr class="even">
+<td><code>odooguard-backup-db-diff.timer</code></td>
+<td>lundi–samedi 01:00</td>
+<td>différentielle</td>
+</tr>
+<tr class="odd">
+<td><code>odooguard-backup-db-incr.timer</code></td>
+<td>lundi–samedi 08:05 → 18:05, toutes les heures</td>
+<td>incrémentale</td>
+</tr>
+<tr class="even">
+<td><code>odooguard-backup-files.timer</code></td>
+<td>toutes les 30 min (:20, :50)</td>
+<td>filestore, modules, config</td>
+</tr>
+<tr class="odd">
+<td><code>odooguard-copy.timer</code></td>
+<td>toutes les heures (:40)</td>
+<td>copie vérifiée vers les NAS ; une fois par jour, état de la copie de
+la base dans l'historique long du NAS (si activé)</td>
+</tr>
+<tr class="even">
+<td><code>odooguard-verify-quick.timer</code></td>
+<td>tous les jours 06:10</td>
+<td><code>pgbackrest check</code> + <code>restic check</code> (2 %) +
+NAS</td>
+</tr>
+<tr class="odd">
+<td><code>odooguard-verify-full.timer</code></td>
+<td>samedi 13:00</td>
+<td>relecture intégrale (<code>pgbackrest verify</code>, restic 100
+%)</td>
+</tr>
+<tr class="even">
+<td><code>odooguard-maintenance.timer</code></td>
+<td>dimanche 05:00</td>
+<td>rétention restic (<code>forget --prune</code>) sur OdooGuard, puis
+sur chaque NAS avec sa propre rétention (historique long de la base
+compris)</td>
+</tr>
+<tr class="odd">
+<td><code>odooguard-status.timer</code></td>
+<td>toutes les 5 min</td>
+<td>état, mesure du RPO, alertes ; surveillance du stockage, des
+services, de la sécurité, de l'activité Odoo et du certificat HTTPS
+(renouvellement automatique)</td>
+</tr>
+<tr class="even">
+<td><code>odooguard-restore-test.timer</code></td>
+<td>samedi 06:30</td>
+<td>test de restauration complet sur la VM de test, rapport (phase
+3)</td>
+</tr>
+<tr class="odd">
+<td><code>odooguard-web.service</code> /
+<code>odooguard-jobs.service</code></td>
+<td>permanents</td>
+<td>tableau de bord ; exécution des demandes de l'assistant (phases 2 et
+3)</td>
+</tr>
+</tbody>
+</table>
+<p>Toute unité en échec déclenche
+<code>odooguard-notify@&lt;unité&gt;</code> (<code>OnFailure=</code>) :
+l'alerte part immédiatement. Le contrôle toutes les 5 min détecte en
+plus un NAS absent, un montage figé (test d'écriture réel avec
+relecture), un retard des WAL ou un disque plein. Le délai d'alerte est
+donc toujours inférieur à 15 min.</p>
+<h3 id="rétention--odooguard-et-nas">Rétention : OdooGuard et NAS</h3>
+<table>
+<thead>
+<tr class="header">
+<th></th>
+<th>Base (pgBackRest)</th>
+<th>Fichiers (restic)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>OdooGuard</td>
+<td><code>[pgbackrest] retention_full / retention_diff</code>,
+appliquées à chaque sauvegarde</td>
+<td><code>[restic] keep_*</code>, appliquées à la maintenance</td>
+</tr>
+<tr class="even">
+<td>NAS</td>
+<td>miroir du dépôt (même rétention, rsync <code>--delete-after</code>)
+<strong>+ historique long</strong> : un état quotidien de la copie
+vérifiée, sauvegardé dans le restic du NAS (étiquette
+<code>odooguard-pgarchive</code>), conservé selon
+<code>[retention_nas] db_weeks / db_months</code></td>
+<td><code>[retention_nas] keep_*</code>, jamais inférieurs à ceux
+d'OdooGuard</td>
+</tr>
+</tbody>
+</table>
+<p>L'historique long ne touche pas au miroir : la copie G:\ et la
+restauration directe depuis le NAS restent identiques. Chaque état est
+un dépôt pgBackRest complet, restaurable sans OdooGuard
+(<code>restic restore</code>, puis
+<code>pgbackrest --repo1-path=...</code>).</p>
+<h2
+id="5-ce-qui-garantit-quune-sauvegarde-partielle-nest-jamais--valide-">5.
+Ce qui garantit qu'une sauvegarde partielle n'est jamais « valide »</h2>
+<ul>
+<li>pgBackRest n'inscrit une sauvegarde dans <code>backup.info</code>
+qu'une fois terminée, WAL de cohérence compris
+(<code>archive-check=y</code>). Une sauvegarde interrompue reste
+invisible et est nettoyée par la suivante.</li>
+<li>restic n'écrit l'instantané qu'en fin de sauvegarde. Si des fichiers
+sont illisibles (code 3), OdooGuard <strong>supprime</strong>
+l'instantané incomplet et signale l'échec.</li>
+<li>Si rsync échoue, restic n'est pas lancé : aucun instantané.</li>
+<li>La copie vers un NAS n'est déclarée réussie qu'après relecture :
+<code>pgbackrest info</code> sur la copie doit montrer la même dernière
+sauvegarde, et l'instantané restic doit être présent.</li>
+<li><code>odooguard status</code> lit l'état dans pgBackRest et restic,
+pas seulement dans l'historique.</li>
+</ul>
+<h2 id="6-versions--ubuntu-odooguard-et-debian-server01">6. Versions :
+Ubuntu (OdooGuard) et Debian (server01)</h2>
+<p>pgBackRest exige <strong>la même version</strong> aux deux bouts du
+protocole SSH, et <code>pg_receivewal</code>, <code>pg_dump</code> et
+<code>pg_ctl</code> doivent avoir la même version majeure que le
+serveur. Les deux machines utilisent donc le <strong>dépôt officiel
+apt.postgresql.org</strong>, qui fournit les mêmes versions pour Debian
+12 et Ubuntu 24.04. Après chaque mise à jour, comparer
+<code>pgbackrest version</code> sur les deux machines. Si les versions
+diffèrent, les sauvegardes échouent et l'alerte part. Il faut mettre à
+jour les deux machines ensemble.</p>
+<h2 id="7-objectifs-de-reprise-estimations-à-confirmer-en-recette">7.
+Objectifs de reprise (estimations à confirmer en recette)</h2>
+<table>
+<thead>
+<tr class="header">
+<th>Scénario</th>
+<th>Perte de données (RPO)</th>
+<th>Durée (RTO)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Erreur utilisateur → base restaurée à un instant précis (copie à
+côté)</td>
+<td>0 (choix de l'instant)</td>
+<td>30 à 60 min pour 16 Go de dump</td>
+</tr>
+<tr class="even">
+<td>server01 perdu, OdooGuard intact</td>
+<td>quelques secondes (segment <code>.partial</code>)</td>
+<td>1 à 2 h (Debian neuf + restauration)</td>
+</tr>
+<tr class="odd">
+<td>server01 et OdooGuard perdus, NAS intacts</td>
+<td>≤ 1 h (copie horaire)</td>
+<td>2 à 4 h, procédure manuelle</td>
+</tr>
+</tbody>
+</table>
+</div>

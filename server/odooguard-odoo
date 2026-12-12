@@ -1,0 +1,442 @@
+#!/usr/bin/python3
+# =============================================================================
+# odooguard-odoo - travaux SQL sur une base Odoo, appelés par odooguard-agent
+#                  (en tant que postgres, connexion locale) :
+#
+#   neutralize BASE FICHIER_SQL   applique les requêtes de neutralisation d'Odoo
+#                                 (odoo neutralize) en notant CE QU'ELLES CHANGENT
+#                                 dans la table odooguard_neutralization de la base :
+#                                 la neutralisation devient réversible
+#   unneutralize BASE [--legacy] [--base-url=URL]
+#                                 rétablit l'état d'avant la neutralisation (tâches
+#                                 planifiées, serveurs de messagerie, moyens de
+#                                 paiement...) et retire le bandeau rouge ;
+#                                 --legacy : copie neutralisée sans instantané
+#   status BASE                   {"neutralized": .., "reversible": ..}
+#   events BASE DEPUIS [MODELE...]  relevé des événements métier (lecture seule) :
+#                                 modules, employés, contrats, bulletins de paie,
+#                                 factures validées, paiements, modèles choisis
+#
+# Sortie : JSON sur la sortie standard. Aucune donnée n'est envoyée ailleurs.
+# =============================================================================
+import json
+import re
+import sys
+
+import psycopg2
+
+IDENT = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+MAX_SNAPSHOT = 200000  # lignes au-delà desquelles une table n'est pas photographiée
+MAX_ROWS = 5000        # lignes détaillées par relevé et par type
+NOISE = {"write_date", "write_uid", "create_date", "create_uid", "message_main_attachment_id",
+         "__last_update", "activity_date_deadline"}
+
+
+_conns = []
+
+
+def out(obj, code=0):
+    for c in _conns:  # transaction non validée (lecture, erreur) : abandonnée
+        try:
+            c.close()
+        except Exception:  # noqa: BLE001
+            pass
+    _conns.clear()
+    print(json.dumps(obj, default=str))
+    sys.exit(code)
+
+
+def connect(db):
+    conn = psycopg2.connect(dbname=db)
+    conn.autocommit = False
+    _conns.append(conn)
+    return conn
+
+
+def q(t):
+    if not IDENT.match(t):
+        raise ValueError(f"identifiant refusé : {t!r}")
+    return f'"{t}"'
+
+
+def table_exists(cur, t):
+    cur.execute("select to_regclass(%s) is not null", (f"public.{q(t)}",))
+    return cur.fetchone()[0]
+
+
+def columns(cur, t):
+    cur.execute("select column_name, data_type from information_schema.columns "
+                "where table_schema = 'public' and table_name = %s", (t,))
+    return dict(cur.fetchall())
+
+
+# ------------------------------------------------------------------ neutralisation
+STATE_TABLE = "odooguard_neutralization"
+
+
+def target_tables(sql):
+    found = re.findall(r'(?is)\b(?:update|delete\s+from|insert\s+into)\s+(?:only\s+)?"?([a-z_][a-z0-9_]*)"?', sql)
+    return sorted({t.lower() for t in found})
+
+
+def snapshot(cur, t):
+    cur.execute(f"select count(*) from {q(t)}")
+    if cur.fetchone()[0] > MAX_SNAPSHOT:
+        return None
+    cur.execute(f"select id, row_to_json(x)::text from {q(t)} x")
+    return {r[0]: json.loads(r[1]) for r in cur.fetchall()}
+
+
+def neutralize(db, sql_file):
+    with open(sql_file, encoding="utf-8") as fh:
+        sql = fh.read()
+    # Les requêtes viennent d'Odoo (fichiers data/neutralize.sql des modules installés) ;
+    # BEGIN/COMMIT éventuels retirés : tout se fait dans une seule transaction.
+    sql = re.sub(r"(?im)^\s*(begin|commit)\s*;\s*$", "", sql).strip()
+    if not sql:
+        out({"error": "aucune requête de neutralisation"}, 2)
+    conn = connect(db)
+    cur = conn.cursor()
+    tables = [t for t in target_tables(sql) if t != STATE_TABLE and table_exists(cur, t)
+              and "id" in columns(cur, t)]
+    before = {t: snapshot(cur, t) for t in tables}
+    cur.execute(sql)
+    diff, skipped = {}, [t for t, b in before.items() if b is None]
+    for t, b in before.items():
+        if b is None:
+            continue
+        a = snapshot(cur, t) or {}
+        upd = {}
+        for i, row in b.items():
+            if i in a:
+                ch = {k: v for k, v in row.items() if a[i].get(k) != v}
+                if ch:
+                    upd[str(i)] = ch
+        deleted = [row for i, row in b.items() if i not in a]
+        inserted = [i for i in a if i not in b]
+        if upd or deleted or inserted:
+            diff[t] = {"update": upd, "deleted": deleted, "inserted": inserted}
+    cur.execute(f"create table if not exists {STATE_TABLE} (id serial primary key, "
+                "created timestamp default (now() at time zone 'utc'), data jsonb not null)")
+    cur.execute(f"insert into {STATE_TABLE} (data) values (%s)",
+                (json.dumps({"tables": diff, "skipped": skipped}),))
+    conn.commit()
+    out({"reversible": not skipped, "skipped": skipped,
+         "changed": {t: len(d["update"]) + len(d["deleted"]) + len(d["inserted"]) for t, d in diff.items()}})
+
+
+def is_neutralized(cur):
+    if not table_exists(cur, "ir_config_parameter"):
+        return False
+    cur.execute("select value from ir_config_parameter where key = 'database.is_neutralized'")
+    r = cur.fetchone()
+    return bool(r and str(r[0]).lower() in ("true", "1"))
+
+
+def status(db):
+    conn = connect(db)
+    cur = conn.cursor()
+    rev = False
+    if table_exists(cur, STATE_TABLE):
+        cur.execute(f"select count(*) from {STATE_TABLE}")
+        rev = cur.fetchone()[0] > 0
+    out({"neutralized": is_neutralized(cur), "reversible": rev})
+
+
+def restore_row_values(cur, t, cols, rid, values):
+    sets = ", ".join(f"{q(c)} = r.{q(c)}" for c in cols)
+    cur.execute(f"update {q(t)} set {sets} from jsonb_populate_record(null::{q(t)}, %s::jsonb) r "
+                f"where {q(t)}.id = %s", (json.dumps(values), int(rid)))
+
+
+def unneutralize(db, legacy=False, base_url=""):
+    conn = connect(db)
+    cur = conn.cursor()
+    done = {}
+    notes = []
+    if table_exists(cur, STATE_TABLE):
+        cur.execute(f"select id, data from {STATE_TABLE} order by id desc")
+        for _sid, data in cur.fetchall():
+            for t, d in (data.get("tables") or {}).items():
+                if not table_exists(cur, t):
+                    notes.append(f"{t} : table absente, ignorée")
+                    continue
+                cols = columns(cur, t)
+                n = 0
+                if d.get("inserted"):
+                    cur.execute(f"delete from {q(t)} where id = any(%s)", ([int(i) for i in d["inserted"]],))
+                    n += cur.rowcount
+                for row in d.get("deleted") or []:
+                    cur.execute(f"insert into {q(t)} select * from jsonb_populate_record(null::{q(t)}, %s::jsonb) "
+                                "on conflict do nothing", (json.dumps(row),))
+                    n += cur.rowcount
+                for rid, ch in (d.get("update") or {}).items():
+                    keep = [c for c in ch if c in cols and IDENT.match(c)]
+                    if keep:
+                        restore_row_values(cur, t, keep, rid, {c: ch[c] for c in keep})
+                        n += cur.rowcount
+                done[t] = done.get(t, 0) + n
+            for t in data.get("skipped") or []:
+                notes.append(f"{t} : trop volumineuse lors de la neutralisation, non rétablie")
+        cur.execute(f"drop table {STATE_TABLE}")
+    elif legacy:
+        # Copie neutralisée par une ancienne version (sans instantané) : rétablissement
+        # générique, à vérifier ensuite dans Odoo.
+        for t, sql in (("ir_mail_server", "update ir_mail_server set active = true where not active"),
+                       ("fetchmail_server", "update fetchmail_server set active = true where not active"),
+                       ("ir_cron", "update ir_cron set active = true where not active")):
+            if table_exists(cur, t):
+                cur.execute(sql)
+                done[t] = cur.rowcount
+        notes.append("rétablissement générique : TOUTES les tâches planifiées et serveurs de messagerie "
+                     "réactivés ; moyens de paiement et transporteurs à revoir dans Odoo")
+    elif not is_neutralized(cur):
+        notes.append("base non neutralisée : rien à rétablir")
+    else:
+        out({"error": "aucun instantané de neutralisation dans cette base (copie neutralisée par une "
+                      "ancienne version) : refaire la restauration, ou rétablissement générique (--legacy)"}, 3)
+    if table_exists(cur, "ir_config_parameter"):
+        cur.execute("delete from ir_config_parameter where key = 'database.is_neutralized'")
+        if base_url:
+            cur.execute("update ir_config_parameter set value = %s where key = 'web.base.url'", (base_url,))
+            if cur.rowcount == 0:
+                cur.execute("insert into ir_config_parameter (key, value, create_date, write_date) "
+                            "values ('web.base.url', %s, now() at time zone 'utc', now() at time zone 'utc')",
+                            (base_url,))
+    if table_exists(cur, "ir_attachment"):
+        cur.execute("delete from ir_attachment where url like '/web/assets/%'")
+    conn.commit()
+    out({"restored": done, "notes": notes, "neutralized": False})
+
+
+# ------------------------------------------------------------------ événements métier
+def ranges(ids):
+    """[1,2,3,7,9,10] -> "1-3,7,9-10" (liste compacte d'identifiants)."""
+    ids = sorted(ids)
+    parts, i = [], 0
+    while i < len(ids):
+        j = i
+        while j + 1 < len(ids) and ids[j + 1] == ids[j] + 1:
+            j += 1
+        parts.append(str(ids[i]) if i == j else f"{ids[i]}-{ids[j]}")
+        i = j + 1
+    return ",".join(parts)
+
+
+def txt(cur, alias, table, col):
+    """Expression texte d'une colonne (traduisible = jsonb en Odoo 17)."""
+    cols = columns(cur, table)
+    if col not in cols:
+        return "null"
+    if cols[col] == "jsonb":
+        return f"coalesce({alias}.{q(col)}->>'fr_FR', {alias}.{q(col)}->>'en_US')"
+    return f"{alias}.{q(col)}::text"
+
+
+def since_clause(alias, since):
+    if since is None:
+        return "true"
+    return (f"({alias}.write_date > to_timestamp({float(since)}) at time zone 'utc' "
+            f"or {alias}.create_date > to_timestamp({float(since)}) at time zone 'utc')")
+
+
+def fixed_snapshot(cur, table, member, select, joins, since, alias="t", changed=None):
+    """Identifiants membres (factures numérotées, bulletins validés...) et détail des lignes
+    créées ou modifiées depuis le dernier relevé (toutes, au premier relevé)."""
+    cur.execute(f"select {alias}.id from {q(table)} {alias} {joins} where {member}")
+    ids = [r[0] for r in cur.fetchall()]
+    cur.execute(f"select {alias}.id, json_build_object({select}) from {q(table)} {alias} {joins} "
+                f"where {changed or since_clause(alias, since)} order by {alias}.id limit {MAX_ROWS + 1}")
+    rows = {str(r[0]): r[1] for r in cur.fetchall()}
+    return {"ids": ranges(ids), "rows": dict(list(rows.items())[:MAX_ROWS]), "truncated": len(rows) > MAX_ROWS}
+
+
+def generic_snapshot(cur, model, since):
+    table = model.replace(".", "_")
+    if not table_exists(cur, table):
+        return None
+    cols = columns(cur, table)
+    if "id" not in cols:
+        return None
+    cur.execute(f"select id from {q(table)}")
+    ids = [r[0] for r in cur.fetchall()]
+    if len(ids) > MAX_SNAPSHOT:
+        return {"error": f"{model} : trop de lignes ({len(ids)})"}
+    big = [c for c, typ in cols.items() if typ in ("bytea",)]
+    minus = "".join(f" - '{c}'" for c in big if IDENT.match(c))
+    where = since_clause("t", since) if "write_date" in cols and "create_date" in cols else "true"
+    cur.execute(f"select t.id, to_jsonb(t){minus} from {q(table)} t where {where} order by t.id limit {MAX_ROWS + 1}")
+    rows = {str(r[0]): r[1] for r in cur.fetchall()}
+    truncated = len(rows) > MAX_ROWS
+    rows = dict(list(rows.items())[:MAX_ROWS])
+    # Noms lisibles des valeurs « many2one » (employé, partenaire...) et des auteurs
+    cur.execute("select name, relation, field_description from ir_model_fields where model = %s", (model,))
+    labels, m2o = {}, {}
+    for name, rel, desc in cur.fetchall():
+        labels[name] = (desc.get("fr_FR") or desc.get("en_US")) if isinstance(desc, dict) else desc
+        if rel and name in cols and cols[name] == "integer":
+            m2o[name] = rel
+    m2o.setdefault("write_uid", "res.users")
+    m2o.setdefault("create_uid", "res.users")
+    names = {}
+    for field, rel in m2o.items():
+        vals = sorted({r.get(field) for r in rows.values() if isinstance(r.get(field), int)})
+        rtable = rel.replace(".", "_")
+        if not vals or not IDENT.match(rtable) or not table_exists(cur, rtable):
+            continue
+        if rtable == "res_users":
+            cur.execute("select id, login from res_users where id = any(%s)", (vals,))
+        else:
+            rcols = columns(cur, rtable)
+            col = "name" if "name" in rcols else ("display_name" if "display_name" in rcols else None)
+            if not col:
+                continue
+            cur.execute(f"select r.id, {txt(cur, 'r', rtable, col)} from {q(rtable)} r where r.id = any(%s)", (vals,))
+        names[field] = {str(i): n for i, n in cur.fetchall()}
+    for r in rows.values():
+        r["_names"] = {f: names[f].get(str(r.get(f))) for f in names if r.get(f) is not None}
+    return {"ids": ranges(ids), "rows": rows, "truncated": truncated, "labels": labels}
+
+
+def events(db, since_arg, models):
+    since = None if since_arg == "-" else float(since_arg)
+    conn = connect(db)
+    conn.set_session(readonly=True)
+    cur = conn.cursor()
+    cur.execute("select extract(epoch from now())")
+    res = {"now": float(cur.fetchone()[0]), "snap": {}, "errors": []}
+
+    def guard(key, fn):
+        try:
+            v = fn()
+            if v is not None:
+                res["snap"][key] = v
+        except Exception as exc:  # noqa: BLE001 - une partie en erreur n'empêche pas les autres
+            conn.rollback()
+            res["errors"].append(f"{key} : {str(exc).strip().splitlines()[0][:200]}")
+
+    def modules():
+        cur.execute(f"select m.name, m.state, m.latest_version, {txt(cur, 'm', 'ir_module_module', 'shortdesc')}, "
+                    "extract(epoch from m.write_date), u.login from ir_module_module m "
+                    "left join res_users u on u.id = m.write_uid where m.state <> 'uninstallable'")
+        return {n: [s, v, d, w, u] for n, s, v, d, w, u in cur.fetchall()}
+    guard("modules", modules)
+
+    def invoices():
+        if not table_exists(cur, "account_move"):
+            return None
+        return fixed_snapshot(
+            cur, "account_move",
+            "t.move_type in ('out_invoice','out_refund','in_invoice','in_refund') and t.name is not null "
+            "and t.name <> '/'",
+            "'name', t.name, 'type', t.move_type, 'state', t.state, 'amount', t.amount_total, "
+            "'partner', p.name, 'date', t.invoice_date, 'by', u.login, 'ts', extract(epoch from t.write_date)",
+            "left join res_partner p on p.id = t.partner_id left join res_users u on u.id = t.write_uid", since)
+    guard("invoices", invoices)
+
+    def payslips():
+        if not table_exists(cur, "hr_payslip"):
+            return None
+        num = "t.number" if "number" in columns(cur, "hr_payslip") else "t.name"
+        return fixed_snapshot(
+            cur, "hr_payslip", "t.state in ('done','paid')",
+            f"'name', {num}, 'state', t.state, 'employee', e.name, 'from', t.date_from, 'to', t.date_to, "
+            "'by', u.login, 'ts', extract(epoch from t.write_date)",
+            "left join hr_employee e on e.id = t.employee_id left join res_users u on u.id = t.write_uid", since)
+    guard("payslips", payslips)
+
+    def payments():
+        if not table_exists(cur, "account_payment"):
+            return None
+        pcols = columns(cur, "account_payment")
+        partner = "coalesce(t.partner_id, m.partner_id)" if "partner_id" in pcols else "m.partner_id"
+        # La validation d'un paiement modifie sa pièce comptable (account_move)
+        changed = None if since is None else f"({since_clause('t', since)} or {since_clause('m', since)})"
+        return fixed_snapshot(
+            cur, "account_payment", "m.state = 'posted'",
+            "'name', m.name, 'state', m.state, 'amount', t.amount, 'type', t.payment_type, "
+            f"'partner', (select name from res_partner where id = {partner}), "
+            f"'journal', {txt(cur, 'j', 'account_journal', 'name')}, 'currency', c.name, "
+            "'by', u.login, 'ts', extract(epoch from greatest(t.write_date, m.write_date))",
+            "join account_move m on m.id = t.move_id left join account_journal j on j.id = m.journal_id "
+            "left join res_currency c on c.id = m.currency_id left join res_users u on u.id = m.write_uid",
+            since, changed=changed)
+    guard("payments", payments)
+
+    def employees():
+        if not table_exists(cur, "hr_employee"):
+            return None
+        return fixed_snapshot(
+            cur, "hr_employee", "true",
+            "'name', t.name, 'active', t.active, 'job', t.job_title, "
+            f"'department', (select {txt(cur, 'd', 'hr_department', 'name')} from hr_department d "
+            "where d.id = t.department_id), 'by', u.login, 'created_by', cu.login, "
+            "'ts', extract(epoch from t.write_date), 'created', extract(epoch from t.create_date)",
+            "left join res_users u on u.id = t.write_uid left join res_users cu on cu.id = t.create_uid", since)
+    guard("employees", employees)
+
+    for model in ["hr.contract"] + [m for m in models if m != "hr.contract"]:
+        guard("model:" + model, lambda model=model: generic_snapshot(cur, model, since))
+
+    # Module Odoo qui définit chaque modèle relevé (le premier qui l'a déclaré) : sert à
+    # répartir les notifications par module (paie, comptabilité, RH...)
+    def model_modules():
+        if not (table_exists(cur, "ir_model") and table_exists(cur, "ir_model_data")):
+            return None
+        names = ["account.move", "account.payment", "hr.payslip", "hr.employee", "hr.contract", *models]
+        cur.execute("select m.model, (array_agg(d.module order by d.id))[1] from ir_model m "
+                    "join ir_model_data d on d.model = 'ir.model' and d.res_id = m.id "
+                    "where m.model = any(%s) group by m.model", (names,))
+        return dict(cur.fetchall())
+    guard("model_modules", model_modules)
+
+    # Remises en brouillon de factures vues dans le suivi des modifications (même si la
+    # facture a été revalidée entre deux relevés)
+    def resets():
+        if since is None or not (table_exists(cur, "mail_tracking_value") and table_exists(cur, "account_move")):
+            return None
+        tcols = columns(cur, "mail_tracking_value")
+        if "field_id" not in tcols:
+            return None
+        cur.execute(
+            "select msg.res_id, extract(epoch from msg.date), u.login, v.old_value_char, v.new_value_char, "
+            "am.name, p.name, am.amount_total from mail_tracking_value v "
+            "join mail_message msg on msg.id = v.mail_message_id "
+            "join ir_model_fields f on f.id = v.field_id "
+            "join account_move am on am.id = msg.res_id "
+            "left join res_partner p on p.id = am.partner_id "
+            "left join res_users u on u.id = msg.create_uid "
+            "where msg.model = 'account.move' and f.name = 'state' and msg.date > to_timestamp(%s) at time zone 'utc' "
+            "and am.move_type in ('out_invoice','out_refund','in_invoice','in_refund') "
+            "order by msg.date limit 500", (float(since),))
+        return [{"id": r[0], "ts": r[1], "by": r[2], "old": r[3], "new": r[4], "name": r[5], "partner": r[6],
+                 "amount": r[7]} for r in cur.fetchall()]
+    guard("invoice_state_changes", resets)
+    out(res)
+
+
+def main(argv):
+    if len(argv) < 2:
+        out({"error": "usage"}, 2)
+    cmd, db = argv[0], argv[1]
+    if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$", db):
+        out({"error": "nom de base invalide"}, 2)
+    if cmd == "neutralize" and len(argv) == 3:
+        neutralize(db, argv[2])
+    elif cmd == "unneutralize":
+        legacy = "--legacy" in argv[2:]
+        url = next((a.split("=", 1)[1] for a in argv[2:] if a.startswith("--base-url=")), "")
+        if url and not re.match(r"^https?://[A-Za-z0-9.:/_-]+$", url):
+            out({"error": "adresse invalide"}, 2)
+        unneutralize(db, legacy, url)
+    elif cmd == "status":
+        status(db)
+    elif cmd == "events" and len(argv) >= 3:
+        models = [m for m in argv[3:] if re.match(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$", m)]
+        events(db, argv[2], models[:20])
+    else:
+        out({"error": "commande inconnue"}, 2)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

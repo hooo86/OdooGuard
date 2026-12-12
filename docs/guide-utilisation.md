@@ -1,0 +1,347 @@
+# Guide d'utilisation du tableau de bord
+
+Ce guide décrit le tableau de bord d'OdooGuard (`https://192.168.8.81`) page par page :
+ce qu'on y voit, ce qu'on peut y faire et qui peut le faire. Les procédures d'urgence
+sont dans la **procédure de restauration** ; l'installation, dans les guides des phases 1
+à 3.
+
+## 1. Rôles
+
+| Rôle | Peut |
+|---|---|
+| **lecteur** | tout consulter (état, sauvegardes, historique, tests, alertes, sécurité, activité, audit, réglages) |
+| **operateur** | en plus : lancer une sauvegarde ou un test, restaurer une **copie** (sans écraser), neutraliser une copie sur la VM de test, acquitter une alerte |
+| **admin** | en plus : remplacer une base (y compris en production), basculer la production, modifier tous les réglages, gérer les comptes, retirer une alerte, supprimer des notifications |
+
+Chaque action est exécutée par le service `odooguard-jobs`, qui revérifie les droits et
+les paramètres, puis tracée dans l'**Audit**. Les opérations destructives demandent de
+saisir le nom exact de la base visée.
+
+## 2. Menus
+
+| Menu | Contenu |
+|---|---|
+| **État** | état global, composants (base, WAL, fichiers, copies NAS, vérifications, test de restauration, sauvegarde d'OdooGuard), stockage, services ; perte de données possible en ce moment (RPO) |
+| **Sauvegardes** | liste des sauvegardes de la base et des fichiers ; lancer une sauvegarde à la demande |
+| **Historique** | toutes les exécutions, filtrables (type, état, période), avec leur journal |
+| **Planification** | horaires de chaque sauvegarde, copie, vérification et test ; fuseau horaire |
+| **Tests de restauration** | rapports hebdomadaires ; lancer un test ; ignorer un avertissement |
+| **Restaurer** | assistant de restauration d'une base à un instant précis |
+| **Alertes** | problèmes en cours (acquitter, retirer) et notifications envoyées |
+| **Sécurité Odoo** | connexions échouées et réussies, adresses IP, comptes Odoo créés ou supprimés |
+| **Activité Odoo** | événements métier : modules, employés, contrats, paie, factures, paiements |
+| **Audit** | qui a fait quoi, quand, depuis quelle adresse |
+| **Documentation** | ce guide et les autres documents, consultables et imprimables |
+| **Réglages** | bases, rétention, VM de test, surveillance, activité Odoo, notifications, reprise, utilisateurs, NAS |
+
+## 3. Alertes
+
+Une alerte est un **problème en cours** (sauvegarde en retard, NAS absent, service
+arrêté, relevé impossible...). Elle est envoyée à son apparition, rappelée tant qu'elle
+dure (réglage « rappel » des notifications), et un message « retour à la normale » part
+quand elle disparaît.
+
+- **Acquitter** (opérateur) : « je m'en occupe ». Plus de rappel tant que le niveau ne
+  change pas ; une aggravation, puis la résolution, sont toujours signalées.
+  **Désacquitter** reprend les rappels. Une alerte acquittée ne compte plus dans
+  l'**état global** du tableau de bord (badge « acquittée ») ; elle y revient si son
+  niveau change.
+- **Retirer** (corbeille, admin) : efface l'alerte de la liste. **Si le problème
+  persiste, elle réapparaît au contrôle suivant (5 min)** : retirer ne corrige rien.
+
+Sous la liste, **Notifications envoyées** : chaque message, ses canaux et leur résultat
+(ok / erreur), avec filtres et suppression.
+
+## 4. Tests de restauration
+
+Chaque samedi, la base de production est restaurée sur la VM de test à « hier 16:00 »,
+neutralisée, Odoo est démarré et la copie est contrôlée (voir la phase 3 pour le détail
+des contrôles). Le rapport part par e-mail / Telegram et reste consultable.
+
+**Ignorer à l'avenir** (admin), sur un contrôle en avertissement : il est affiché
+« ignoré » et ne compte plus dans le résultat, **y compris dans les rapports déjà
+enregistrés**. **Ne plus ignorer** le rétablit partout. Un échec (critique) n'est jamais
+ignoré.
+
+« Arrêt au bon instant » en avertissement : le journal de PostgreSQL ne contenait pas la
+fin du rejeu ; le détail montre alors les lignes du journal sur le rejeu, à examiner
+avant de l'ignorer.
+
+## 5. VM de test
+
+**Réglages → VM de test** : une ou plusieurs VM (nom, adresse, VM par défaut), test de
+connexion, préparation automatique (même version d'Odoo et mêmes modules que server01),
+liste des bases présentes sur chaque VM.
+
+### 5.1 Neutraliser une copie
+
+Bouton **bouclier** sur une base de la VM (opérateur). La neutralisation est celle
+d'Odoo (tâches planifiées, serveurs de courrier, paiements, etc. désactivés, bandeau
+rouge « base de test »), complétée par OdooGuard. Elle est **réversible** : OdooGuard
+garde un instantané de ce qu'il a changé (table `odooguard_neutralization` de la copie).
+
+### 5.2 Basculer la production sur la VM de test
+
+À n'utiliser que si server01 est durablement indisponible. Bouton **globe** sur une base
+de la VM (admin), puis page de confirmation (saisir le nom exact de la base).
+
+Étapes exécutées :
+
+1. Odoo est arrêté sur server01 (si joignable et si demandé), pour éviter deux
+   productions ;
+2. la neutralisation est **annulée** : tâches planifiées, serveurs de courrier et
+   paiements réactivés à l'identique, bandeau rouge supprimé, adresse du site
+   (`web.base.url`) mise à jour ;
+3. la base est renommée (nom de production par défaut) et ouverte aux connexions ;
+4. la VM passe en rôle « production » : elle n'accepte plus de suppression de base ;
+5. OdooGuard la traite comme la production (surveillance, notifications) et un bandeau
+   « Production basculée » apparaît en haut de toutes les pages.
+
+La page **Bascule effectuée** liste ce qu'il reste à faire à la main (redirection des
+utilisateurs, DNS, sauvegardes de la nouvelle production, retour sur server01).
+Procédure complète : *restauration*, section G6.
+
+## 6. Activité Odoo
+
+Relevé toutes les 5 minutes, **en lecture seule**, de chaque base suivie : installation,
+désinstallation et mise à jour de modules ; employés ajoutés, archivés, supprimés ;
+contrats créés, supprimés, salaire de base et rubriques modifiés ; bulletins de paie
+validés remis en brouillon ou supprimés ; factures validées modifiées, remises en
+brouillon, supprimées ; encaissements et décaissements ; modèles supplémentaires choisis.
+
+Chaque événement indique la base, l'enregistrement, l'auteur (compte Odoo), le détail du
+changement, le **module Odoo** concerné et les groupes prévenus. La page **Activité Odoo**
+filtre par famille, type, module, niveau, base, période et texte.
+
+**Réglages → Activité Odoo** :
+
+- activer ou suspendre le relevé ;
+- types d'événements notifiés (aucun coché = tous) ;
+- montant minimal des encaissements / décaissements notifiés ;
+- **modèles supplémentaires** (noms techniques, ex. `hr.contract.line`,
+  `hr.contract.var`, `hr.contract.regle`) : leurs créations, modifications et suppressions
+  sont suivies. Les lignes du contrat (`hr.contract.*`) sont signalées comme
+  modifications du contrat (« rubrique ») ;
+- envoi aux destinataires par défaut des événements qu'aucun groupe ne reçoit.
+
+## 7. Notifications et groupes de destinataires
+
+### 7.1 Canaux et types
+
+**Réglages → Notifications** (admin) : serveur SMTP, bot Telegram, niveau minimal
+(avertissement ou critique), rappel, message « résolu », boutons de test.
+
+Tableau **Quoi envoyer, et par quel canal** : une ligne par type de notification d'OdooGuard
+(échec de sauvegarde, service OdooGuard en échec, état des sauvegardes, espace disque,
+service arrêté, connexions Odoo échouées, débit des NAS, comptes Odoo, activité Odoo
+sans groupe, rapport du test de restauration, une ligne par NAS) :
+
+- **E-mail / Telegram** : envoi aux destinataires généraux ; décocher les deux = journal
+  système seulement ;
+- **Groupes de destinataires** : les groupes cochés reçoivent **aussi** ce type, sur leurs
+  propres canaux et adresses. Pour réserver un type à un groupe : décocher E-mail et
+  Telegram, cocher le groupe.
+
+Un destinataire présent dans les réglages généraux et dans un groupe ne reçoit le message
+qu'une fois. Le niveau minimal s'applique aussi aux groupes.
+
+### 7.2 Groupes
+
+Créés depuis **Réglages → Notifications → Nouveau groupe** (ou Activité Odoo → Réglages).
+Un groupe a :
+
+| Champ | Rôle |
+|---|---|
+| Identifiant, nom affiché, actif | `info` / « Informatique » ; un groupe suspendu ne reçoit rien |
+| Canaux, adresses e-mail, conversations Telegram | vides = adresses générales |
+| **Notifications d'OdooGuard reçues** | types de la section 7.1 (même réglage que la colonne « Groupes ») |
+| **Modules Odoo** | le groupe reçoit **tous** les événements d'activité de ces modules (factures, bulletins, contrats, rubriques..., et l'installation / désinstallation du module) ; champ libre pour d'autres noms techniques |
+| Événements de l'activité Odoo | types reçus quel que soit le module |
+| Bases | aucune = toutes |
+
+Exemple :
+
+| Groupe | Notifications d'OdooGuard | Modules Odoo |
+|---|---|---|
+| Informatique | échecs, services, espace disque, NAS, test de restauration | — (types « module installé / désinstallé ») |
+| Paie | — | `hr_payroll` et le module de paie spécifique |
+| Comptabilité | — | `account` |
+| RH | — | `hr`, `hr_contract` |
+| Direction | connexions échouées, comptes Odoo | — (types « facture validée modifiée », « bulletin validé supprimé ») |
+
+Bouton **Envoyer un message de test** sur la fiche du groupe. Un groupe supprimé est
+retiré de tous les types.
+
+## 8. Rétention
+
+**Réglages → Rétention** (admin). Deux parties indépendantes :
+
+**Sur OdooGuard**
+- base de données : nombre de sauvegardes complètes (une par semaine) et différentielles
+  conservées. Restauration à la seconde près depuis la plus ancienne complète : avec 3
+  complètes, 14 à 21 jours selon le jour de la semaine ;
+- fichiers : instantanés horaires, journaliers, hebdomadaires, mensuels.
+
+**Sur les NAS**
+- base de données : la copie sur le NAS est un **miroir** du dépôt d'OdooGuard (même
+  rétention, restaurable directement). Pour remonter plus loin, un état de cette copie
+  est enregistré **une fois par jour** et conservé « un par semaine pendant N semaines »
+  et « un par mois pendant N mois ». Chaque état permet de revenir à n'importe quel
+  instant des 2 à 3 semaines qui le précèdent ; des états hebdomadaires se chevauchent,
+  donc la couverture est continue. 0 et 0 = pas d'historique long ;
+- fichiers : instantanés conservés sur le NAS, **au moins autant** qu'OdooGuard pour
+  chaque ligne (sinon la copie horaire y remettrait ceux supprimés).
+
+Exemple « 15 jours sur OdooGuard, 3 mois sur le NAS » :
+
+| Partie | Valeurs |
+|---|---|
+| OdooGuard, base | 3 complètes / 7 différentielles |
+| OdooGuard, fichiers | 48 / 15 / 0 / 0 |
+| NAS, base | 12 semaines / 0 mois |
+| NAS, fichiers | 48 / 31 / 13 / 0 |
+
+Les fichiers de sauvegarde ne changent jamais une fois écrits et sont dédupliqués : un
+état ou un instantané ne coûte que ce qui a changé. Une rétention réduite supprime
+définitivement les sauvegardes au-delà (à la prochaine sauvegarde, copie ou maintenance
+hebdomadaire).
+
+Historique de la base sur le NAS, en ligne de commande sur OdooGuard :
+
+```bash
+sudo odooguard nas-history --dest nas1
+```
+
+```bash
+sudo odooguard nas-history --dest nas1 --extract 1a2b3c4d
+```
+
+La seconde commande extrait un état et affiche la commande de restauration
+(procédure de restauration, section A10).
+
+## 9. Surveillance, sécurité, stockage
+
+**Réglages → Surveillance** : seuils d'espace disque (OdooGuard, serveur Odoo, NAS),
+services surveillés, seuil de connexions Odoo échouées, alerte sur les changements de
+comptes Odoo. Le menu **Sécurité Odoo** montre les connexions et les comptes ; les
+alertes correspondantes ont leurs propres types de notification.
+
+### 9.1 Certificat HTTPS d'Odoo
+
+Page **Réglages → Certificat HTTPS** (carte « Certificat HTTPS » sur le tableau de bord :
+jours restants, émetteur, mode de renouvellement, port HTTP).
+
+**Un seul domaine supervisé**, par exemple `odoo.lnhc-dz.com` (champ « Domaine supervisé »).
+À chaque relevé (5 min), OdooGuard se connecte **au serveur Odoo** sous ce nom, comme un
+navigateur, quel que soit le DNS public (Cloudflare peut faire pointer le nom ailleurs).
+Le domaine prime sur l'adresse saisie : même si celle-ci est une IP (`https://192.168.8.80/`),
+la connexion se fait sous le nom du domaine, pour que nginx présente le bon certificat.
+Les autres certificats du serveur ne sont ni surveillés ni renouvelés. Contrôles :
+
+- **expiration** : avertissement à 21 jours, critique à 7 jours (réglables) ;
+- **nom** : le domaine doit figurer dans le certificat ;
+- **chaîne de confiance**, si « Vérifier la chaîne » est coché ;
+- **port 8069** : il doit rediriger vers HTTPS ou être fermé ;
+- **côté serveur Odoo** (agent) : fichier du certificat, mode de validation certbot,
+  minuteur certbot. Alerte si la validation est **manuelle** (aucun renouvellement
+  automatique possible) ou si un certificat renouvelé sur le disque n'est pas encore servi
+  par nginx.
+
+**Renouvellement automatique** : à partir de 30 jours restants, au plus une tentative
+toutes les 20 heures, notifiée (type **certificat**) et auditée. Bouton **Renouveler
+maintenant** (admin, « Forcer » pour une échéance lointaine) et, pour Let's Encrypt,
+**Essai à blanc** (`certbot renew --dry-run`, rien n'est changé) pour vérifier que le
+renouvellement fonctionnera.
+
+| Certificat | Ce que fait l'agent |
+|---|---|
+| Let's Encrypt (certbot) | `certbot renew` pour ce certificat, puis rechargement de nginx ; crochet certbot installé pour que nginx soit aussi rechargé après un renouvellement fait par le minuteur de certbot |
+| Autosigné | nouveau certificat, même clé et mêmes noms ; ancien gardé ; `nginx -t` avant rechargement |
+| Origine Cloudflare | renouvelé par OdooGuard (9.3) |
+| Autre autorité | alerte seulement |
+
+### 9.2 Let's Encrypt validé par le DNS Cloudflare (configuration du LNHC)
+
+Les certificats `odoo.lnhc.dz` et `odoo.lnhc-dz.com` sont émis par **Let's Encrypt**
+(autorité gratuite reconnue par tous les navigateurs, gérée par l'ISRG) :
+
+1. certbot et son greffon Cloudflare sont installés sur server01 depuis les dépôts Debian
+   (`certbot` 2.1, `python3-certbot-dns-cloudflare` 2.0) ;
+2. certbot demande un certificat par nom ;
+3. **validation DNS** : certbot crée l'enregistrement temporaire `_acme-challenge.odoo…`
+   dans Cloudflare avec le jeton d'API, Let's Encrypt le vérifie, certbot le supprime.
+   Odoo n'a donc pas besoin d'être joignable depuis Internet ;
+4. la clé privée est générée sur server01 et n'en sort jamais : seule la demande de
+   certificat (sans la clé) part chez Let's Encrypt.
+
+Le minuteur de certbot (`certbot.timer`) renouvelle seul, environ 30 jours avant
+l'échéance. OdooGuard ajoute :
+
+- la **surveillance** de `odoo.lnhc-dz.com` tel que nginx le sert (jours restants, nom,
+  redirection du port 8069) ;
+- l'affichage, sur la page, du **mode de validation** (« DNS Cloudflare, par l'API ») et du
+  **fichier d'identifiants** utilisé par certbot avec ses droits : alerte s'il est absent
+  ou lisible par d'autres comptes que root (`chmod 600`) ;
+- un **essai à blanc automatique chaque semaine** (`certbot renew --dry-run` sur le serveur
+  de test de Let's Encrypt, rien n'est changé) : un jeton Cloudflare expiré, révoqué ou
+  privé de ses droits est ainsi signalé tout de suite, et non quelques jours avant
+  l'expiration. Réglable (« Essai à blanc automatique tous les … jours ») ;
+- le **rechargement de nginx** après un renouvellement (crochet certbot
+  `/etc/letsencrypt/renewal-hooks/deploy/odooguard-reload-web`, installé par l'agent), et
+  une alerte si un certificat renouvelé sur le disque n'est pas encore servi ;
+- un **relais** : si le certificat servi descend sous 30 jours, OdooGuard lance lui-même
+  `certbot renew` pour ce certificat, puis recharge nginx.
+
+Si un jour un certificat était obtenu avec une validation **manuelle** (enregistrement DNS
+ajouté à la main), la page proposerait la carte « Let's Encrypt validé par le DNS
+Cloudflare » pour repasser à la validation par l'API (jeton enregistré sur server01 dans
+`/etc/letsencrypt/odooguard-cloudflare.ini`).
+
+### 9.3 Certificat d'origine Cloudflare (Origin CA)
+
+Ne concerne pas le LNHC : section affichée seulement si le certificat est émis par
+« CloudFlare Origin ».
+Deux méthodes ; la nouvelle clé privée est créée sur le serveur Odoo et n'en sort pas,
+l'ancien certificat et l'ancienne clé sont gardés (`…_avant_renouvellement_<date>`),
+`nginx -t` avant rechargement, retour arrière s'il échoue.
+
+- **Par l'API Cloudflare** : jeton avec le droit `Zone → SSL and Certificates → Edit`,
+  stocké sur OdooGuard (root seul) ; « Renouveler maintenant » et le renouvellement
+  automatique demandent alors le certificat à Cloudflare.
+- **À la main** : « Générer la demande (CSR) », la coller dans Cloudflare
+  (*SSL/TLS → Serveur d'origine → Créer un certificat*, « Utiliser ma clé privée et ma CSR »),
+  puis coller le certificat obtenu et « Installer ». Si Cloudflare a généré la clé, la
+  coller aussi : elle transite sans être enregistrée.
+
+## 10. Autres réglages
+
+| Page | Contenu |
+|---|---|
+| **Bases Odoo** | bases sauvegardées, restaurables, testées et surveillées ; taille de chaque base et de toute l'instance PostgreSQL (= volume d'une sauvegarde complète) ; **suppression des bases inutiles** de server01 (admin, nom à retaper, base non suivie et présente dans la dernière sauvegarde ; la base de production d'odoo.conf et `PROTECTED_DBS` sont toujours refusées) |
+| **NAS** | destinations des copies : partage, identifiants, test d'accès, suspension |
+| **Planification** | horaires, suspension, retour à la planification d'origine |
+| **Reprise et sauvegarde d'OdooGuard** | sauvegarde quotidienne d'OdooGuard lui-même ; reprise d'une installation neuve depuis un NAS ou un disque |
+| **Utilisateurs** | comptes du tableau de bord et rôles |
+
+Toute modification est vérifiée après écriture : si la configuration devient illisible,
+l'ancienne est rétablie (copie `odooguard.conf.avant-tableau-de-bord`). Les secrets ne
+sont jamais réaffichés.
+
+## 11. Mettre OdooGuard à jour
+
+Sur la VM OdooGuard :
+
+```bash
+cd /root/odooguard-src && sudo git pull && sudo ./install/install-phase3.sh
+```
+
+Sur server01, quand une version touche l'agent ou le script de relevé (supervision,
+activité Odoo, neutralisation) :
+
+```bash
+cd /root/odooguard-src && sudo git pull && sudo install -m 755 server/odooguard-agent server/odooguard-odoo /usr/local/sbin/
+```
+
+L'agent de la VM de test est mis à jour automatiquement par OdooGuard lors de la
+préparation de la VM (**Réglages → VM de test → Préparer la VM**) et, si nécessaire,
+avant une neutralisation ou une bascule.

@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Sauvegardes{% endblock %}
+{% block page_title %}Sauvegardes{% endblock %}
+{% block content %}
+{% if launched %}
+{% if launched_job and launched_job.status == 'failed' and 'déjà en cours' in (launched_job.error or '') %}<p class="banner banner-info" role="status"><strong>{{ launched }}</strong> : une opération de ce type est déjà en cours, la nouvelle demande n'a pas été lancée (travail <a href="/jobs/{{ launched_job.id }}">n°{{ launched_job.id }}</a>). Suivez celle en cours ci-dessous.</p>
+{% elif launched_job and launched_job.status == 'failed' %}<p class="banner banner-critical" role="alert">Demande <strong>{{ launched }}</strong> en échec (travail <a href="/jobs/{{ launched_job.id }}">n°{{ launched_job.id }}</a>) : {{ launched_job.error }}</p>
+{% else %}<p class="banner banner-info" role="status">Demande enregistrée : <strong>{{ launched }}</strong>{% if launched_job %} (travail <a href="/jobs/{{ launched_job.id }}">n°{{ launched_job.id }}</a>){% endif %}. La progression apparaît ci-dessous dans quelques secondes.</p>{% endif %}
+{% endif %}
+{% if role in ('operateur', 'admin') %}
+<section class="card launch">
+  <h2>Lancer une sauvegarde maintenant</h2>
+  <p class="small muted">Même déroulement que les sauvegardes planifiées (alertes en cas d'échec, journal, progression). Une sauvegarde complète de la base charge server01 pendant 30 à 60 min : de préférence en dehors des heures de bureau.</p>
+  <div class="launch-buttons">
+    {% for key, val in units.items() %}
+    <form method="post" action="/backups/start">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="what" value="{{ key }}">
+      <button type="submit" class="{{ 'primary' if key in ('db-incr', 'files') else '' }}">{{ val[1][:1]|upper }}{{ val[1][1:] }}</button>
+    </form>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+{% include "_progress.html" %}
+<h2>Sauvegardes disponibles</h2>
+{% for e in errors %}<p class="banner banner-critical" role="alert">{{ e }}</p>{% endfor %}
+<p>Restauration à un instant précis possible
+  {% if window[0] %}du <strong>{{ fmt_time(window[0]) }}</strong> jusqu'au dernier WAL reçu ({{ window[1] }}){% else %}: aucune sauvegarde{% endif %}.
+  Commande : <code>odooguard restore db --db LNHC_Prod_2025 --as COPIE --time "AAAA-MM-JJ HH:MM" --target testvm</code></p>
+{% from "_pager.html" import pager %}
+<h2 id="liste">Historique des sauvegardes</h2>
+{% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+<form method="get" action="/backups#liste" class="card filters history-filters" aria-label="Filtres">
+  <label>Type
+    <select name="kind"><option value="">Tous ({{ counts.values()|sum }})</option>
+      {% for k, lab in kinds.items() %}<option value="{{ k }}" {% if k == f.kind %}selected{% endif %}>{{ lab }} ({{ counts[k] }})</option>{% endfor %}</select>
+  </label>
+  <label>Période
+    <select name="period"><option value="">Toutes</option>
+      {% for k, v in periods.items() %}<option value="{{ k }}" {% if k == f.period %}selected{% endif %}>{{ v[0] }}</option>{% endfor %}</select>
+  </label>
+  <label>Du <input type="date" name="date_from" value="{{ f.date_from }}"></label>
+  <label>Au <input type="date" name="date_to" value="{{ f.date_to }}"></label>
+  <label>Par page
+    <select name="size">{% for n in sizes %}<option value="{{ n }}" {% if n == f.size %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+  </label>
+  <div class="filter-actions">
+    <button type="submit" class="primary">Filtrer</button>
+    <a href="/backups#liste" class="button">Effacer</a>
+  </div>
+</form>
+<p class="small muted history-count" aria-live="polite">
+  {% if total %}{{ first }}–{{ last }} sur {{ total }} sauvegarde{{ 's' if total > 1 }}{% else %}Aucune sauvegarde ne correspond à ces filtres.{% endif %}
+</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Date</th><th>Type</th><th>Étiquette</th><th class="num">Durée</th><th class="num">Taille</th><th class="num">Ajouté</th>
+    <th class="actions-col"><span class="visually-hidden">Restaurer</span></th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <td class="nowrap">{{ fmt_time(r.ts) if r.ts else '—' }}</td>
+      <td>{% if r.kind == 'files' %}<span class="kind kind-files">Fichiers</span>{% else %}<span class="kind kind-{{ r.kind }}">Base : {{ {'full': 'complète', 'diff': 'différentielle', 'incr': 'incrémentale'}[r.kind] }}</span>{% endif %}</td>
+      <td><code>{{ r.label }}</code></td>
+      <td class="num">{{ fmt_age(r.duration) if r.duration else '—' }}</td>
+      <td class="num">{{ fmt_size(r.size) if r.size is not none else '—' }}</td>
+      <td class="num">{{ fmt_size(r.added) if r.added is not none else '—' }}</td>
+      <td class="row-actions">
+        {% if role in ('operateur', 'admin') and r.restorable %}
+        <a class="button btn-compact" href="/restore?moment=instant&amp;when={{ r.restore_when }}" title="Restaurer la base (et ses pièces jointes) à l'état de cette sauvegarde">{{ icon('settings_backup_restore') }}Restaurer</a>
+        {% endif %}
+      </td>
+    </tr>
+  {% else %}<tr><td colspan="7" class="muted">Aucune sauvegarde.</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{{ pager(page_no, pages, page_url, "Pages des sauvegardes", "") }}
+<p class="small muted">« Restaurer » ouvre l'assistant de restauration à l'instant de cette sauvegarde : base et
+  pièces jointes de ce moment (copie neutralisée sur la VM de test par défaut, modifiable).</p>
+{% endblock %}

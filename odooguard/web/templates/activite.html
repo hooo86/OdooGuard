@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% from "_pager.html" import pager %}
+{% from "_badge.html" import badge %}
+{% block title %}Activité Odoo{% endblock %}
+{% block page_title %}Activité Odoo{% endblock %}
+{% block page_subtitle %}Ce qui se passe dans Odoo et mérite d'être su : modules, employés et contrats, paie, factures validées, paiements. Relevé toutes les 5 minutes sur le serveur Odoo (lecture seule).{% endblock %}
+{% block page_actions %}{% if role == 'admin' %}<a class="button" href="/activite/reglages">{{ icon('settings') }}Réglages et destinataires</a>{% endif %}{% endblock %}
+{% block content %}
+{% if not oe.enabled %}<p class="banner banner-info">{{ icon('info') }}<span>La supervision de l'activité Odoo est désactivée{% if role == 'admin' %} (<a href="/activite/reglages">Réglages</a>){% endif %}.</span></p>{% endif %}
+{% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+<section class="hero" aria-label="Activité des dernières 24 heures">
+  {% for fam, lib in families.items() %}
+  <article class="metric">
+    <header><span class="label">{{ lib }}</span>{{ icon({'modules': 'dns', 'rh': 'group', 'paie': 'receipt_long', 'compta': 'fact_check', 'autres': 'search'}[fam]) }}</header>
+    <div class="kpi"><a href="/activite?family={{ fam }}&amp;period=24h">{{ fam24[fam] }}</a></div>
+    <span class="small muted">événement(s) en 24 h</span>
+  </article>
+  {% endfor %}
+</section>
+<p class="small muted">{% if last_read %}Dernier relevé : {{ fmt_time(last_read) }}.{% else %}Aucun relevé encore : le premier sert de référence (aucun événement), les suivants signalent les changements.{% endif %}
+  Groupes de destinataires : {{ oe.groups|length }}{% if oe.notify_default %} ; événements sans groupe envoyés aux destinataires par défaut (type « Activité Odoo »){% endif %}.</p>
+
+<form method="get" action="/activite" class="card filters history-filters" aria-label="Filtres">
+  <label>Famille
+    <select name="family"><option value="">Toutes</option>
+      {% for k, v in families.items() %}<option value="{{ k }}" {% if k == f.family %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+  </label>
+  <label>Événement
+    <select name="kind"><option value="">Tous</option>
+      {% for k, v in events.items() %}<option value="{{ k }}" {% if k == f.kind %}selected{% endif %}>{{ v[0] }}</option>{% endfor %}</select>
+  </label>
+  <label>Niveau
+    <select name="level"><option value="">Tous</option>
+      {% for k, v in (('critical', 'Critique'), ('warning', 'Avertissement'), ('info', 'Information')) %}<option value="{{ k }}" {% if k == f.level %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+  </label>
+  {% if modules %}
+  <label>Module Odoo
+    <select name="module"><option value="">Tous</option>
+      {% for m in modules %}<option value="{{ m }}" {% if m == f.module %}selected{% endif %}>{{ m }}</option>{% endfor %}</select>
+  </label>
+  {% endif %}
+  {% if databases|length > 1 %}
+  <label>Base
+    <select name="fdb"><option value="">Toutes</option>
+      {% for d in databases %}<option value="{{ d }}" {% if d == f.fdb %}selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+  </label>
+  {% endif %}
+  <label>Période
+    <select name="period"><option value="">Tout le journal</option>
+      {% for k, v in periods.items() %}<option value="{{ k }}" {% if k == f.period %}selected{% endif %}>{{ v[0] }}</option>{% endfor %}</select>
+  </label>
+  <label>Du <input type="date" name="date_from" value="{{ f.date_from }}"></label>
+  <label>Au <input type="date" name="date_to" value="{{ f.date_to }}"></label>
+  <label class="grow">Recherche (facture, employé, auteur, détail)
+    <input type="search" name="q" value="{{ f.q }}" placeholder="ex. INV/2026, Ali, compta" maxlength="100">
+  </label>
+  <label>Par page
+    <select name="size">{% for n in sizes %}<option value="{{ n }}" {% if n == f.size %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+  </label>
+  <div class="filter-actions">
+    <button type="submit" class="primary">Filtrer</button>
+    <a href="/activite" class="button">Effacer</a>
+  </div>
+</form>
+<p class="small muted history-count" aria-live="polite">
+  {% if total %}{{ first }}–{{ last }} sur {{ total }} événement{{ 's' if total > 1 }}{% else %}Aucun événement ne correspond à ces filtres.{% endif %}
+</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Date</th><th>Événement</th><th>Enregistrement</th><th>Auteur</th><th>Détail</th><th>Prévenus</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr><td class="nowrap">{{ fmt_time(r.ts) }}{% if databases|length > 1 %}<div class="small muted">{{ r.db }}</div>{% endif %}</td>
+      <td>{{ badge(r.level) }}<div class="small">{{ events[r.kind][0] if r.kind in events else r.kind }}</div>{% if r.module %}<div class="small muted">module {{ r.module }}</div>{% endif %}</td>
+      <td>{{ r.record }}</td><td>{{ r.actor or '—' }}</td><td class="msg small">{{ r.detail }}</td>
+      <td class="small">{{ r.notified or '—' }}</td></tr>
+  {% else %}<tr><td colspan="6" class="muted">Aucun événement.</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{{ pager(page_no, pages, page_url, "Pages de l'activité Odoo") }}
+{% endblock %}

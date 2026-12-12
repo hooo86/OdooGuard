@@ -1,0 +1,85 @@
+<nav class="doc-toc" aria-label="Sommaire"><p class="doc-toc-title">Sommaire</p>
+<ul>
+<li><a href="#retour-arrière--phase-1"
+id="toc-retour-arrière--phase-1">Retour arrière — phase 1</a>
+<ul>
+<li><a
+href="#a-problème-juste-après-le-redémarrage-de-postgresql-fenêtre-de-maintenance"
+id="toc-a-problème-juste-après-le-redémarrage-de-postgresql-fenêtre-de-maintenance">A.
+Problème juste après le redémarrage de PostgreSQL (fenêtre de
+maintenance)</a></li>
+<li><a href="#b-arrêter-odooguard-sans-rien-désinstaller"
+id="toc-b-arrêter-odooguard-sans-rien-désinstaller">B. Arrêter OdooGuard
+sans rien désinstaller</a></li>
+<li><a href="#c-retirer-complètement-odooguard-de-server01"
+id="toc-c-retirer-complètement-odooguard-de-server01">C. Retirer
+complètement OdooGuard de server01</a></li>
+<li><a href="#d-retirer-une-alerte-bloquante-slot-invalidé"
+id="toc-d-retirer-une-alerte-bloquante-slot-invalidé">D. Retirer une
+alerte bloquante (slot invalidé)</a></li>
+</ul></li>
+</ul>
+</nav>
+
+<div class="doc-body">
+<h1 id="retour-arrière--phase-1">Retour arrière — phase 1</h1>
+<p>Toutes les modifications de server01 sont <strong>additives</strong>
+: un fichier <code>conf.d</code> ajouté, une ligne <code>pg_hba</code>,
+un rôle, un slot, des clés SSH à commande forcée et des scripts dans
+<code>/usr/local/sbin</code>. L'installateur a sauvegardé chaque fichier
+modifié en <code>*.avant-odooguard</code>. L'ancien
+<code>odoo_backup.sh</code> n'est pas touché et continue de
+fonctionner.</p>
+<h2
+id="a-problème-juste-après-le-redémarrage-de-postgresql-fenêtre-de-maintenance">A.
+Problème juste après le redémarrage de PostgreSQL (fenêtre de
+maintenance)</h2>
+<p>Symptôme : PostgreSQL ne démarre pas, ou Odoo ne se connecte plus.
+Sur server01 :</p>
+<pre class="bash"><code>sudo mv /etc/postgresql/15/main/conf.d/odooguard.conf /root/odooguard.conf.desactive</code></pre>
+<pre class="bash"><code>sudo cp -a /etc/postgresql/15/main/pg_hba.conf.avant-odooguard /etc/postgresql/15/main/pg_hba.conf</code></pre>
+<pre class="bash"><code>sudo systemctl restart postgresql@15-main</code></pre>
+<pre class="bash"><code>sudo systemctl start odoo</code></pre>
+<p>Retour à l'état exact d'avant : environ 2 min.</p>
+<h2 id="b-arrêter-odooguard-sans-rien-désinstaller">B. Arrêter OdooGuard
+sans rien désinstaller</h2>
+<p>Sur OdooGuard :</p>
+<pre class="bash"><code>sudo systemctl disable --now &#39;odooguard-*.timer&#39; odooguard-walreceiver.service odooguard-walingest.service</code></pre>
+<p><strong>Important</strong> : sur server01, supprimer alors le slot de
+réplication, sinon il retient les WAL jusqu'à
+<code>max_slot_wal_keep_size</code> (20 Go) :</p>
+<pre class="bash"><code>sudo -u postgres psql -c &quot;select pg_drop_replication_slot(&#39;odooguard&#39;)&quot;</code></pre>
+<p>Les dépôts restent intacts sur <code>/srv/odooguard</code> et sur les
+NAS : ils restent restaurables (voir <code>restauration.md</code>,
+partie B).</p>
+<h2 id="c-retirer-complètement-odooguard-de-server01">C. Retirer
+complètement OdooGuard de server01</h2>
+<pre class="bash"><code>sudo -u postgres psql -c &quot;select pg_drop_replication_slot(&#39;odooguard&#39;)&quot;</code></pre>
+<pre class="bash"><code>sudo -u postgres psql -c &quot;drop role odooguard_repl&quot;</code></pre>
+<pre class="bash"><code>sudo rm /etc/postgresql/15/main/conf.d/odooguard.conf</code></pre>
+<pre class="bash"><code>sudo cp -a /etc/postgresql/15/main/pg_hba.conf.avant-odooguard /etc/postgresql/15/main/pg_hba.conf</code></pre>
+<pre class="bash"><code>sudo sed -i &#39;/odooguard/d&#39; /root/.ssh/authorized_keys /var/lib/postgresql/.ssh/authorized_keys</code></pre>
+<pre class="bash"><code>sudo rm /etc/ssh/sshd_config.d/odooguard.conf &amp;&amp; sudo systemctl reload ssh</code></pre>
+<pre class="bash"><code>sudo rm /usr/local/sbin/odooguard-agent /usr/local/sbin/odooguard-pgbr-gate /usr/local/sbin/odooguard-export /etc/odooguard-agent.conf</code></pre>
+<pre class="bash"><code>sudo systemctl restart postgresql@15-main</code></pre>
+<p>Le redémarrage remet <code>archive_mode</code> et
+<code>listen_addresses</code> à leur ancienne valeur. Le faire dans une
+fenêtre de maintenance, en arrêtant Odoo avant.</p>
+<p>pgBackRest et le dépôt apt.postgresql.org peuvent rester installés.
+Si PostgreSQL a été mis à jour depuis pgdg, <strong>ne pas</strong>
+revenir aux paquets Debian : simple écart de version mineure, aucun
+intérêt et un risque inutile.</p>
+<h2 id="d-retirer-une-alerte-bloquante-slot-invalidé">D. Retirer une
+alerte bloquante (slot invalidé)</h2>
+<p>Si OdooGuard est resté arrêté au-delà de 20 Go de WAL, le slot est
+invalidé (<code>wal_status = lost</code>) et le flux ne peut plus
+reprendre. Remise en route :</p>
+<pre class="bash"><code>sudo -u postgres psql -c &quot;select pg_drop_replication_slot(&#39;odooguard&#39;)&quot;</code></pre>
+<pre class="bash"><code>sudo -u postgres psql -c &quot;select pg_create_physical_replication_slot(&#39;odooguard&#39;)&quot;</code></pre>
+<p>Puis, sur OdooGuard :</p>
+<pre class="bash"><code>sudo systemctl restart odooguard-walreceiver</code></pre>
+<pre class="bash"><code>sudo systemctl start odooguard-backup-db@full.service</code></pre>
+<p>La restauration à un instant précis n'est pas possible dans
+l'intervalle manquant. Les sauvegardes antérieures restent restaurables
+jusqu'à leur dernier WAL.</p>
+</div>

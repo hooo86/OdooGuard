@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% from "_badge.html" import badge %}
+{% from "_pager.html" import pager %}
+{% block title %}Alertes{% endblock %}
+{% block page_title %}Alertes{% endblock %}
+{% block content %}
+<p>Canaux configurés : {% for c in channels %}<code>{{ c }}</code> {% endfor %} — test : <code>odooguard alert-test</code></p>
+<h2>Problèmes en cours</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>Composant</th><th>Niveau</th><th>Depuis</th><th>Dernier envoi</th><th class="num">Envois</th><th>Message</th><th class="actions-col"><span class="visually-hidden">Actions</span></th></tr></thead>
+  <tbody>
+  {% for a in active %}
+    <tr {% if a.ack_at %}class="acked"{% endif %}><td>{{ a.key }}</td>
+      <td>{{ badge(a.level) }}{% if a.ack_at %}<div class="small muted">{{ icon('check') }} acquittée par {{ a.ack_by }} le {{ fmt_time(a.ack_at) }}</div>{% endif %}</td>
+      <td>{{ fmt_time(a.first_seen) }}</td>
+      <td>{{ fmt_time(a.last_sent) }}</td><td class="num">{{ a.sent_count }}</td><td class="msg">{{ a.message }}</td>
+      <td class="row-actions nowrap">
+        {% if role in ('operateur', 'admin') %}
+        <form method="post" action="/alerts/{{ 'unack' if a.ack_at else 'ack' }}" class="inline">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="key" value="{{ a.key }}">
+          <button type="submit" class="btn-compact" title="{{ 'Reprendre les rappels' if a.ack_at else 'Je m\'en occupe : plus de rappel tant que le niveau ne change pas' }}">{{ 'Désacquitter' if a.ack_at else 'Acquitter' }}</button></form>
+        {% endif %}
+        {% if role == 'admin' %}
+        <form method="post" action="/alerts/clear" class="inline" hx-post="/alerts/clear"
+              hx-confirm="Retirer « {{ a.key }} » de la liste ? S'il est toujours présent au prochain contrôle (5 min), il réapparaîtra comme nouveau problème.">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="key" value="{{ a.key }}">
+          <button type="submit" class="icon-btn stop" title="Retirer de la liste" aria-label="Retirer {{ a.key }}">{{ icon('delete') }}</button></form>
+        {% endif %}
+      </td></tr>
+  {% else %}<tr><td colspan="7" class="muted">Aucun problème en cours.</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+<p class="small muted"><strong>Acquitter</strong> : plus de rappel pour ce problème tant que son niveau ne change pas (une aggravation est toujours signalée, la résolution aussi).
+  <strong>Retirer</strong> : l'efface de la liste ; il réapparaît au prochain contrôle s'il persiste.</p>
+<h2 id="notifications">Notifications envoyées</h2>
+{% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+<form method="get" action="/alerts#notifications" class="card filters history-filters" aria-label="Filtres des notifications">
+  <label>Niveau
+    <select name="level"><option value="">Tous</option>
+      {% for k in ('critical', 'warning', 'ok') %}<option value="{{ k }}" {% if k == f.level %}selected{% endif %}>{{ LEVEL_FR[k] }}</option>{% endfor %}</select>
+  </label>
+  <label>Envoi
+    <select name="delivery"><option value="">Tous</option>
+      {% for k, v in deliveries.items() %}<option value="{{ k }}" {% if k == f.delivery %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+  </label>
+  <label>Période
+    <select name="period"><option value="">Tout l'historique</option>
+      {% for k, v in periods.items() %}<option value="{{ k }}" {% if k == f.period %}selected{% endif %}>{{ v[0] }}</option>{% endfor %}</select>
+  </label>
+  <label>Du <input type="date" name="date_from" value="{{ f.date_from }}"></label>
+  <label>Au <input type="date" name="date_to" value="{{ f.date_to }}"></label>
+  <label class="grow">Recherche (titre, contenu)
+    <input type="search" name="q" value="{{ f.q }}" placeholder="ex. NAS, copie, LNHC_Prod_2025" maxlength="100">
+  </label>
+  <label>Par page
+    <select name="size">{% for n in sizes %}<option value="{{ n }}" {% if n == f.size %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+  </label>
+  <div class="filter-actions">
+    <button type="submit" class="primary">Filtrer</button>
+    <a href="/alerts#notifications" class="button">Effacer</a>
+  </div>
+</form>
+<p class="small muted history-count" aria-live="polite">
+  {% if total %}{{ first }}–{{ last }} sur {{ total }} notification{{ 's' if total > 1 }}{% else %}Aucune notification ne correspond à ces filtres.{% endif %}
+</p>
+<form method="post" action="/alerts/delete" id="notes-form" hx-post="/alerts/delete"
+      hx-confirm="Supprimer les notifications cochées du journal ? (L'état des alertes n'est pas modifié.)">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="/alerts#notifications">
+<div class="table-wrap"><table>
+  <thead><tr>{% if role == 'admin' %}<th><span class="visually-hidden">Choisir</span></th>{% endif %}<th>Date</th><th>Niveau</th><th>Titre</th><th>Canaux</th>{% if role == 'admin' %}<th class="actions-col"><span class="visually-hidden">Supprimer</span></th>{% endif %}</tr></thead>
+  <tbody>
+  {% for n in notes %}
+    <tr>{% if role == 'admin' %}<td><input type="checkbox" name="ids" value="{{ n.id }}" aria-label="Choisir la notification du {{ fmt_time(n.ts) }}"></td>{% endif %}<td class="nowrap">{{ fmt_time(n.ts) }}</td><td>{{ badge(n.level if n.level in LEVEL_FR else 'unknown') }}</td>
+      <td><details><summary>{{ n.title }}</summary><pre>{{ n.body }}</pre></details></td>
+      <td>{% for ch, res in n.channels_d.items() %}<div class="{{ 'ok' if res == 'ok' else 'error' }} small">{{ ch }} : {{ res }}</div>{% else %}<span class="small muted">journal seulement</span>{% endfor %}</td>
+      {% if role == 'admin' %}<td class="row-actions"><button type="submit" form="del-note-{{ n.id }}" class="icon-btn stop" title="Supprimer cette notification" aria-label="Supprimer la notification du {{ fmt_time(n.ts) }}">{{ icon('delete') }}</button></td>{% endif %}</tr>
+  {% else %}<tr><td colspan="6" class="muted">Aucune notification.</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{% if role == 'admin' and notes %}<div class="actions"><button type="submit" class="danger">Supprimer la sélection</button></div>{% endif %}
+</form>
+{% if role == 'admin' %}{% for n in notes %}
+<form id="del-note-{{ n.id }}" method="post" action="/alerts/delete" hx-post="/alerts/delete" class="hidden-form"
+      hx-confirm="Supprimer cette notification du journal ?">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="ids" value="{{ n.id }}">
+  <input type="hidden" name="back" value="/alerts#notifications"></form>
+{% endfor %}{% endif %}
+{{ pager(page_no, pages, page_url, "Pages des notifications") }}
+{% endblock %}

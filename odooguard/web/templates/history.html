@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Historique{% endblock %}
+{% block page_title %}Historique des exécutions{% endblock %}
+{% block page_subtitle %}Sauvegardes, copies, vérifications, tests et restaurations : chaque exécution, son résultat et son message.{% endblock %}
+{% block content %}
+{% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+<form method="get" action="/history" class="card filters history-filters" aria-label="Filtres">
+  <label>Composant
+    <select name="component">
+      <option value="">Tous</option>
+      {% for g, lab in groups %}<option value="{{ g }}" {% if g == f.component %}selected{% endif %}>{{ lab }}</option>{% endfor %}
+      {% for c, lab in components %}<option value="{{ c }}" {% if c == f.component %}selected{% endif %}>{{ lab }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Résultat
+    <select name="status">
+      <option value="">Tous</option>
+      {% for k, lab in statuses.items() %}<option value="{{ k }}" {% if k == f.status %}selected{% endif %}>{{ lab }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Type
+    <select name="kind">
+      <option value="">Tous</option>
+      {% for k in kinds %}<option value="{{ k }}" {% if k == f.kind %}selected{% endif %}>{{ k }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Période
+    <select name="period">
+      <option value="">Tout l'historique</option>
+      {% for k, v in periods.items() %}<option value="{{ k }}" {% if k == f.period %}selected{% endif %}>{{ v[0] }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Du <input type="date" name="date_from" value="{{ f.date_from }}"></label>
+  <label>Au <input type="date" name="date_to" value="{{ f.date_to }}"></label>
+  <label class="grow">Recherche dans les messages
+    <input type="search" name="q" value="{{ f.q }}" placeholder="ex. NAS, rsync, LNHC_Prod_2025" maxlength="100">
+  </label>
+  <label>Par page
+    <select name="size">{% for n in sizes %}<option value="{{ n }}" {% if n == f.size %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+  </label>
+  <div class="filter-actions">
+    <button type="submit" class="primary">Filtrer</button>
+    <a href="/history" class="button">Effacer</a>
+  </div>
+</form>
+
+<p class="small muted history-count" aria-live="polite">
+  {% if total %}{{ first }}–{{ last }} sur {{ total }} exécution{{ 's' if total > 1 }}{% else %}Aucune exécution ne correspond à ces filtres.{% endif %}
+</p>
+
+{% include "_runs.html" %}
+
+{% if pages > 1 %}
+<nav class="pager" aria-label="Pages de l'historique">
+  {% if page_no > 1 %}<a href="{{ page_url(page_no - 1) }}" rel="prev">← Précédente</a>{% else %}<span class="disabled">← Précédente</span>{% endif %}
+  {% set ns = namespace(prev=0) %}
+  {% for n in window %}
+    {% if n - ns.prev > 1 %}<span class="gap">…</span>{% endif %}
+    {% if n == page_no %}<span class="current" aria-current="page">{{ n }}</span>{% else %}<a href="{{ page_url(n) }}">{{ n }}</a>{% endif %}
+    {% set ns.prev = n %}
+  {% endfor %}
+  {% if page_no < pages %}<a href="{{ page_url(page_no + 1) }}" rel="next">Suivante →</a>{% else %}<span class="disabled">Suivante →</span>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}
