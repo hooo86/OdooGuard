@@ -492,7 +492,8 @@ def validate_certificate(p: dict) -> dict:
         raise OdooGuardError("le seuil critique (jours) doit être inférieur au seuil d'avertissement", "usage")
     return {"enabled": bool(p.get("enabled")), "domain": domain, "url": url, "http_url": http_url, "verify": bool(p.get("verify")),
             "ca_file": ca_file, "warn_days": warn, "crit_days": crit,
-            "auto_renew": bool(p.get("auto_renew")), "renew_days": num("renew_days", 1, 180)}
+            "auto_renew": bool(p.get("auto_renew")), "renew_days": num("renew_days", 1, 180),
+            "test_days": num("test_days", 0, 90) if str(p.get("test_days", "")).strip() else 7}
 
 
 def _cert_section(cfg: Config, **over) -> dict:
@@ -501,7 +502,7 @@ def _cert_section(cfg: Config, **over) -> dict:
     yn = {True: "yes", False: "no"}
     v = {"enabled": ce.enabled, "domain": ce.domain, "url": ce.url, "http_url": ce.http_url, "verify": ce.verify, "ca_file": ce.ca_file,
          "warn_days": ce.warn_days, "crit_days": ce.crit_days, "auto_renew": ce.auto_renew,
-         "renew_days": ce.renew_days, "cloudflare_auth": ce.cloudflare_auth,
+         "renew_days": ce.renew_days, "test_days": ce.test_days, "cloudflare_auth": ce.cloudflare_auth,
          "cloudflare_validity": ce.cloudflare_validity, "cloudflare_hostnames": ce.cloudflare_hostnames,
          "cloudflare_token_file": ce.cloudflare_token_file, "https_proxy": ce.https_proxy, **over}
     return {k: (yn[x] if isinstance(x, bool) else ", ".join(x) if isinstance(x, list) else x) for k, x in v.items()}

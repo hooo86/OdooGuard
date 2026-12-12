@@ -438,8 +438,9 @@ cd /root/odooguard-src && sudo git pull && sudo install -m 755 server/odooguard-
 ```
 
 Chaque certificat apparaît dans `certs` avec son `id`, son `method` (`certbot`,
-`cloudflare`, `selfsigned`, `none`) et, pour certbot, son `authenticator` : `manual`
-signifie qu'il ne se renouvellera pas seul (guide 9.2 : validation DNS Cloudflare).
+`cloudflare`, `selfsigned`, `none`) et, pour certbot, son `authenticator` (au LNHC :
+`dns-cloudflare`) et son fichier d'identifiants (`credentials`, droits attendus `600`).
+`manual` signifierait qu'il ne se renouvelle pas seul (guide 9.2).
 Essai à blanc d'un certificat certbot (rien n'est changé) :
 
 ```bash

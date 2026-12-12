@@ -113,6 +113,8 @@ crit_days = 7
 # Renouvellement par l'agent du serveur Odoo (certbot ou autosigné régénéré)
 auto_renew = yes
 renew_days = 30
+# Essai à blanc certbot (jeton Cloudflare toujours valable ?) tous les N jours, 0 = jamais
+test_days = 7
 # Certificat d'origine Cloudflare : jeton d'API (droit Zone > SSL and Certificates > Edit)
 # saisi dans le tableau de bord, enregistré dans ce fichier (root, 600)
 # cloudflare_token_file = /etc/odooguard/cloudflare.token

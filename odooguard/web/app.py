@@ -1751,7 +1751,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             return err
         from odooguard import settings
         params = {k: (form.get(k) or "").strip() for k in ("domain", "url", "http_url", "ca_file", "warn_days",
-                                                            "crit_days", "renew_days")}
+                                                            "crit_days", "renew_days", "test_days")}
         for k in ("enabled", "verify", "auto_renew"):
             params[k] = form.get(k) == "on"
         try:

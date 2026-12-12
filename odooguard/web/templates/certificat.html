@@ -24,12 +24,12 @@
     {% if cert.http %}<dt>Port HTTP</dt><dd>{{ cert.http.message }}{% if cert.http.state in ('redirect', 'closed') %} <span class="muted">(correct)</span>{% endif %}</dd>{% endif %}
     {% if ag and not ag.missing %}
     <dt>Sur le serveur Odoo</dt><dd><span class="mono">{{ ag.file }}</span> · {{ METHOD.get(ag.method, ag.method) }}</dd>
-    {% if ag.method == 'certbot' %}<dt>Validation</dt><dd>{% if ag.authenticator == 'manual' and not ag.manual_hook %}<span class="error">{{ AUTH.manual }}</span>{% else %}{{ AUTH.get(ag.authenticator, ag.authenticator or '?') }}{% endif %}</dd>
+    {% if ag.method == 'certbot' %}<dt>Validation</dt><dd>{% if ag.authenticator == 'manual' and not ag.manual_hook %}<span class="error">{{ AUTH.manual }}</span>{% else %}{{ AUTH.get(ag.authenticator, ag.authenticator or '?') }}{% endif %}{% if ag.credentials %}<br><span class="small">identifiants <span class="mono">{{ ag.credentials }}</span> · {% if ag.credentials_mode == 'absent' %}<span class="error">introuvable</span>{% elif ag.credentials_mode[-2:] != '00' %}<span class="error">droits {{ ag.credentials_mode }} (chmod 600)</span>{% else %}droits {{ ag.credentials_mode }}{% endif %}</span>{% endif %}</dd>
     <dt>Minuteur certbot</dt><dd>{{ ag.timer or '?' }}{% if ag.deploy_hook %} · rechargement de {{ ag.web or 'nginx' }} après renouvellement en place{% endif %}</dd>{% endif %}
     {% elif ag.missing %}<dt>Sur le serveur Odoo</dt><dd class="error">aucun certificat du serveur web ne porte le nom {{ ce.domain }}</dd>
     {% elif cert.agent_error %}<dt>Sur le serveur Odoo</dt><dd class="muted">{{ cert.agent_error }}</dd>{% endif %}
     {% if cert.last_renew %}{% set lr = cert.last_renew %}<dt>Dernier renouvellement</dt><dd>{{ fmt_time(lr.at)[:16] }} · {{ 'automatique' if lr.auto else 'manuel' }} · {% if not lr.ok %}<span class="error">échec</span> : {% elif lr.renewed %}renouvelé : {% endif %}{{ lr.message }}</dd>{% endif %}
-    {% if cert.last_test %}{% set lt = cert.last_test %}<dt>Dernier essai à blanc</dt><dd>{{ fmt_time(lt.at)[:16] }} · <span class="{{ '' if lt.ok else 'error' }}">{{ lt.message }}</span></dd>{% endif %}
+    {% if cert.last_test %}{% set lt = cert.last_test %}<dt>Dernier essai à blanc</dt><dd>{{ fmt_time(lt.at)[:16] }} · {{ 'automatique' if lt.auto else 'manuel' }} · <span class="{{ '' if lt.ok else 'error' }}">{{ lt.message }}</span></dd>{% endif %}
     <dt>Relevé</dt><dd>{{ fmt_time(cert.checked_at) }}</dd>
   </dl>
   {% else %}
@@ -53,14 +53,14 @@
   {% endif %}
 </section>
 
-{% if ag.method == 'certbot' or not ag or ag.missing %}
+{% if ag.method == 'certbot' and ag.authenticator != 'dns-cloudflare' %}
 <form method="post" action="/certificat/dns-cloudflare" class="card wizard" id="dns-cloudflare" autocomplete="off"
       hx-post="/certificat/dns-cloudflare" hx-target="body"
       hx-confirm="Passer la validation de {{ ce.domain or 'ce certificat' }} au DNS Cloudflare ? Un nouveau certificat est demandé tout de suite à Let's Encrypt (validation par l'API Cloudflare), puis le serveur web est rechargé.">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <fieldset {% if role != 'admin' %}disabled{% endif %}>
     <legend>Let's Encrypt validé par le DNS Cloudflare</legend>
-    <p class="small muted">Pour que certbot renouvelle seul le certificat d'un domaine dont le DNS est chez Cloudflare, sans ouvrir le port 80 : certbot crée lui-même l'enregistrement DNS de validation par l'API Cloudflare.{% if ag.authenticator == 'manual' %} <strong>Nécessaire ici : la validation actuelle est manuelle.</strong>{% elif ag.authenticator == 'dns-cloudflare' %} <strong>Déjà en place</strong> ; à refaire seulement pour changer de jeton.{% endif %}</p>
+    <p class="small muted">Pour que certbot renouvelle seul le certificat d'un domaine dont le DNS est chez Cloudflare, sans ouvrir le port 80 : certbot crée lui-même l'enregistrement DNS de validation par l'API Cloudflare.{% if ag.authenticator == 'manual' %} <strong>Nécessaire ici : la validation actuelle est manuelle.</strong>{% endif %}</p>
     <ol class="small steps">
       <li>Sur le serveur Odoo, une fois : <code>apt install python3-certbot-dns-cloudflare</code>.</li>
       <li>Dans Cloudflare : <em>Mon profil → Jetons d'API → Créer un jeton</em>, modèle « Modifier la zone DNS » (<code>Zone → DNS → Edit</code>), zone du domaine.</li>
@@ -92,14 +92,18 @@
   </fieldset>
   <fieldset {% if role != 'admin' %}disabled{% endif %}>
     <legend><label class="radio"><input type="checkbox" name="auto_renew" {% if (cform and cf.auto_renew) or (not cform and ce.auto_renew) %}checked{% endif %}> Renouvellement automatique</label></legend>
-    <label>Renouveler à partir de (jours restants) <input type="number" name="renew_days" min="1" max="180" value="{{ cf.renew_days or ce.renew_days }}"></label>
-    <p class="small muted">Au plus une tentative toutes les 20 heures, notifiée et inscrite au journal d'audit. Let's Encrypt : <code>certbot renew</code> puis rechargement de nginx (certbot renouvelle aussi de lui-même, OdooGuard s'assure que nginx sert le nouveau certificat). Autosigné : régénéré avec la même clé. Origine Cloudflare : par l'API Cloudflare (ci-dessous).</p>
+    <div class="inline-fields">
+      <label>Renouveler à partir de (jours restants) <input type="number" name="renew_days" min="1" max="180" value="{{ cf.renew_days or ce.renew_days }}"></label>
+      <label>Essai à blanc automatique tous les (jours, 0 = jamais) <input type="number" name="test_days" min="0" max="90" value="{{ cf.test_days if cform else ce.test_days }}"></label>
+    </div>
+    <p class="small muted">Au plus une tentative toutes les 20 heures, notifiée et inscrite au journal d'audit. Let's Encrypt : le minuteur de certbot renouvelle de lui-même (validation DNS Cloudflare) ; OdooGuard prend le relais s'il ne l'a pas fait, s'assure que nginx sert le nouveau certificat, et fait régulièrement un essai à blanc pour détecter tôt un jeton Cloudflare expiré ou révoqué. Autosigné : régénéré avec la même clé. Origine Cloudflare : par l'API Cloudflare (ci-dessous).</p>
   </fieldset>
   {% if role == 'admin' %}<div class="actions"><a href="/reglages">← Réglages</a><button type="submit" class="primary">Enregistrer</button></div>
   {% else %}<p class="small muted">Modification réservée au rôle admin.</p>{% endif %}
 </form>
 
-<details class="card wizard" id="cloudflare" {% if ag.method == 'cloudflare' or is_cloudflare %}open{% endif %}>
+{% if ag.method == 'cloudflare' or is_cloudflare %}
+<details class="card wizard" id="cloudflare" open>
   <summary><strong>Certificat d'origine Cloudflare (Origin CA)</strong> <span class="small muted">— seulement si le certificat est émis par « CloudFlare Origin »</span></summary>
   <p class="small muted">Dans les deux méthodes, la nouvelle clé privée est créée sur le serveur Odoo et n'en sort pas ; l'ancien certificat et l'ancienne clé sont gardés à côté, nginx est testé avant rechargement.</p>
   <form method="post" action="/certificat/cloudflare" autocomplete="off">
@@ -152,4 +156,5 @@
     {% endif %}
   </fieldset>
 </details>
+{% endif %}
 {% endblock %}

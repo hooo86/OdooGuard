@@ -680,10 +680,11 @@ trouvés dans nginx :</p>
 <p>Chaque certificat apparaît dans <code>certs</code> avec son
 <code>id</code>, son <code>method</code> (<code>certbot</code>,
 <code>cloudflare</code>, <code>selfsigned</code>, <code>none</code>) et,
-pour certbot, son <code>authenticator</code> : <code>manual</code>
-signifie qu'il ne se renouvellera pas seul (guide 9.2 : validation DNS
-Cloudflare). Essai à blanc d'un certificat certbot (rien n'est changé)
-:</p>
+pour certbot, son <code>authenticator</code> (au LNHC :
+<code>dns-cloudflare</code>) et son fichier d'identifiants
+(<code>credentials</code>, droits attendus <code>600</code>).
+<code>manual</code> signifierait qu'il ne se renouvelle pas seul (guide
+9.2). Essai à blanc d'un certificat certbot (rien n'est changé) :</p>
 <pre class="bash"><code>sudo /usr/local/sbin/odooguard-agent cert-test --cert=odoo.lnhc-dz.com</code></pre>
 <p>Si nginx n'est pas utilisé ou que le certificat n'est pas trouvé,
 renseigner dans <code>/etc/odooguard-agent.conf</code>

@@ -195,6 +195,7 @@ class CertificateSettings:
     crit_days: int = 7
     auto_renew: bool = True
     renew_days: int = 30  # renouvellement tenté à partir de ce nombre de jours restants
+    test_days: int = 7  # essai à blanc certbot automatique tous les N jours (0 = jamais)
     # Certificat d'origine Cloudflare (Origin CA) : renouvelé par OdooGuard via l'API Cloudflare
     cloudflare_token_file: str = ""  # vide = <dossier de la configuration>/cloudflare.token
     cloudflare_auth: str = "token"  # token (jeton d'API, Bearer) | origin_ca_key (clé Origin CA)
@@ -547,6 +548,7 @@ def load(path: str | None = None, *, strict_perms: bool = True) -> Config:
     ce.crit_days = r.int("certificate", "crit_days", ce.crit_days)
     ce.auto_renew = r.bool("certificate", "auto_renew", ce.auto_renew)
     ce.renew_days = r.int("certificate", "renew_days", ce.renew_days)
+    ce.test_days = r.int("certificate", "test_days", ce.test_days)
     ce.cloudflare_token_file = (r.get("certificate", "cloudflare_token_file", "") or "").strip() or \
         os.path.join(os.path.dirname(os.path.abspath(path)), "cloudflare.token")
     ce.cloudflare_auth = r.get("certificate", "cloudflare_auth", ce.cloudflare_auth) or "token"

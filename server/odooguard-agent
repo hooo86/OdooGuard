@@ -231,13 +231,22 @@ cert_authenticator() {
 cert_manual_hook() {
     grep -q '^manual_auth_hook' "/etc/letsencrypt/renewal/$(cert_id "$1").conf" 2>/dev/null && echo true || echo false
 }
+# Fichier d'identifiants de la validation DNS (dns_cloudflare_credentials...) : chemin et droits
+cert_credentials() {
+    local f
+    f=$(awk -F' *= *' '$1 ~ /^dns_[a-z0-9_]+_credentials$/{print $2; exit}' "/etc/letsencrypt/renewal/$(cert_id "$1").conf" 2>/dev/null || true)
+    [[ -n "$f" ]] || return 0
+    echo "$f $(stat -c %a "$f" 2>/dev/null || echo absent)"
+}
 cert_json() {  # $1 certificat, $2 clé : une ligne JSON
-    local crt="$1" key="$2"
+    local crt="$1" key="$2" cred credf credm
+    cred=$(cert_credentials "$crt"); credf="${cred% *}"; credm="${cred##* }"
     echo "{\"id\": $(json_str "$(cert_id "$crt")"), \"file\": $(json_str "$crt"), \"key\": $(json_str "$key"),"\
 " \"readable\": $([[ -r "$crt" ]] && echo true || echo false), \"method\": $(json_str "$(cert_method "$crt")"),"\
 " \"not_after\": $(json_str "$(cert_field "$crt" enddate)"), \"subject\": $(json_str "$(cert_field "$crt" subject)"),"\
 " \"issuer\": $(json_str "$(cert_field "$crt" issuer)"), \"names\": $(json_str "$(cert_names "$crt")"),"\
 " \"authenticator\": $(json_str "$(cert_authenticator "$crt")"), \"manual_hook\": $(cert_manual_hook "$crt"),"\
+" \"credentials\": $(json_str "$credf"), \"credentials_mode\": $(json_str "$credm"),"\
 " \"pending_key\": $([[ "$key" != "-" && -e "$key.odooguard-nouvelle" ]] && echo true || echo false)}"
 }
 # Teste la configuration du serveur web puis le recharge (1 si la configuration est refusée)

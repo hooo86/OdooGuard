@@ -174,7 +174,7 @@ def check_http(url: str, timeout: float = 8) -> dict:
 
 # ----------------------------------------------------------------- évaluation
 def evaluate(cfg, info: dict | None, http: dict | None, error: str = "", now: float | None = None,
-             agent: dict | None = None) -> tuple[str, str]:
+             agent: dict | None = None, test: dict | None = None) -> tuple[str, str]:
     """Niveau et message du composant certificat."""
     ce = cfg.certificate
     now = now or time.time()
@@ -199,10 +199,20 @@ def evaluate(cfg, info: dict | None, http: dict | None, error: str = "", now: fl
         if agent.get("method") == "certbot" and agent.get("authenticator") == "manual" and not agent.get("manual_hook"):
             problems.append(("warning", "renouvellement automatique impossible : validation DNS manuelle "
                                         "(passer à la validation DNS Cloudflare)"))
+        mode = str(agent.get("credentials_mode") or "")
+        if mode == "absent":
+            problems.append(("warning", f"identifiants Cloudflare introuvables ({agent.get('credentials')}) : "
+                                        "le renouvellement échouera"))
+        elif len(mode) >= 3 and mode.isdigit() and mode[-2:] != "00":
+            problems.append(("warning", f"identifiants Cloudflare lisibles par d'autres comptes "
+                                        f"({agent.get('credentials')}, droits {mode} : chmod 600)"))
         disk = agent.get("not_after_ts")
         if disk and disk - info["not_after"] > 86400:
             problems.append(("warning", "certificat renouvelé sur le serveur mais pas encore servi "
                                         "(serveur web à recharger : bouton « Renouveler »)"))
+    if test and test.get("ok") is False and agent and agent.get("method") == "certbot":
+        problems.append(("warning", "essai à blanc du renouvellement en échec (jeton Cloudflare expiré ou "
+                                    "révoqué ?) : " + str(test.get("message") or "")[:120]))
     if problems:
         level = "critical" if any(lv == "critical" for lv, _ in problems) else "warning"
         return level, " ; ".join(m for _, m in problems)[:300]
@@ -264,6 +274,10 @@ def collect(cfg, history, now: float | None = None, *, renew: bool = True) -> tu
         agent = agent_status(cfg)
     except Exception as exc:  # noqa: BLE001 - agent ancien ou injoignable : contrôle réseau seul
         data["agent_error"] = _agent_error(exc, "cert-status")[:200]
+    test = history.kv_get(KV_TEST)
+    if (renew and agent and agent.get("method") == "certbot" and ce.test_days
+            and now - float((test or {}).get("at") or 0) >= ce.test_days * 86400):
+        test = test_renew(cfg, history, auto=True)  # jeton Cloudflare toujours valable ?
     if renew and info and ce.auto_renew and (info["not_after"] - now) / 86400 <= ce.renew_days:
         res = auto_renew(cfg, history, now, agent=agent)
         if res is not None:
@@ -273,14 +287,14 @@ def collect(cfg, history, now: float | None = None, *, renew: bool = True) -> tu
                     info = look()
                 except Exception as exc:  # noqa: BLE001
                     error = str(exc)[:200]
-    level, message = evaluate(cfg, info, http, error, now, agent)
+    level, message = evaluate(cfg, info, http, error, now, agent, test)
     if info:
         data.update({k: info.get(k) for k in ("not_after", "not_before", "subject", "issuer", "cn", "san_dns",
                                               "san_ip", "self_signed", "sha256", "tls", "name_ok", "chain_ok",
                                               "chain_error", "host")})
         data["days_left"] = round((info["not_after"] - now) / 86400, 1)
     data.update(error=error, http=http, level=level, message=message, agent=agent,
-                last_renew=history.kv_get(KV_RENEW), last_test=history.kv_get(KV_TEST))
+                last_renew=history.kv_get(KV_RENEW), last_test=test)
     return _comp(COMPONENT, level, LABEL, message), data
 
 
@@ -327,7 +341,7 @@ def renew(cfg, history, *, force: bool = False, auto: bool = False, days: int | 
     return _finish(cfg, history, res, ok, action="cert-renew", auto=auto, force=force, now=now)
 
 
-def test_renew(cfg, history) -> dict:
+def test_renew(cfg, history, *, auto: bool = False) -> dict:
     """Essai à blanc du renouvellement certbot (serveur de test de Let's Encrypt)."""
     from odooguard.remote import Agent
     agent = Agent(cfg.source)
@@ -336,7 +350,7 @@ def test_renew(cfg, history) -> dict:
         res = agent.call_json("cert-test", *_cert_args(cfg, st), timeout=900)
     except Exception as exc:  # noqa: BLE001
         res = {"ok": False, "message": _agent_error(exc, "cert-test")}
-    res = {**res, "at": time.time()}
+    res = {**res, "at": time.time(), "auto": auto}
     history.kv_put(KV_TEST, res)
     return res
 

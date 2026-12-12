@@ -319,6 +319,12 @@ def test_cloudflare_settings_and_paste(cfg):
 def test_cloudflare_web_forms(web, cfg):
     client, hist = web
     hist.kv_put(certcheck.KV_CSR, {"csr": "-----BEGIN CERTIFICATE REQUEST-----\nXYZ", "names": "*.lnhc.dz", "at": time.time()})
+    with open(cfg.status_file, "w") as fh:  # certificat d'origine Cloudflare : section affichée
+        json.dump({"generated_at": time.time(), "overall": "ok", "rpo": {}, "components": [],
+                   "monitor": {"collected_at": time.time(), "storage": [], "services": [], "failed_units": {},
+                               "certificate": {"checked_at": time.time(), "level": "ok", "message": "ok",
+                                               "issuer": "CN=CloudFlare Origin Certificate",
+                                               "agent": {"method": "cloudflare"}}}}, fh)
     assert "Générer la demande" not in client("lea").get("/certificat").text
     ada = client("ada")
     page = ada.get("/certificat").text
@@ -407,7 +413,8 @@ def test_certificate_page_forms(web, cfg):
     client, hist = web
     ada = client("ada")
     page = ada.get("/certificat").text
-    assert "Aucun domaine supervisé" in page and "Let's Encrypt validé par le DNS Cloudflare" in page
+    assert "Aucun domaine supervisé" in page and "Let's Encrypt validé par le DNS Cloudflare" not in page
+    assert "Origin CA" not in page                                # ni certbot manuel, ni origine Cloudflare
     assert 'href="/reglages" aria-current="page"' in page
     assert "/certificat" in ada.get("/reglages").text and "Certificat HTTPS" not in ada.get("/surveillance").text
     tok = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
@@ -427,3 +434,54 @@ def test_certificate_page_forms(web, cfg):
     r = ada.post("/certificat/dns-cloudflare", data={"csrf": tok, "token": "x"})
     assert r.status_code == 200 and "jeton Cloudflare invalide" in r.text
     assert client("lea").post("/certificat/tester", data={}).status_code in (400, 403)
+
+
+def test_weekly_dry_run_and_credentials(https, cfg, monkeypatch):
+    url, _ = https
+    cfg.certificate.url, cfg.certificate.http_url = url, "-"
+    cfg.certificate.auto_renew = False
+    st = {"certs": [{"id": "odoo.lnhc-dz.com", "names": "localhost", "method": "certbot",
+                     "authenticator": "dns-cloudflare", "credentials": "/root/.secrets/cloudflare.ini",
+                     "credentials_mode": "600", "not_after": "Mar 12 07:27:47 2027 GMT"}]}
+    calls = []
+    verdict = {"ok": True, "message": "essai à blanc réussi"}
+    monkeypatch.setattr("odooguard.remote.Agent.call_json",
+                        lambda self, verb, *a, **k: calls.append((verb, a)) or (st if verb == "cert-status" else dict(verdict)))
+    hist = History(cfg.history_db)
+    certcheck.collect(cfg, hist)
+    assert ("cert-test", ("--cert=odoo.lnhc-dz.com",)) in calls  # premier relevé : essai à blanc
+    n = len(calls)
+    certcheck.collect(cfg, hist)
+    assert all(v != "cert-test" for v, _ in calls[n:])            # pas avant 7 jours
+    # Échec de l'essai (jeton révoqué) : avertissement
+    hist.kv_put(certcheck.KV_TEST, {"ok": False, "at": 0, "message": "Cloudflare : Invalid API token"})
+    verdict.update(ok=False, message="essai à blanc en échec : Invalid API token")
+    comp, data = certcheck.collect(cfg, hist)
+    assert comp["level"] in ("warning", "critical") and "jeton Cloudflare" in comp["message"]
+    assert data["last_test"]["auto"] is True
+    # Identifiants lisibles par tous
+    now = time.time()
+    info = {"not_after": now + 80 * 86400, "name_ok": True, "chain_ok": None, "self_signed": False, "issuer": "LE"}
+    lv, msg = certcheck.evaluate(cfg, info, None, now=now, agent={**st["certs"][0], "credentials_mode": "644"})
+    assert lv == "warning" and "chmod 600" in msg
+    assert certcheck.evaluate(cfg, info, None, now=now, agent=st["certs"][0])[0] == "ok"
+
+
+def test_certificate_page_dns_cloudflare_in_place(web, cfg):
+    client, hist = web
+    st = {"generated_at": time.time(), "overall": "ok", "rpo": {}, "components": [],
+          "monitor": {"collected_at": time.time(), "storage": [], "services": [], "failed_units": {},
+                      "certificate": {"checked_at": time.time(), "url": "https://odoo.lnhc-dz.com/", "level": "ok",
+                                      "message": "valide encore 89 jour(s)", "issuer": "CN=YE1,O=Let's Encrypt,C=US",
+                                      "agent": {"method": "certbot", "authenticator": "dns-cloudflare",
+                                                "credentials": "/root/.secrets/cloudflare.ini",
+                                                "credentials_mode": "600", "file": "/etc/letsencrypt/live/x/fullchain.pem"},
+                                      "last_test": {"at": time.time(), "auto": True, "ok": True,
+                                                    "message": "essai à blanc réussi"}}}}
+    with open(cfg.status_file, "w") as fh:
+        json.dump(st, fh)
+    page = client("ada").get("/certificat").text
+    assert "DNS Cloudflare, par l&#39;API (automatique)" in page and "/root/.secrets/cloudflare.ini" in page
+    assert "droits 600" in page and "Essai à blanc" in page and "automatique · " in page
+    assert "Mettre en place et renouveler" not in page
+    assert "DNS Cloudflare" in client("lea").get("/").text

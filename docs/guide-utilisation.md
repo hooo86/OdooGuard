@@ -256,26 +256,47 @@ renouvellement fonctionnera.
 | Origine Cloudflare | renouvelé par OdooGuard (9.3) |
 | Autre autorité | alerte seulement |
 
-### 9.2 Let's Encrypt validé par le DNS Cloudflare
+### 9.2 Let's Encrypt validé par le DNS Cloudflare (configuration du LNHC)
 
-Un certificat Let's Encrypt obtenu en ajoutant **à la main** l'enregistrement DNS de
-validation dans Cloudflare (`certbot --manual`) ne peut pas être renouvelé seul. La carte
-**Let's Encrypt validé par le DNS Cloudflare** fait passer certbot à la validation par
-l'API Cloudflare :
+Les certificats `odoo.lnhc.dz` et `odoo.lnhc-dz.com` sont émis par **Let's Encrypt**
+(autorité gratuite reconnue par tous les navigateurs, gérée par l'ISRG) :
 
-1. sur le serveur Odoo, une fois : `apt install python3-certbot-dns-cloudflare` ;
-2. dans Cloudflare : *Mon profil → Jetons d'API → Créer un jeton*, modèle « Modifier la
-   zone DNS » (`Zone → DNS → Edit`), limité à la zone du domaine ;
-3. coller le jeton, **Mettre en place et renouveler**.
+1. certbot et son greffon Cloudflare sont installés sur server01 depuis les dépôts Debian
+   (`certbot` 2.1, `python3-certbot-dns-cloudflare` 2.0) ;
+2. certbot demande un certificat par nom ;
+3. **validation DNS** : certbot crée l'enregistrement temporaire `_acme-challenge.odoo…`
+   dans Cloudflare avec le jeton d'API, Let's Encrypt le vérifie, certbot le supprime.
+   Odoo n'a donc pas besoin d'être joignable depuis Internet ;
+4. la clé privée est générée sur server01 et n'en sort jamais : seule la demande de
+   certificat (sans la clé) part chez Let's Encrypt.
 
-Le jeton est enregistré **sur le serveur Odoo** (`/etc/letsencrypt/odooguard-cloudflare.ini`,
-root seul), pas sur OdooGuard ; le certificat est redemandé aussitôt avec ce mode de
-validation, que certbot réutilise ensuite à chaque renouvellement. Lancer ensuite un
-**Essai à blanc** : « réussi » confirme que tout fonctionne.
+Le minuteur de certbot (`certbot.timer`) renouvelle seul, environ 30 jours avant
+l'échéance. OdooGuard ajoute :
+
+- la **surveillance** de `odoo.lnhc-dz.com` tel que nginx le sert (jours restants, nom,
+  redirection du port 8069) ;
+- l'affichage, sur la page, du **mode de validation** (« DNS Cloudflare, par l'API ») et du
+  **fichier d'identifiants** utilisé par certbot avec ses droits : alerte s'il est absent
+  ou lisible par d'autres comptes que root (`chmod 600`) ;
+- un **essai à blanc automatique chaque semaine** (`certbot renew --dry-run` sur le serveur
+  de test de Let's Encrypt, rien n'est changé) : un jeton Cloudflare expiré, révoqué ou
+  privé de ses droits est ainsi signalé tout de suite, et non quelques jours avant
+  l'expiration. Réglable (« Essai à blanc automatique tous les … jours ») ;
+- le **rechargement de nginx** après un renouvellement (crochet certbot
+  `/etc/letsencrypt/renewal-hooks/deploy/odooguard-reload-web`, installé par l'agent), et
+  une alerte si un certificat renouvelé sur le disque n'est pas encore servi ;
+- un **relais** : si le certificat servi descend sous 30 jours, OdooGuard lance lui-même
+  `certbot renew` pour ce certificat, puis recharge nginx.
+
+Si un jour un certificat était obtenu avec une validation **manuelle** (enregistrement DNS
+ajouté à la main), la page proposerait la carte « Let's Encrypt validé par le DNS
+Cloudflare » pour repasser à la validation par l'API (jeton enregistré sur server01 dans
+`/etc/letsencrypt/odooguard-cloudflare.ini`).
 
 ### 9.3 Certificat d'origine Cloudflare (Origin CA)
 
-Seulement si le certificat est émis par « CloudFlare Origin » (section repliée sinon).
+Ne concerne pas le LNHC : section affichée seulement si le certificat est émis par
+« CloudFlare Origin ».
 Deux méthodes ; la nouvelle clé privée est créée sur le serveur Odoo et n'en sort pas,
 l'ancien certificat et l'ancienne clé sont gardés (`…_avant_renouvellement_<date>`),
 `nginx -t` avant rechargement, retour arrière s'il échoue.
