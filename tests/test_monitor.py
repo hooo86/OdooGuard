@@ -325,6 +325,32 @@ def test_bases_page(web, monkeypatch):
     assert job["kind"] == "databases-save" and json.loads(job["params"])["databases"] == ["LNHC_Prod_2025", "Autre"]
 
 
+def test_bases_page_sizes(web, monkeypatch):
+    client, _ = web
+    from odooguard import pg
+    monkeypatch.setattr(pg.PgBackRest, "database_list", lambda self, label=None: ["LNHC_Prod_2025", "Copie"])
+    gib = 1024 ** 3
+    monkeypatch.setattr("odooguard.remote.Agent.call_json", lambda self, verb, *a, **k: {
+        "total": 85 * gib, "databases": [{"name": "LNHC_Prod_2025", "bytes": 60 * gib},
+                                         {"name": "Copie", "bytes": 20 * gib},
+                                         {"name": "postgres", "bytes": 8 * 1024 ** 2}]} if verb == "db-sizes" else {})
+    html = client("ada").get("/bases").text
+    assert '60.0 Gio' in html and '20.0 Gio' in html and '85.0 Gio' in html
+    assert 'Autres bases du serveur' in html and '>postgres<' in html
+
+
+def test_bases_page_sizes_unavailable(web, monkeypatch):
+    client, _ = web
+    from odooguard import pg
+    from odooguard.util import OdooGuardError
+    monkeypatch.setattr(pg.PgBackRest, "database_list", lambda self, label=None: ["LNHC_Prod_2025"])
+    def boom(self, verb, *a, **k):
+        raise OdooGuardError("verbe refusé")
+    monkeypatch.setattr("odooguard.remote.Agent.call_json", boom)
+    html = client("ada").get("/bases").text
+    assert "Tailles des bases indisponibles" in html and 'value="LNHC_Prod_2025"' in html
+
+
 # ------------------------------------------------------------------ envoi par type de notification
 def test_routes_per_category(cfg, monkeypatch):
     from odooguard import notify

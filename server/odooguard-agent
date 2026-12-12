@@ -19,6 +19,7 @@
 #   wal-status VER CLUSTER         état du flux WAL vers OdooGuard (JSON)
 #   export                         met à jour /var/lib/odooguard-export (versions, pip...)
 #   db-exists NOM                  {"exists": true|false}
+#   db-sizes                       {"total": octets, "databases": [{"name","bytes"}]}
 #   db-import NOM [--replace] [--private]  pg_restore depuis l'entrée standard
 #                                  (--private : base fermée à Odoo jusqu'à db-promote)
 #   db-promote NOUVELLE PROD       met NOUVELLE en production sous le nom PROD (Odoo
@@ -335,6 +336,16 @@ export)
 db-exists)
     valid_db "$1"
     if db_exists "$1"; then echo '{"exists": true}'; else echo '{"exists": false}'; fi
+    ;;
+db-sizes)
+    # Taille de chaque base (hors modèles) et de toute l'instance (= sauvegarde complète)
+    psql_q <<'SQL'
+select json_build_object(
+  'total', (select sum(pg_database_size(datname)) from pg_database),
+  'databases', coalesce((select json_agg(json_build_object('name', datname, 'bytes', pg_database_size(datname))
+                                  order by pg_database_size(datname) desc)
+                         from pg_database where not datistemplate and datallowconn), '[]'))
+SQL
     ;;
 db-report)
     valid_db "$1"

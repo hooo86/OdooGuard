@@ -1406,6 +1406,16 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         except Exception as exc:  # noqa: BLE001
             return [], str(exc)[:300]
 
+    def database_sizes(c: Config) -> dict:
+        """Taille de chaque base sur le serveur Odoo (verbe db-sizes) ; vide si l'agent ne répond pas."""
+        from odooguard.remote import Agent
+        try:
+            res = Agent(c.source).call_json("db-sizes", timeout=60)
+            sizes = {d["name"]: int(d["bytes"]) for d in res.get("databases") or [] if d.get("name")}
+            return {"sizes": sizes, "total": int(res.get("total") or 0)}
+        except Exception as exc:  # noqa: BLE001
+            return {"sizes": {}, "total": 0, "error": str(exc)[:200]}
+
     @app.get("/bases", response_class=HTMLResponse)
     def bases(request: Request):
         user, role, err = require(request, "lecteur")
@@ -1414,7 +1424,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         c = fresh_cfg()
         found, found_err = known_databases(c)
         return page(request, "bases.html", user=user, current=c.databases, found=found,
-                    found_err=found_err, error=None)
+                    found_err=found_err, error=None, db_sizes=database_sizes(c))
 
     @app.post("/bases/save")
     async def bases_save(request: Request):
@@ -1430,7 +1440,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             c = fresh_cfg()
             found, found_err = known_databases(c)
             return page(request, "bases.html", user=user, current=c.databases, found=found,
-                        found_err=found_err, error=str(exc))
+                        found_err=found_err, error=str(exc), db_sizes=database_sizes(c))
         return queue(request, user, role, "databases-save", {"databases": dbs}, target="bases")
 
     # ---- rétention

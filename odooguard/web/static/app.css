@@ -524,3 +524,4 @@ ol.steps { margin: 0 0 12px; padding-left: 20px; display: grid; gap: 4px; }
 .tile-value.small-value { font-size: 15px; line-height: 20px; overflow-wrap: anywhere; }
 .cert-panel p { margin: 0; }
 @media (max-width: 760px) { .tiles-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.db-size { margin-left: 8px; font: 600 12px/16px var(--font-body); color: var(--on-surface-variant); background: var(--surface-low); border: 1px solid var(--outline-variant); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
