@@ -7,7 +7,8 @@
 <p class="banner banner-info">pgBackRest sauvegarde <strong>toute l'instance PostgreSQL</strong> de server01, donc
 <strong>toutes</strong> ses bases à chaque fois : une base ne peut pas être exclue de la sauvegarde. Ce réglage choisit
 les bases qu'OdooGuard <strong>suit</strong> : restauration depuis le tableau de bord, test de restauration, surveillance
-de la sécurité.</p>
+de la sécurité. La taille d'une sauvegarde complète est donc celle de <strong>toute l'instance</strong> : pour la
+réduire, supprimer sur server01 les bases devenues inutiles (copies, essais).</p>
 <form method="post" action="/bases/save" class="card wizard">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <fieldset {% if role != 'admin' %}disabled{% endif %}>

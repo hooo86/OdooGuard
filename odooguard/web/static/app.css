@@ -427,7 +427,9 @@ code.plan { white-space: normal; overflow-wrap: anywhere; }
 .pager .gap { border: none; color: var(--outline); min-width: 0; padding: 6px 2px; }
 
 /* Reprise */
-.banner-info { display: flex; gap: 10px; align-items: flex-start; }
+/* Mise en ligne icône + texte seulement quand le bandeau commence par une icône :
+   sinon chaque nœud de texte deviendrait une colonne. */
+.banner-info:has(> svg.icon) { display: flex; gap: 10px; align-items: flex-start; }
 .backup-found { display: grid; grid-template-columns: minmax(0, 1fr) minmax(200px, 280px) auto; gap: 12px; align-items: end;
   padding: 12px 0; border-bottom: 1px solid var(--outline-variant); }
 .backup-found:last-of-type { border-bottom: none; }
