@@ -170,17 +170,57 @@
     {% if own.letsencrypt %}<dt>Minuteur certbot</dt><dd>{{ own.timer }}</dd>{% endif %}
     <dt>Empreinte SHA-1</dt><dd class="mono">{{ own.sha1 }}</dd>
     <dt>Fichier</dt><dd class="mono">{{ own.path }}</dd>
+    {% if own.last_renew %}{% set lr = own.last_renew %}<dt>Dernière demande</dt><dd>{{ fmt_time(lr.at)[:16] }} · {{ 'automatique' if lr.auto else 'manuelle' }} · <span class="{{ '' if lr.ok else 'error' }}">{{ lr.message }}</span></dd>{% endif %}
+    {% if own.last_test %}{% set lt = own.last_test %}<dt>Dernier essai à blanc</dt><dd>{{ fmt_time(lt.at)[:16] }} · {{ 'automatique' if lt.auto else 'manuel' }} · <span class="{{ '' if lt.ok else 'error' }}">{{ lt.message }}</span></dd>{% endif %}
   </dl>
   {% elif own.error %}<p class="error">{{ own.error }}</p>
   {% else %}<p class="small muted">Pas encore de relevé, ou tableau de bord sans certificat (HTTP).</p>{% endif %}
-  {% if not own.letsencrypt %}
-  <p class="small">Pour un certificat reconnu par tous les navigateurs (Let's Encrypt, validé par le DNS Cloudflare,
-  renouvelé automatiquement), sur la VM OdooGuard, après avoir créé chez Cloudflare l'enregistrement
-  <code>odooguard.lnhc-dz.com</code> → <code>192.168.8.81</code> (DNS seulement, nuage gris) :</p>
-  <pre class="mono small">cd /root/odooguard-src &amp;&amp; sudo OG_DOMAIN=odooguard.lnhc-dz.com ./install/web-cert-letsencrypt.sh</pre>
+  {% if own.letsencrypt %}
+  <p class="small muted">Renouvelé automatiquement par certbot (minuteur <code>certbot.timer</code>) 30 jours avant l'expiration ;
+  essai à blanc automatique tous les {{ ce.test_days }} jours. Scripts Windows (Veeam, copie hors ligne) :
+  <code>-Server https://{{ own.names[0] if own.names else 'odooguard.lnhc-dz.com' }}:8443</code> sans <code>-CertThumbprint</code>
+  (l'empreinte change à chaque renouvellement).</p>
+  {% if role == 'admin' %}
+  <div class="inline-form">
+    <form method="post" action="/certificat/odooguard/renouveler" class="inline-form" hx-post="/certificat/odooguard/renouveler"
+          hx-confirm="Renouveler maintenant le certificat du tableau de bord ? OdooGuard redémarre son serveur web : la page se recharge après quelques secondes.">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="radio small"><input type="checkbox" name="force"> Forcer (même si l'échéance est lointaine)</label>
+      <button type="submit">{{ icon('sync') }}Renouveler maintenant</button>
+    </form>
+    <form method="post" action="/certificat/odooguard/tester">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" title="certbot renew --dry-run : rien n'est changé">{{ icon('fact_check') }}Essai à blanc</button>
+    </form>
+  </div>
+  <details><summary class="small">Remplacer le jeton Cloudflare (expiré ou révoqué)</summary>
+    <form method="post" action="/certificat/odooguard/jeton" class="wizard" autocomplete="off">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>Jeton d'API Cloudflare (Zone → DNS → Modifier) <input type="password" name="token" autocomplete="new-password" required></label>
+      <p class="small muted">Enregistré sur la VM OdooGuard (<code>/etc/letsencrypt/odooguard-web-cloudflare.ini</code>, root seul), puis vérifié par un essai à blanc.</p>
+      <div class="actions"><span></span><button type="submit" class="primary">Enregistrer le jeton</button></div>
+    </form>
+  </details>
+  {% endif %}
   {% else %}
-  <p class="small muted">Scripts Windows (Veeam, copie hors ligne) : <code>-Server https://{{ own.names[0] if own.names else 'odooguard.lnhc-dz.com' }}:8443</code>
-  sans <code>-CertThumbprint</code>, l'empreinte changeant à chaque renouvellement.</p>
+  {% if role == 'admin' %}
+  <form method="post" action="/certificat/odooguard/obtenir" class="wizard" autocomplete="off" hx-post="/certificat/odooguard/obtenir"
+        hx-confirm="Demander un certificat Let's Encrypt pour le tableau de bord et le mettre en place ? OdooGuard redémarre son serveur web ; il faudra ensuite l'ouvrir par ce nom.">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <fieldset>
+      <legend>Certificat Let's Encrypt (validé par le DNS Cloudflare)</legend>
+      <ol class="small steps">
+        <li>Chez Cloudflare : enregistrement <strong>A</strong> du nom ci-dessous vers <code>192.168.8.81</code>, en <strong>DNS seulement</strong> (nuage gris).</li>
+        <li>Sur la VM OdooGuard, une fois : <code>apt install certbot python3-certbot-dns-cloudflare</code>.</li>
+        <li>Un jeton API Cloudflare <code>Zone → DNS → Modifier</code> sur la zone (celui du serveur Odoo convient).</li>
+      </ol>
+      <label>Nom du tableau de bord <input name="domain" value="odooguard.lnhc-dz.com" required></label>
+      <label>Jeton d'API Cloudflare <input type="password" name="token" autocomplete="new-password"></label>
+      <p class="small muted">Jeton facultatif s'il a déjà été enregistré. Il reste sur la VM OdooGuard (root seul). Environ une minute (propagation DNS).</p>
+    </fieldset>
+    <div class="actions"><span></span><button type="submit" class="primary">{{ icon('lock') }}Obtenir le certificat</button></div>
+  </form>
+  {% endif %}
   {% endif %}
 </section>
 {% endblock %}

@@ -1,6 +1,8 @@
 """Certificat HTTPS d'Odoo : contrôle TLS, redirection du port HTTP, renouvellement."""
 import http.server
 import json
+import os
+import sys
 import re
 import shutil
 import ssl
@@ -566,4 +568,114 @@ def test_self_cert(cfg, tmp_path, monkeypatch):
 def test_self_cert_on_page(web):
     client, _ = web
     html = client("ada").get("/certificat").text
-    assert "Tableau de bord OdooGuard" in html and "web-cert-letsencrypt.sh" in html
+    assert "Tableau de bord OdooGuard" in html and "Obtenir le certificat" in html
+
+
+# ------------------------------------------------------------------ renouvellement du certificat d'OdooGuard
+HELPER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server", "odooguard-webcert-helper")
+
+
+def _helper(tmp_path, *args, stdin="", certbot_out="", certbot_rc=0):
+    fake = tmp_path / "certbot"
+    fake.write_text(f"#!/bin/sh\necho \"$@\" >> {tmp_path}/certbot.args\nprintf '%s\\n' {json.dumps(certbot_out)}\nexit {certbot_rc}\n")
+    fake.chmod(0o755)
+    env = {**os.environ, "ODOOGUARD_WEBCERT_TESTROOT": str(tmp_path / "root"), "ODOOGUARD_WEBCERT_CERTBOT": str(fake)}
+    r = subprocess.run([sys.executable, "-I", HELPER, *args], input=stdin, capture_output=True, text=True, env=env)
+    return r.returncode, json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def test_webcert_helper(tmp_path):
+    rc, d = _helper(tmp_path, "status")
+    assert rc == 0 and d["domain"] is None and d["credentials_mode"] is None
+    rc, d = _helper(tmp_path, "renew")
+    assert rc == 2 and "aucun certificat Let's Encrypt" in d["error"]
+    rc, d = _helper(tmp_path, "token", stdin="court")
+    assert rc == 2 and "jeton Cloudflare invalide" in d["error"]
+    rc, d = _helper(tmp_path, "token", stdin="A" * 40 + "\n")
+    creds = tmp_path / "root/etc/letsencrypt/odooguard-web-cloudflare.ini"
+    assert rc == 0 and oct(creds.stat().st_mode & 0o777) == "0o600" and "A" * 40 in creds.read_text()
+    rc, d = _helper(tmp_path, "token", "x")
+    assert rc == 2
+    for bad in (["obtain"], ["obtain", "../x"], ["obtain", "*.lnhc-dz.com"], ["obtain", "A.B"], ["renew", "--now"], ["nope"]):
+        assert _helper(tmp_path, *bad)[0] == 2, bad
+    web = tmp_path / "root/etc/odooguard/web"
+    web.mkdir(parents=True)
+    (web / "letsencrypt.domain").write_text("odooguard.lnhc-dz.com\n")
+    rc, d = _helper(tmp_path, "renew", certbot_out="Certificate not yet due for renewal")
+    assert rc == 0 and d["renewed"] is False and "pas encore" in d["message"]
+    rc, d = _helper(tmp_path, "renew", "--force", certbot_out="Congratulations, all renewals succeeded")
+    assert rc == 0 and d["renewed"] is True
+    args = (tmp_path / "certbot.args").read_text()
+    assert "--cert-name odooguard.lnhc-dz.com" in args and "--force-renewal" in args
+    rc, d = _helper(tmp_path, "test", certbot_out="Error: Unable to determine zone_id", certbot_rc=1)
+    assert rc == 0 and d["passed"] is False and "zone_id" in d["message"]
+    rc, d = _helper(tmp_path, "test", certbot_out="The dry run was successful.")
+    assert d["passed"] is True
+    rc, d = _helper(tmp_path, "renew", certbot_out="Failed to renew", certbot_rc=1)
+    assert rc == 2 and "Failed to renew" in d["error"]
+
+
+def test_self_renew_and_test(cfg, monkeypatch):
+    from odooguard.history import History
+    hist = History(cfg.history_db)
+    calls = []
+
+    def helper(*args, input=None, timeout=900):
+        calls.append(args)
+        if args[0] == "test":
+            return {"ok": True, "passed": False, "message": "essai à blanc en échec : jeton refusé"}
+        if args[0] == "renew":
+            return {"ok": True, "renewed": True, "message": "renouvelé"}
+        raise certcheck.OdooGuardError("certbot : erreur", "command")
+    monkeypatch.setattr(certcheck, "webcert_helper", helper)
+    res = certcheck.self_renew(cfg, hist, force=True)
+    assert res["renewed"] and calls[-1] == ("renew", "--force") and hist.kv_get(certcheck.KV_SELF_RENEW)["ok"]
+    res = certcheck.self_test(cfg, hist)
+    assert res["ok"] and res["passed"] is False and hist.kv_get(certcheck.KV_SELF_TEST)["ok"] is False
+    with pytest.raises(certcheck.OdooGuardError):
+        certcheck.self_obtain(cfg, hist, "odooguard.lnhc-dz.com", "")
+    assert [a["action"] for a in hist.audit_recent(5)][:2] == ["webcert-test", "webcert-renew"]
+
+
+def test_self_cert_auto_test_and_failure(cfg, tmp_path, monkeypatch):
+    from odooguard.history import History
+    hist = History(cfg.history_db)
+    crt = tmp_path / "og.crt"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "80",
+                    "-keyout", str(tmp_path / "k"), "-out", str(crt), "-subj", "/CN=odooguard.lnhc-dz.com"],
+                   check=True, capture_output=True)
+    cfg.web.certfile = str(crt)
+    real = certcheck._openssl_fields
+    monkeypatch.setattr(certcheck, "_openssl_fields", lambda der: {**real(der), "issuer": "CN=E6,O=Let's Encrypt,C=US",
+                                                                   "self_signed": False})
+    monkeypatch.setattr(certcheck, "_timer_active", lambda unit: "active")
+    tests = []
+    monkeypatch.setattr(certcheck, "webcert_helper", lambda *a, **k: tests.append(a) or
+                        {"ok": True, "passed": False, "message": "essai à blanc en échec : jeton refusé"})
+    comp, data = certcheck.self_cert(cfg, None, hist, auto_test=True)
+    assert tests == [("test",)] and comp["level"] == "warning" and "jeton refusé" in comp["message"]
+    certcheck.self_cert(cfg, None, hist, auto_test=True)
+    assert len(tests) == 1  # pas de nouvel essai avant test_days
+
+
+def test_webcert_routes(web, monkeypatch):
+    client, hist = web
+    ada = client("ada")
+    html = ada.get("/certificat").text
+    assert "Obtenir le certificat" in html
+    tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    r = ada.post("/certificat/odooguard/obtenir", data={"csrf": tok, "domain": "pas un nom", "token": ""})
+    assert "nom de domaine invalide" in r.text and not hist.jobs_recent(1)
+    r = ada.post("/certificat/odooguard/jeton", data={"csrf": tok, "token": "x y"})
+    assert "jeton Cloudflare invalide" in r.text
+    ada.post("/certificat/odooguard/renouveler", data={"csrf": tok, "force": "on"})
+    job = hist.jobs_recent(1)[0]
+    assert job["kind"] == "webcert-renew" and json.loads(job["params"]) == {"force": True}
+    ada.post("/certificat/odooguard/obtenir", data={"csrf": tok, "domain": "odooguard.lnhc-dz.com", "token": "B" * 40})
+    job = hist.jobs_recent(1)[0]
+    params = json.loads(job["params"])
+    assert job["kind"] == "webcert-obtain" and params["domain"] == "odooguard.lnhc-dz.com"
+    assert "B" * 40 not in job["params"] and re.fullmatch(r"[0-9a-f]{32}", params["token_token"])
+    lea = client("lea")
+    lea.post("/certificat/odooguard/renouveler", data={"csrf": tok})
+    assert hist.jobs_recent(1)[0]["kind"] == "webcert-obtain"

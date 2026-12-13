@@ -547,9 +547,72 @@ def _timer_active(unit: str) -> str:
         return "inconnu"
 
 
-def self_cert(cfg, now: float | None = None) -> tuple[dict, dict] | None:
+WEBCERT_HELPER = "/usr/local/sbin/odooguard-webcert-helper"
+KV_SELF_RENEW = "webcert_renew_last"
+KV_SELF_TEST = "webcert_test_last"
+
+
+def webcert_helper(*args: str, input: str | None = None, timeout: float = 900) -> dict:
+    """odooguard-webcert-helper (root par sudo, liste blanche) ; renvoie son JSON."""
+    import json
+    from odooguard.util import run
+    res = run(["sudo", "-n", WEBCERT_HELPER, *args], check=False, input=input, timeout=timeout)
+    lines = [ln for ln in res.stdout.splitlines() if ln.startswith("{")]
+    data = json.loads(lines[-1]) if lines else {}
+    if res.returncode != 0 or not data.get("ok"):
+        raise OdooGuardError("certificat d'OdooGuard : " + (data.get("error") or (res.stderr or res.stdout)[-300:]
+                                                           or "programme d'assistance absent (install-phase3.sh)"),
+                             "command")
+    return data
+
+
+def _self_record(history, key: str, action: str, res: dict, auto: bool, ok: bool) -> dict:
+    entry = {"at": time.time(), "auto": auto, "ok": ok, "message": str(res.get("message") or res.get("error") or "")[:400],
+             "renewed": bool(res.get("renewed"))}
+    if history is not None:
+        history.kv_put(key, entry)
+        history.audit(action, "odooguard", "success" if ok else "failure",
+                      {"auto": auto, "message": entry["message"]})
+    return entry
+
+
+def self_renew(cfg, history, *, force: bool = False, auto: bool = False) -> dict:
+    try:
+        res = webcert_helper("renew", *(["--force"] if force else []))
+    except OdooGuardError as exc:
+        _self_record(history, KV_SELF_RENEW, "webcert-renew", {"message": str(exc)}, auto, False)
+        raise
+    _self_record(history, KV_SELF_RENEW, "webcert-renew", res, auto, True)
+    return {"ok": True, **res}
+
+
+def self_test(cfg, history, *, auto: bool = False) -> dict:
+    try:
+        res = webcert_helper("test")
+    except OdooGuardError as exc:
+        res = {"passed": False, "message": str(exc)}
+    entry = _self_record(history, KV_SELF_TEST, "webcert-test", res, auto, bool(res.get("passed")))
+    return {"ok": True, "passed": entry["ok"], "message": entry["message"]}
+
+
+def self_token(cfg, history, token: str) -> dict:
+    res = webcert_helper("token", input=token, timeout=60)
+    if history is not None:
+        history.audit("webcert-token", "odooguard", "success", {})
+    test = self_test(cfg, history)
+    return {"ok": True, "message": res.get("message", "jeton enregistré") + " ; " + test["message"]}
+
+
+def self_obtain(cfg, history, domain: str, token: str) -> dict:
+    res = webcert_helper("obtain", domain, input=token or "", timeout=900)
+    _self_record(history, KV_SELF_RENEW, "webcert-obtain", res, False, True)
+    return {"ok": True, **res}
+
+
+def self_cert(cfg, now: float | None = None, history=None, *, auto_test: bool = False) -> tuple[dict, dict] | None:
     """Certificat servi par le tableau de bord (fichier local). None s'il n'y en a pas
-    (tableau de bord en HTTP). Let's Encrypt : le minuteur certbot doit être actif."""
+    (tableau de bord en HTTP). Let's Encrypt : le minuteur certbot doit être actif, et
+    un essai à blanc a lieu tous les test_days jours (auto_test)."""
     now = now or time.time()
     path = cfg.web.certfile
     if not path or not os.path.exists(path):
@@ -578,11 +641,23 @@ def self_cert(cfg, now: float | None = None) -> tuple[dict, dict] | None:
         level, msg = "critical", f"expire dans {days:.0f} jour(s)"
     elif days <= ce.warn_days:
         level, msg = "warning", f"expire dans {days:.0f} jour(s)"
+    worse = lambda a, b: max(a, b, key=lambda x: ("ok", "warning", "critical").index(x))  # noqa: E731
+    if history is not None:
+        if le and auto_test and ce.test_days > 0:
+            last = history.kv_get(KV_SELF_TEST) or {}
+            if now - float(last.get("at") or 0) >= ce.test_days * 86400:
+                self_test(cfg, history, auto=True)
+        data["last_renew"] = history.kv_get(KV_SELF_RENEW)
+        data["last_test"] = history.kv_get(KV_SELF_TEST)
     if le and timer != "active":
-        level = max(level, "warning", key=lambda x: ("ok", "warning", "critical").index(x))
+        level = worse(level, "warning")
         msg += f" ; renouvellement automatique arrêté (certbot.timer : {timer})"
     elif le:
         msg += ", renouvellement automatique par certbot"
+    lt = data.get("last_test") or {}
+    if le and lt and not lt.get("ok"):
+        level = worse(level, "warning")
+        msg += " ; dernier essai à blanc en échec : " + str(lt.get("message"))[:200]
     elif info.get("self_signed"):
         msg += " (autosigné)"
     comp = {"name": SELF_COMPONENT, "level": level, "label": SELF_LABEL, "group": "monitor",

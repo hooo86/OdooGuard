@@ -590,14 +590,31 @@ celui d'Odoo :</p>
 <strong>DNS seulement</strong> (nuage gris) ;</li>
 <li>un jeton API Cloudflare <code>Zone → DNS → Modifier</code> sur cette
 zone (celui de server01 convient) ;</li>
-<li>sur la VM OdooGuard (le jeton est demandé au clavier) :</li>
+<li>sur la page, <strong>Obtenir le certificat</strong> (nom + jeton ;
+certbot doit être installé sur la VM :
+<code>apt install certbot python3-certbot-dns-cloudflare</code>), ou en
+ligne de commande sur la VM OdooGuard, qui installe aussi certbot (le
+jeton est demandé au clavier) :</li>
 </ol>
 <pre class="bash"><code>cd /root/odooguard-src &amp;&amp; sudo OG_DOMAIN=odooguard.lnhc-dz.com ./install/web-cert-letsencrypt.sh</code></pre>
 <p>Le tableau de bord s'ouvre ensuite par
-<code>https://odooguard.lnhc-dz.com:8443</code>. Le certificat est
-renouvelé automatiquement (<code>certbot.timer</code>) ; OdooGuard
-alerte si le minuteur s'arrête ou si l'expiration approche.
-<strong>Scripts Windows</strong> (Veeam, copie hors ligne) : passer
+<code>https://odooguard.lnhc-dz.com:8443</code>. Ensuite, depuis la même
+carte (admin) :</p>
+<ul>
+<li><strong>Renouveler maintenant</strong> (« Forcer » pour renouveler
+avant l'échéance) : OdooGuard redémarre son serveur web, la page se
+recharge après quelques secondes ;</li>
+<li><strong>Essai à blanc</strong> : vérifie jeton, DNS et Let's Encrypt
+sans rien changer ; fait aussi automatiquement tous les 7 jours (réglage
+« essai à blanc » du certificat d'Odoo) ;</li>
+<li><strong>Remplacer le jeton Cloudflare</strong> s'il a expiré ou été
+révoqué (vérifié aussitôt par un essai à blanc).</li>
+</ul>
+<p>Le renouvellement courant reste automatique
+(<code>certbot.timer</code>, 30 jours avant l'échéance). OdooGuard
+alerte (type « certificat ») si l'expiration approche, si le minuteur
+s'arrête ou si l'essai à blanc échoue. <strong>Scripts Windows</strong>
+(Veeam, copie hors ligne) : passer
 <code>-Server https://odooguard.lnhc-dz.com:8443</code> et retirer
 <code>-CertThumbprint</code>, car l'empreinte change à chaque
 renouvellement (environ tous les 60 jours). La VM doit joindre

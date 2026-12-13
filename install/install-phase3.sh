@@ -22,6 +22,7 @@ step "1 bis. Gestion des NAS depuis le tableau de bord (programme root à liste 
 install -m 755 "$SRC/server/odooguard-nas-helper" /usr/local/sbin/odooguard-nas-helper
 install -m 755 "$SRC/server/odooguard-schedule-helper" /usr/local/sbin/odooguard-schedule-helper
 install -m 755 "$SRC/server/odooguard-recover-helper" /usr/local/sbin/odooguard-recover-helper
+install -m 755 "$SRC/server/odooguard-webcert-helper" /usr/local/sbin/odooguard-webcert-helper
 install -d -m 755 /mnt/odooguard
 install -m 440 "$SRC/deploy/sudoers/odooguard" /etc/sudoers.d/odooguard.new
 if visudo -cf /etc/sudoers.d/odooguard.new >/dev/null; then

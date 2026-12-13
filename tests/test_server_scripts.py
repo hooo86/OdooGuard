@@ -86,3 +86,8 @@ def test_agent_refuses(cmd, msg):
 def test_scripts_syntax():
     for f in ("odooguard-agent", "odooguard-pgbr-gate", "odooguard-export"):
         subprocess.run(["bash", "-n", os.path.join(ROOT, "server", f)], check=True)
+
+
+def test_webcert_helper_syntax():
+    import py_compile
+    py_compile.compile(os.path.join(ROOT, "server", "odooguard-webcert-helper"), doraise=True)

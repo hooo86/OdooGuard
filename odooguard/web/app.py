@@ -1807,6 +1807,44 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         c = fresh_cfg()
         return queue(request, user, role, "cert-test", {}, target=c.certificate.domain or c.source.host)
 
+    # ---- certificat du tableau de bord OdooGuard lui-même (Let's Encrypt, DNS Cloudflare)
+    def _webcert_token(form) -> str:
+        token = (form.get("token") or "").strip()
+        if token and not re.fullmatch(r"[A-Za-z0-9_-]{20,200}", token):
+            raise OdooGuardError("jeton Cloudflare invalide (lettres, chiffres, - et _, 20 à 200 caractères)", "usage")
+        return token
+
+    @app.post("/certificat/odooguard/{action}")
+    async def certificat_odooguard(request: Request, action: str):
+        form = dict(await request.form())
+        user, role, err = require(request, "admin", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        c = fresh_cfg()
+        try:
+            if action == "renouveler":
+                kind, params = "webcert-renew", {"force": form.get("force") == "on"}
+            elif action == "tester":
+                kind, params = "webcert-test", {}
+            elif action == "jeton":
+                token = _webcert_token(form)
+                if not token:
+                    raise OdooGuardError("jeton Cloudflare manquant", "usage")
+                kind, params = "webcert-token", {"token_token": settings.stash_secret(c, token)}
+            elif action == "obtenir":
+                domain = (form.get("domain") or "").strip().lower()
+                if not settings.HOSTNAME_RE.match(domain) or domain.startswith("*"):
+                    raise OdooGuardError("nom de domaine invalide (exemple : odooguard.lnhc-dz.com)", "usage")
+                token = _webcert_token(form)
+                kind, params = "webcert-obtain", {"domain": domain,
+                                                   "token_token": settings.stash_secret(c, token) if token else None}
+            else:
+                return page(request, "error.html", user=user, message="Action inconnue.")
+        except OdooGuardError as exc:
+            return cert_page(request, user, c, None, exc)
+        return queue(request, user, role, kind, params, target="odooguard")
+
     @app.post("/certificat/dns-cloudflare")
     async def certificat_dns_cloudflare(request: Request):
         form = dict(await request.form())

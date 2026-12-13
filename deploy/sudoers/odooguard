@@ -18,6 +18,9 @@ odooguard ALL=(root) NOPASSWD: /usr/local/sbin/odooguard-schedule-helper
 # Reprise d'une installation depuis un disque externe ou un NAS (page Reprise) :
 # programme à liste blanche (disques, montage en lecture seule, analyse, reprise).
 odooguard ALL=(root) NOPASSWD: /usr/local/sbin/odooguard-recover-helper
+# Certificat Let's Encrypt du tableau de bord (page Certificat HTTPS) : programme à
+# liste blanche (état, obtention, renouvellement, essai à blanc, jeton sur stdin).
+odooguard ALL=(root) NOPASSWD: /usr/local/sbin/odooguard-webcert-helper
 # Arrêt d'une tâche en cours depuis le tableau de bord : arrêt de CES services uniquement
 # (l'exécution est notée « interrompue » ; jamais le flux WAL ni le tableau de bord).
 odooguard ALL=(root) NOPASSWD: /usr/bin/systemctl stop --no-block odooguard-backup-db@full.service, \

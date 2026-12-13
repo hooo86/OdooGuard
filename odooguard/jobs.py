@@ -39,7 +39,8 @@ ADMIN_JOBS = ("schedule", "notify-save", "notify-test", "telegram-discover", "us
               "testvm-save", "testvm-test", "testvm-default", "testvm-delete", "thresholds-save",
               "restoretest-ignore",
               "retention-save", "externals-save", "odooevents-save", "group-save", "group-delete", "group-test",
-              "certificate-save", "cloudflare-save")
+              "certificate-save", "cloudflare-save", "webcert-renew", "webcert-test", "webcert-token",
+              "webcert-obtain")
 RECOVERY_JOBS = ("recovery-scan", "recovery-mount", "recovery-umount", "recovery-analyse", "recovery-start")
 
 # Sauvegardes lançables depuis le tableau de bord -> service systemd (le même que
@@ -291,6 +292,36 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
                 safe = {k: v for k, v in params.items() if not k.endswith("_token") and k != "confirm"}
                 auditor.record(kind, str(params.get("timer") or params.get("name") or "notifications"),
                                "success", **safe)
+        elif job["kind"] in ("webcert-renew", "webcert-test", "webcert-token", "webcert-obtain"):
+            # Certificat Let's Encrypt du tableau de bord OdooGuard lui-même
+            if not can(job["role"], "admin"):
+                raise OdooGuardError("droits insuffisants (rôle admin requis)", "usage")
+            from odooguard import certcheck, settings
+            from odooguard import config as config_mod
+            fresh = config_mod.load(cfg.path)
+            kind = job["kind"]
+            if kind == "webcert-renew":
+                result = certcheck.self_renew(fresh, history, force=bool(params.get("force")))
+            elif kind == "webcert-test":
+                result = certcheck.self_test(fresh, history)
+            elif kind == "webcert-token":
+                result = certcheck.self_token(fresh, history, settings.take_secret(fresh, params.get("token_token")))
+            else:
+                result = certcheck.self_obtain(fresh, history, str(params.get("domain") or ""),
+                                               settings.take_secret(fresh, params.get("token_token")))
+            log.info("%s", result.get("message"))
+            try:
+                from odooguard import monitor
+                from odooguard import status as status_mod
+                own = certcheck.self_cert(fresh, history=history)
+                prev = monitor.read_previous(fresh) or {}
+                if own and prev.get("monitor") is not None:
+                    prev["monitor"]["certificate_self"] = own[1]
+                    prev["components"] = [c for c in prev.get("components", []) if c.get("name") != own[0]["name"]]
+                    prev["components"].append(own[0])
+                    status_mod.record(fresh, history, prev)
+            except Exception as exc:  # noqa: BLE001 - l'état est de toute façon relu dans 5 min
+                log.warning("actualisation du certificat d'OdooGuard : %s", exc)
         elif job["kind"] in ("cert-renew", "cert-csr", "cert-install", "cert-test", "cert-dns-cloudflare"):
             # Certificat HTTPS d'Odoo : renouvellement, demande (CSR), certificat collé (page Surveillance)
             if not can(job["role"], "admin"):

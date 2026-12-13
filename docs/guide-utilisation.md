@@ -329,15 +329,27 @@ comme celui d'Odoo :
 1. chez Cloudflare, zone `lnhc-dz.com` : enregistrement **A** `odooguard` → `192.168.8.81`,
    **DNS seulement** (nuage gris) ;
 2. un jeton API Cloudflare `Zone → DNS → Modifier` sur cette zone (celui de server01 convient) ;
-3. sur la VM OdooGuard (le jeton est demandé au clavier) :
+3. sur la page, **Obtenir le certificat** (nom + jeton ; certbot doit être installé sur la VM :
+   `apt install certbot python3-certbot-dns-cloudflare`), ou en ligne de commande sur la VM
+   OdooGuard, qui installe aussi certbot (le jeton est demandé au clavier) :
 
 ```bash
 cd /root/odooguard-src && sudo OG_DOMAIN=odooguard.lnhc-dz.com ./install/web-cert-letsencrypt.sh
 ```
 
-Le tableau de bord s'ouvre ensuite par `https://odooguard.lnhc-dz.com:8443`. Le
-certificat est renouvelé automatiquement (`certbot.timer`) ; OdooGuard alerte si le minuteur
-s'arrête ou si l'expiration approche. **Scripts Windows** (Veeam, copie hors ligne) : passer
+Le tableau de bord s'ouvre ensuite par `https://odooguard.lnhc-dz.com:8443`. Ensuite, depuis
+la même carte (admin) :
+
+- **Renouveler maintenant** (« Forcer » pour renouveler avant l'échéance) : OdooGuard
+  redémarre son serveur web, la page se recharge après quelques secondes ;
+- **Essai à blanc** : vérifie jeton, DNS et Let's Encrypt sans rien changer ; fait aussi
+  automatiquement tous les 7 jours (réglage « essai à blanc » du certificat d'Odoo) ;
+- **Remplacer le jeton Cloudflare** s'il a expiré ou été révoqué (vérifié aussitôt par un
+  essai à blanc).
+
+Le renouvellement courant reste automatique (`certbot.timer`, 30 jours avant l'échéance).
+OdooGuard alerte (type « certificat ») si l'expiration approche, si le minuteur s'arrête ou si
+l'essai à blanc échoue. **Scripts Windows** (Veeam, copie hors ligne) : passer
 `-Server https://odooguard.lnhc-dz.com:8443` et retirer `-CertThumbprint`, car l'empreinte
 change à chaque renouvellement (environ tous les 60 jours). La VM doit joindre
 `acme-v02.api.letsencrypt.org` et `api.cloudflare.com` en HTTPS.
