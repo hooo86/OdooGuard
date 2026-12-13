@@ -174,6 +174,15 @@ d'OdooGuard.
 
 ### Certificat du tableau de bord (« Non sécurisé »)
 
+**Recommandé** : certificat Let's Encrypt validé par le DNS Cloudflare, reconnu par tous
+les navigateurs et renouvelé automatiquement (guide d'utilisation, section 9.4) :
+
+```bash
+cd /root/odooguard-src && sudo OG_DOMAIN=odooguard.lnhc-dz.com ./install/web-cert-letsencrypt.sh
+```
+
+À défaut, certificat autosigné :
+
 Le certificat doit contenir **exactement** le nom tapé dans le navigateur. Le recréer
 avec ce nom :
 

@@ -10,9 +10,12 @@
     Protéger le fichier du jeton par ses ACL (lecture : compte de la tâche planifiée et
     Administrateurs uniquement).
 
-    Le certificat d'OdooGuard est auto-signé : soit l'importer dans
-    « Autorités de certification racines de confiance » de l'ordinateur, soit passer
-    -CertThumbprint (empreinte SHA-1 affichée par install-phase2.sh) pour l'épingler.
+    Certificat Let's Encrypt (web-cert-letsencrypt.sh) : passer
+    -Server https://odooguard.lnhc-dz.com:8443 et PAS de -CertThumbprint (l'empreinte
+    change à chaque renouvellement ; la chaîne est reconnue nativement par Windows).
+    Certificat auto-signé : soit l'importer dans « Autorités de certification racines
+    de confiance » de l'ordinateur, soit passer -CertThumbprint (empreinte SHA-1
+    affichée par install-phase2.sh) pour l'épingler.
 
 .EXAMPLE
     .\Send-OdooGuardReport.ps1 -Name offline -Status success -Message "Copie G: OK, 412 Go" `

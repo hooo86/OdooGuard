@@ -316,6 +316,32 @@ l'ancien certificat et l'ancienne clé sont gardés (`…_avant_renouvellement_<
   puis coller le certificat obtenu et « Installer ». Si Cloudflare a généré la clé, la
   coller aussi : elle transite sans être enregistrée.
 
+### 9.4 Certificat du tableau de bord OdooGuard
+
+Bas de la page **Réglages → Certificat HTTPS** : état du certificat d'OdooGuard lui-même
+(expiration, émetteur, noms, empreinte SHA-1), surveillé comme celui d'Odoo (mêmes seuils,
+type de notification « certificat »).
+
+Pour remplacer le certificat autosigné par un certificat **Let's Encrypt reconnu par tous
+les navigateurs** (plus rien à installer sur les postes), validé par le DNS Cloudflare
+comme celui d'Odoo :
+
+1. chez Cloudflare, zone `lnhc-dz.com` : enregistrement **A** `odooguard` → `192.168.8.81`,
+   **DNS seulement** (nuage gris) ;
+2. un jeton API Cloudflare `Zone → DNS → Modifier` sur cette zone (celui de server01 convient) ;
+3. sur la VM OdooGuard (le jeton est demandé au clavier) :
+
+```bash
+cd /root/odooguard-src && sudo OG_DOMAIN=odooguard.lnhc-dz.com ./install/web-cert-letsencrypt.sh
+```
+
+Le tableau de bord s'ouvre ensuite par `https://odooguard.lnhc-dz.com:8443`. Le
+certificat est renouvelé automatiquement (`certbot.timer`) ; OdooGuard alerte si le minuteur
+s'arrête ou si l'expiration approche. **Scripts Windows** (Veeam, copie hors ligne) : passer
+`-Server https://odooguard.lnhc-dz.com:8443` et retirer `-CertThumbprint`, car l'empreinte
+change à chaque renouvellement (environ tous les 60 jours). La VM doit joindre
+`acme-v02.api.letsencrypt.org` et `api.cloudflare.com` en HTTPS.
+
 ## 10. Autres réglages
 
 | Page | Contenu |

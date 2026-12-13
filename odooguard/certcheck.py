@@ -23,9 +23,11 @@ web est testée avant rechargement. Chaque tentative est notifiée et auditée.
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import ipaddress
 import logging
+import os
 import socket
 import ssl
 import subprocess
@@ -530,3 +532,60 @@ def auto_renew(cfg, history, now: float, agent: dict | None = None) -> dict | No
     if last.get("auto") and now - float(last.get("at") or 0) < RENEW_EVERY:
         return None
     return renew(cfg, history, auto=True, now=now)
+
+
+# ------------------------------------------------------------------ certificat d'OdooGuard lui-même
+SELF_COMPONENT = "certificat:odooguard"
+SELF_LABEL = "Certificat HTTPS d'OdooGuard"
+
+
+def _timer_active(unit: str) -> str:
+    try:
+        r = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True, timeout=10)
+        return r.stdout.strip() or "inconnu"
+    except Exception:  # noqa: BLE001
+        return "inconnu"
+
+
+def self_cert(cfg, now: float | None = None) -> tuple[dict, dict] | None:
+    """Certificat servi par le tableau de bord (fichier local). None s'il n'y en a pas
+    (tableau de bord en HTTP). Let's Encrypt : le minuteur certbot doit être actif."""
+    now = now or time.time()
+    path = cfg.web.certfile
+    if not path or not os.path.exists(path):
+        return None
+    ce = cfg.certificate
+    try:
+        pem = open(path, encoding="ascii", errors="replace").read()
+        der = ssl.PEM_cert_to_DER_cert(pem[:pem.index("-----END CERTIFICATE-----") + 25])
+        info = _openssl_fields(der)
+    except Exception as exc:  # noqa: BLE001
+        comp = {"name": SELF_COMPONENT, "level": "warning", "label": SELF_LABEL, "group": "monitor",
+                "message": f"certificat illisible ({path}) : {exc}"[:300]}
+        return comp, {"path": path, "error": str(exc)[:300]}
+    days = (info["not_after"] - now) / 86400
+    issuer = info.get("issuer") or ""
+    le = "let's encrypt" in issuer.lower()
+    timer = _timer_active("certbot.timer") if le else None
+    data = {"path": path, "days_left": round(days, 1), "not_after": info["not_after"],
+            "subject": info.get("subject"), "issuer": issuer, "names": info.get("san_dns") or [],
+            "ips": info.get("san_ip") or [], "self_signed": info.get("self_signed"),
+            "letsencrypt": le, "timer": timer, "sha1": hashlib.sha1(der).hexdigest().upper()}
+    level, msg = "ok", f"expire dans {days:.0f} jour(s)"
+    if days <= 0:
+        level, msg = "critical", "certificat EXPIRÉ : le tableau de bord et les scripts Windows sont refusés"
+    elif days <= ce.crit_days:
+        level, msg = "critical", f"expire dans {days:.0f} jour(s)"
+    elif days <= ce.warn_days:
+        level, msg = "warning", f"expire dans {days:.0f} jour(s)"
+    if le and timer != "active":
+        level = max(level, "warning", key=lambda x: ("ok", "warning", "critical").index(x))
+        msg += f" ; renouvellement automatique arrêté (certbot.timer : {timer})"
+    elif le:
+        msg += ", renouvellement automatique par certbot"
+    elif info.get("self_signed"):
+        msg += " (autosigné)"
+    comp = {"name": SELF_COMPONENT, "level": level, "label": SELF_LABEL, "group": "monitor",
+            "message": msg, "days_left": data["days_left"]}
+    data.update(level=level, message=msg, checked_at=now)
+    return comp, data

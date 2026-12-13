@@ -534,3 +534,36 @@ def test_acknowledged_alert_keeps_overall_ok(web, cfg):
     html = client("lea").get("/").text
     hero = html.split("État global", 1)[1][:600]
     assert "1 alerte(s) acquittée(s)" in hero and "Avertissement" not in hero
+
+
+# ------------------------------------------------------------------ certificat d'OdooGuard lui-même
+def test_self_cert(cfg, tmp_path, monkeypatch):
+    import subprocess
+    crt, key = tmp_path / "og.crt", tmp_path / "og.key"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
+                    "-keyout", str(key), "-out", str(crt), "-subj", "/CN=odooguard.lnhc.dz",
+                    "-addext", "subjectAltName=DNS:odooguard.lnhc.dz,IP:192.168.8.81"],
+                   check=True, capture_output=True)
+    cfg.web.certfile = str(crt)
+    comp, data = certcheck.self_cert(cfg)
+    assert comp["name"] == "certificat:odooguard" and comp["level"] == "ok"
+    assert data["self_signed"] and "autosigné" in comp["message"] and len(data["sha1"]) == 40
+    assert "odooguard.lnhc.dz" in data["names"] and "192.168.8.81" in data["ips"]
+    # Let's Encrypt bientôt expiré, minuteur certbot arrêté
+    now = time.time()
+    real = certcheck._openssl_fields
+    monkeypatch.setattr(certcheck, "_openssl_fields", lambda der: {
+        **real(der), "issuer": "CN=E6,O=Let's Encrypt,C=US", "self_signed": False, "not_after": now + 5 * 86400})
+    monkeypatch.setattr(certcheck, "_timer_active", lambda unit: "inactive")
+    comp, data = certcheck.self_cert(cfg, now)
+    assert comp["level"] == "critical" and "certbot.timer : inactive" in comp["message"]
+    from odooguard import notify
+    assert notify.category_of(comp["name"]) == "certificat"
+    cfg.web.certfile = str(tmp_path / "absent.crt")
+    assert certcheck.self_cert(cfg) is None
+
+
+def test_self_cert_on_page(web):
+    client, _ = web
+    html = client("ada").get("/certificat").text
+    assert "Tableau de bord OdooGuard" in html and "web-cert-letsencrypt.sh" in html

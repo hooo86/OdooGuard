@@ -342,6 +342,14 @@ def collect(cfg: Config, history: History, *, query_source: bool = True,
         except Exception as exc:  # noqa: BLE001 - ne jamais bloquer l'état
             log.warning("certificat : %s", exc)
             comps.append(_comp(certcheck.COMPONENT, "warning", certcheck.LABEL, f"contrôle impossible : {exc}"[:300]))
+    from odooguard import certcheck as _cc
+    try:
+        own = _cc.self_cert(cfg, now)
+    except Exception as exc:  # noqa: BLE001 - ne jamais bloquer l'état
+        own = (_comp(_cc.SELF_COMPONENT, "warning", _cc.SELF_LABEL, f"contrôle impossible : {exc}"[:300]), {})
+    if own:
+        comps.append(own[0])
+        data["certificate_self"] = own[1]
     if cfg.monitoring.failed_logins_day > 0:
         comps.append(logins_component(cfg, history, now))
     if cfg.monitoring.security:

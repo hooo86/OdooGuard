@@ -2,7 +2,7 @@
 {% from "_badge.html" import badge %}
 {% block title %}Certificat HTTPS{% endblock %}
 {% block page_title %}Certificat HTTPS d'Odoo{% endblock %}
-{% block page_subtitle %}Contrôle du certificat servi par le serveur Odoo, renouvellement automatique et validation par Cloudflare. Les alertes ont leur type de notification : « certificat ».{% endblock %}
+{% block page_subtitle %}Contrôle du certificat servi par le serveur Odoo, renouvellement automatique et validation par Cloudflare ; en bas, celui du tableau de bord OdooGuard. Les alertes ont leur type de notification : « certificat ».{% endblock %}
 {% block content %}
 {% set cf = cform or {} %}
 {% set ag = cert.agent or {} %}
@@ -158,4 +158,29 @@
   </fieldset>
 </details>
 {% endif %}
+
+<section class="card wizard" id="odooguard" aria-labelledby="own-title">
+  <h2 id="own-title">{{ icon('lock') }}Tableau de bord OdooGuard</h2>
+  {% if own.checked_at and not own.error %}
+  <p>{{ badge(own.level) }} <strong>{{ own.message }}</strong></p>
+  <dl class="kv small">
+    <dt>Expire le</dt><dd>{{ fmt_time(own.not_after)[:16] }} <span class="muted">({{ own.days_left|round|int }} jour(s))</span></dd>
+    <dt>Émetteur</dt><dd class="mono">{{ own.issuer }}{% if own.self_signed %} <span class="chip">autosigné</span>{% endif %}</dd>
+    <dt>Noms</dt><dd class="mono">{{ ((own.names or []) + (own.ips or []))|join(', ') or '—' }}</dd>
+    {% if own.letsencrypt %}<dt>Minuteur certbot</dt><dd>{{ own.timer }}</dd>{% endif %}
+    <dt>Empreinte SHA-1</dt><dd class="mono">{{ own.sha1 }}</dd>
+    <dt>Fichier</dt><dd class="mono">{{ own.path }}</dd>
+  </dl>
+  {% elif own.error %}<p class="error">{{ own.error }}</p>
+  {% else %}<p class="small muted">Pas encore de relevé, ou tableau de bord sans certificat (HTTP).</p>{% endif %}
+  {% if not own.letsencrypt %}
+  <p class="small">Pour un certificat reconnu par tous les navigateurs (Let's Encrypt, validé par le DNS Cloudflare,
+  renouvelé automatiquement), sur la VM OdooGuard, après avoir créé chez Cloudflare l'enregistrement
+  <code>odooguard.lnhc-dz.com</code> → <code>192.168.8.81</code> (DNS seulement, nuage gris) :</p>
+  <pre class="mono small">cd /root/odooguard-src &amp;&amp; sudo OG_DOMAIN=odooguard.lnhc-dz.com ./install/web-cert-letsencrypt.sh</pre>
+  {% else %}
+  <p class="small muted">Scripts Windows (Veeam, copie hors ligne) : <code>-Server https://{{ own.names[0] if own.names else 'odooguard.lnhc-dz.com' }}:8443</code>
+  sans <code>-CertThumbprint</code>, l'empreinte changeant à chaque renouvellement.</p>
+  {% endif %}
+</section>
 {% endblock %}

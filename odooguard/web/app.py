@@ -1753,6 +1753,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         mon = load_status().get("monitor") or {}
         cert = mon.get("certificate") or {}
         return {"ce": c.certificate, "cert": cert, "cform": cform, "cerror": cerror,
+                "own": mon.get("certificate_self") or {},
                 "cert_url": c.certificate.effective_url(c.source.host), "source_host": c.source.host,
                 "cert_http_url": c.certificate.effective_http_url(c.source.host) or "-",
                 "cf_token_set": secret_set(c.certificate.cloudflare_token_file),

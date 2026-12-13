@@ -42,6 +42,9 @@ LNHC)</a></li>
 <li><a href="#93-certificat-dorigine-cloudflare-origin-ca"
 id="toc-93-certificat-dorigine-cloudflare-origin-ca">9.3 Certificat
 d'origine Cloudflare (Origin CA)</a></li>
+<li><a href="#94-certificat-du-tableau-de-bord-odooguard"
+id="toc-94-certificat-du-tableau-de-bord-odooguard">9.4 Certificat du
+tableau de bord OdooGuard</a></li>
 </ul></li>
 <li><a href="#10-autres-réglages" id="toc-10-autres-réglages">10. Autres
 réglages</a></li>
@@ -571,6 +574,35 @@ certificat</em>, « Utiliser ma clé privée et ma CSR »), puis coller le
 certificat obtenu et « Installer ». Si Cloudflare a généré la clé, la
 coller aussi : elle transite sans être enregistrée.</li>
 </ul>
+<h3 id="94-certificat-du-tableau-de-bord-odooguard">9.4 Certificat du
+tableau de bord OdooGuard</h3>
+<p>Bas de la page <strong>Réglages → Certificat HTTPS</strong> : état du
+certificat d'OdooGuard lui-même (expiration, émetteur, noms, empreinte
+SHA-1), surveillé comme celui d'Odoo (mêmes seuils, type de notification
+« certificat »).</p>
+<p>Pour remplacer le certificat autosigné par un certificat
+<strong>Let's Encrypt reconnu par tous les navigateurs</strong> (plus
+rien à installer sur les postes), validé par le DNS Cloudflare comme
+celui d'Odoo :</p>
+<ol type="1">
+<li>chez Cloudflare, zone <code>lnhc-dz.com</code> : enregistrement
+<strong>A</strong> <code>odooguard</code> → <code>192.168.8.81</code>,
+<strong>DNS seulement</strong> (nuage gris) ;</li>
+<li>un jeton API Cloudflare <code>Zone → DNS → Modifier</code> sur cette
+zone (celui de server01 convient) ;</li>
+<li>sur la VM OdooGuard (le jeton est demandé au clavier) :</li>
+</ol>
+<pre class="bash"><code>cd /root/odooguard-src &amp;&amp; sudo OG_DOMAIN=odooguard.lnhc-dz.com ./install/web-cert-letsencrypt.sh</code></pre>
+<p>Le tableau de bord s'ouvre ensuite par
+<code>https://odooguard.lnhc-dz.com:8443</code>. Le certificat est
+renouvelé automatiquement (<code>certbot.timer</code>) ; OdooGuard
+alerte si le minuteur s'arrête ou si l'expiration approche.
+<strong>Scripts Windows</strong> (Veeam, copie hors ligne) : passer
+<code>-Server https://odooguard.lnhc-dz.com:8443</code> et retirer
+<code>-CertThumbprint</code>, car l'empreinte change à chaque
+renouvellement (environ tous les 60 jours). La VM doit joindre
+<code>acme-v02.api.letsencrypt.org</code> et
+<code>api.cloudflare.com</code> en HTTPS.</p>
 <h2 id="10-autres-réglages">10. Autres réglages</h2>
 <table>
 <thead>
