@@ -1,0 +1,18 @@
+#!/usr/sbin/nft -f
+# Installé par OdooGuard (install-phase3.sh) : le tableau de bord écoute sur le port
+# WEB_PORT (> 1024, sans privilège) ; le port HTTPS standard 443 y est redirigé pour
+# ouvrir https://odooguard.lnhc-dz.com sans numéro de port. WEB_PORT reste joignable
+# (scripts Windows). Table dédiée : aucune autre règle du pare-feu n'est touchée.
+table inet odooguard_https
+delete table inet odooguard_https
+table inet odooguard_https {
+    chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        tcp dport 443 redirect to :WEB_PORT
+    }
+    chain output {
+        # Depuis la VM elle-même (curl https://localhost/, contrôles locaux)
+        type nat hook output priority -100; policy accept;
+        oifname "lo" tcp dport 443 redirect to :WEB_PORT
+    }
+}

@@ -1,6 +1,7 @@
 # Guide d'utilisation du tableau de bord
 
-Ce guide décrit le tableau de bord d'OdooGuard (`https://192.168.8.81`) page par page :
+Ce guide décrit le tableau de bord d'OdooGuard (`https://odooguard.lnhc-dz.com`, ou
+`https://192.168.8.81`) page par page :
 ce qu'on y voit, ce qu'on peut y faire et qui peut le faire. Les procédures d'urgence
 sont dans la **procédure de restauration** ; l'installation, dans les guides des phases 1
 à 3.
@@ -337,7 +338,8 @@ comme celui d'Odoo :
 cd /root/odooguard-src && sudo OG_DOMAIN=odooguard.lnhc-dz.com ./install/web-cert-letsencrypt.sh
 ```
 
-Le tableau de bord s'ouvre ensuite par `https://odooguard.lnhc-dz.com:8443`. Ensuite, depuis
+Le tableau de bord s'ouvre ensuite par `https://odooguard.lnhc-dz.com` (port 443, redirigé
+vers le port 8443 du service, qui reste joignable). Ensuite, depuis
 la même carte (admin) :
 
 - **Renouveler maintenant** (« Forcer » pour renouveler avant l'échéance) : OdooGuard
@@ -353,6 +355,15 @@ l'essai à blanc échoue. **Scripts Windows** (Veeam, copie hors ligne) : passer
 `-Server https://odooguard.lnhc-dz.com:8443` et retirer `-CertThumbprint`, car l'empreinte
 change à chaque renouvellement (environ tous les 60 jours). La VM doit joindre
 `acme-v02.api.letsencrypt.org` et `api.cloudflare.com` en HTTPS.
+
+**Site inaccessible** : vérifier, dans l'ordre,
+1. le nom : `nslookup odooguard.lnhc-dz.com` doit répondre `192.168.8.81` (sinon :
+   enregistrement Cloudflare absent, ou DNS local qui refuse les adresses privées dans un
+   nom public → ajouter le nom au DNS interne) ;
+2. la redirection du port 443, sur la VM : `systemctl status odooguard-https443` et
+   `nft list table inet odooguard_https` ;
+3. le service : `systemctl status odooguard-web` et `curl -kI https://localhost/` ;
+4. un pare-feu entre le poste et la VM (ports 443 et 8443 à autoriser).
 
 ## 10. Autres réglages
 

@@ -58,7 +58,8 @@ id="toc-11-mettre-odooguard-à-jour">11. Mettre OdooGuard à jour</a></li>
 <h1 id="guide-dutilisation-du-tableau-de-bord">Guide d'utilisation du
 tableau de bord</h1>
 <p>Ce guide décrit le tableau de bord d'OdooGuard
-(<code>https://192.168.8.81</code>) page par page : ce qu'on y voit, ce
+(<code>https://odooguard.lnhc-dz.com</code>, ou
+<code>https://192.168.8.81</code>) page par page : ce qu'on y voit, ce
 qu'on peut y faire et qui peut le faire. Les procédures d'urgence sont
 dans la <strong>procédure de restauration</strong> ; l'installation,
 dans les guides des phases 1 à 3.</p>
@@ -598,7 +599,8 @@ jeton est demandé au clavier) :</li>
 </ol>
 <pre class="bash"><code>cd /root/odooguard-src &amp;&amp; sudo OG_DOMAIN=odooguard.lnhc-dz.com ./install/web-cert-letsencrypt.sh</code></pre>
 <p>Le tableau de bord s'ouvre ensuite par
-<code>https://odooguard.lnhc-dz.com:8443</code>. Ensuite, depuis la même
+<code>https://odooguard.lnhc-dz.com</code> (port 443, redirigé vers le
+port 8443 du service, qui reste joignable). Ensuite, depuis la même
 carte (admin) :</p>
 <ul>
 <li><strong>Renouveler maintenant</strong> (« Forcer » pour renouveler
@@ -620,6 +622,20 @@ s'arrête ou si l'essai à blanc échoue. <strong>Scripts Windows</strong>
 renouvellement (environ tous les 60 jours). La VM doit joindre
 <code>acme-v02.api.letsencrypt.org</code> et
 <code>api.cloudflare.com</code> en HTTPS.</p>
+<p><strong>Site inaccessible</strong> : vérifier, dans l'ordre,</p>
+<ol type="1">
+<li>le nom : <code>nslookup odooguard.lnhc-dz.com</code> doit répondre
+<code>192.168.8.81</code> (sinon : enregistrement Cloudflare absent, ou
+DNS local qui refuse les adresses privées dans un nom public → ajouter
+le nom au DNS interne) ;</li>
+<li>la redirection du port 443, sur la VM :
+<code>systemctl status odooguard-https443</code> et
+<code>nft list table inet odooguard_https</code> ;</li>
+<li>le service : <code>systemctl status odooguard-web</code> et
+<code>curl -kI https://localhost/</code> ;</li>
+<li>un pare-feu entre le poste et la VM (ports 443 et 8443 à
+autoriser).</li>
+</ol>
 <h2 id="10-autres-réglages">10. Autres réglages</h2>
 <table>
 <thead>

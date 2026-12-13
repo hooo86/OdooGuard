@@ -8,7 +8,7 @@
 # Prérequis :
 #   - un enregistrement DNS OG_DOMAIN -> 192.168.8.81 (Cloudflare, « DNS seulement »,
 #     nuage gris ; ou DNS interne) : le tableau de bord s'ouvre alors par
-#     https://OG_DOMAIN:8443 ;
+#     https://OG_DOMAIN (port 443 redirigé vers 8443 par install-phase3.sh) ;
 #   - un jeton API Cloudflare limité à « Zone - DNS - Modifier » sur la zone du domaine.
 #     Il est demandé au clavier (rien dans l'historique) et rangé dans
 #     /etc/letsencrypt/odooguard-web-cloudflare.ini (root, 600). Le même jeton que
@@ -59,7 +59,7 @@ unset token
 echo "$res"
 
 echo
-echo "Tableau de bord : https://$OG_DOMAIN:8443"
+echo "Tableau de bord : https://$OG_DOMAIN (ou https://$OG_DOMAIN:8443)"
 echo "Renouvellement automatique : certbot.timer ($(systemctl is-active certbot.timer 2>/dev/null || echo inconnu))"
 echo
 echo "Scripts Windows (Veeam, copie hors ligne) : passer -Server https://$OG_DOMAIN:8443"

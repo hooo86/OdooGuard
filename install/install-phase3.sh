@@ -59,6 +59,19 @@ done
 if systemctl daemon-reload 2>/dev/null; then
     systemctl restart odooguard-web.service || true
     systemctl enable odooguard-jobs.service && systemctl restart odooguard-jobs.service
+    # Port HTTPS standard 443 -> tableau de bord (nftables, table dédiée)
+    WEB_PORT=$(conf_get web port); WEB_PORT=${WEB_PORT:-8443}
+    if [[ "$WEB_PORT" =~ ^[0-9]+$ && "$WEB_PORT" != 443 ]]; then
+        command -v nft >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y nftables >/dev/null
+        sed "s|WEB_PORT|$WEB_PORT|g" "$SRC/deploy/nftables/odooguard-https443.nft" > /etc/odooguard/https443.nft
+        chmod 644 /etc/odooguard/https443.nft
+        if nft -c -f /etc/odooguard/https443.nft; then
+            systemctl enable odooguard-https443.service >/dev/null 2>&1
+            systemctl restart odooguard-https443.service && echo "  port 443 redirigé vers $WEB_PORT"
+        else
+            echo "  ATTENTION : règle nftables refusée, port 443 non redirigé" >&2
+        fi
+    fi
     # Sauvegarde d'OdooGuard lui-même : activée d'office (quotidienne, légère)
     systemctl enable --now odooguard-self-backup.timer >/dev/null 2>&1 || true
     echo "  odooguard-restore-test.timer installé mais NON activé :"
