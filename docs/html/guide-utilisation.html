@@ -613,10 +613,18 @@ sans rien changer ; fait aussi automatiquement tous les 7 jours (réglage
 révoqué (vérifié aussitôt par un essai à blanc).</li>
 </ul>
 <p>Le renouvellement courant reste automatique
-(<code>certbot.timer</code>, 30 jours avant l'échéance). OdooGuard
-alerte (type « certificat ») si l'expiration approche, si le minuteur
-s'arrête ou si l'essai à blanc échoue. <strong>Scripts Windows</strong>
-(Veeam, copie hors ligne) : passer
+(<code>certbot.timer</code>, 30 jours avant l'échéance).
+<strong>Secours</strong> : si le certificat atteint le seuil «
+renouveler à » du certificat d'Odoo sans avoir été renouvelé (minuteur
+arrêté, échec), OdooGuard relance lui-même le renouvellement, au plus
+une fois toutes les 20 h. OdooGuard alerte (type « certificat ») si
+l'expiration approche, si le minuteur s'arrête, si l'essai à blanc ou le
+renouvellement échoue.</p>
+<p><strong>Tableau de bord</strong> : carte « Certificat d'OdooGuard »
+(expiration, émetteur, renouvellement, dernier essai à blanc) avec un
+bouton <strong>Renouveler</strong> (admin, confirmation ; renouvellement
+forcé), à côté de la carte « Certificat d'Odoo ». <strong>Scripts
+Windows</strong> (Veeam, copie hors ligne) : passer
 <code>-Server https://odooguard.lnhc-dz.com:8443</code> et retirer
 <code>-CertThumbprint</code>, car l'empreinte change à chaque
 renouvellement (environ tous les 60 jours). La VM doit joindre

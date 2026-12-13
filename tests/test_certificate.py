@@ -679,3 +679,61 @@ def test_webcert_routes(web, monkeypatch):
     lea = client("lea")
     lea.post("/certificat/odooguard/renouveler", data={"csrf": tok})
     assert hist.jobs_recent(1)[0]["kind"] == "webcert-obtain"
+
+
+def test_dashboard_odooguard_cert_widget(web, cfg):
+    client, hist = web
+    now = time.time()
+    own = {"checked_at": now, "level": "warning", "message": "expire dans 15 jour(s) ; dernier essai à blanc en échec",
+           "not_after": now + 15 * 86400, "days_left": 15.0, "issuer": "CN=E6,O=Let's Encrypt,C=US",
+           "names": ["odooguard.lnhc-dz.com"], "ips": [], "self_signed": False, "letsencrypt": True,
+           "timer": "inactive", "sha1": "AB" * 20, "path": "/x",
+           "last_test": {"at": now, "auto": True, "ok": False, "message": "jeton refusé"}}
+    st = {"generated_at": now, "overall": "warning", "rpo": {},
+          "components": [{"name": "certificat:odooguard", "level": "warning", "group": "monitor", "message": own["message"]}],
+          "monitor": {"collected_at": now, "storage": [], "services": [], "failed_units": {}, "certificate_self": own}}
+    with open(cfg.status_file, "w") as fh:
+        json.dump(st, fh)
+    dash = client("lea").get("/").text
+    assert "Certificat d'OdooGuard" in dash and "15 j" in dash and "minuteur inactive" in dash
+    assert "Renouveler</button>" not in dash                       # lecteur : pas de bouton
+    ada = client("ada")
+    dash = ada.get("/").text
+    assert 'hx-post="/certificat/odooguard/renouveler"' in dash and "hx-confirm=" in dash
+    tok = re.search(r'name="csrf" value="([^"]+)"', dash).group(1)
+    ada.post("/certificat/odooguard/renouveler", data={"csrf": tok, "force": "on"})
+    job = hist.jobs_recent(1)[0]
+    assert job["kind"] == "webcert-renew" and json.loads(job["params"]) == {"force": True}
+    own.update(letsencrypt=False, self_signed=True, issuer="CN=odooguard")
+    with open(cfg.status_file, "w") as fh:
+        json.dump(st, fh)
+    dash = ada.get("/").text
+    assert "Obtenir un certificat reconnu" in dash and "autosigné" in dash
+
+
+def test_self_cert_fallback_renew(cfg, tmp_path, monkeypatch):
+    from odooguard.history import History
+    hist = History(cfg.history_db)
+    crt = tmp_path / "og.crt"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "20",
+                    "-keyout", str(tmp_path / "k"), "-out", str(crt), "-subj", "/CN=odooguard.lnhc-dz.com"],
+                   check=True, capture_output=True)
+    cfg.web.certfile = str(crt)
+    real = certcheck._openssl_fields
+    monkeypatch.setattr(certcheck, "_openssl_fields", lambda der: {**real(der), "issuer": "CN=E6,O=Let's Encrypt,C=US",
+                                                                   "self_signed": False})
+    monkeypatch.setattr(certcheck, "_timer_active", lambda unit: "inactive")
+    calls = []
+
+    def helper(*args, **kw):
+        calls.append(args)
+        if args[0] == "renew":
+            raise certcheck.OdooGuardError("certbot : Failed to renew", "command")
+        return {"ok": True, "passed": True, "message": "ok"}
+    monkeypatch.setattr(certcheck, "webcert_helper", helper)
+    comp, data = certcheck.self_cert(cfg, None, hist, auto_test=True)
+    assert ("renew",) in calls and comp["level"] == "warning"
+    assert "dernier renouvellement en échec" in comp["message"] and data["last_renew"]["auto"] is True
+    n = len(calls)
+    certcheck.self_cert(cfg, None, hist, auto_test=True)
+    assert ("renew",) not in calls[n:]  # au plus une tentative toutes les 20 h

@@ -350,8 +350,14 @@ la même carte (admin) :
   essai à blanc).
 
 Le renouvellement courant reste automatique (`certbot.timer`, 30 jours avant l'échéance).
-OdooGuard alerte (type « certificat ») si l'expiration approche, si le minuteur s'arrête ou si
-l'essai à blanc échoue. **Scripts Windows** (Veeam, copie hors ligne) : passer
+**Secours** : si le certificat atteint le seuil « renouveler à » du certificat d'Odoo sans avoir
+été renouvelé (minuteur arrêté, échec), OdooGuard relance lui-même le renouvellement, au plus
+une fois toutes les 20 h. OdooGuard alerte (type « certificat ») si l'expiration approche, si
+le minuteur s'arrête, si l'essai à blanc ou le renouvellement échoue.
+
+**Tableau de bord** : carte « Certificat d'OdooGuard » (expiration, émetteur, renouvellement,
+dernier essai à blanc) avec un bouton **Renouveler** (admin, confirmation ; renouvellement
+forcé), à côté de la carte « Certificat d'Odoo ». **Scripts Windows** (Veeam, copie hors ligne) : passer
 `-Server https://odooguard.lnhc-dz.com:8443` et retirer `-CertThumbprint`, car l'empreinte
 change à chaque renouvellement (environ tous les 60 jours). La VM doit joindre
 `acme-v02.api.letsencrypt.org` et `api.cloudflare.com` en HTTPS.

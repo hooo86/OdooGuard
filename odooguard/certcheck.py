@@ -647,6 +647,16 @@ def self_cert(cfg, now: float | None = None, history=None, *, auto_test: bool = 
             last = history.kv_get(KV_SELF_TEST) or {}
             if now - float(last.get("at") or 0) >= ce.test_days * 86400:
                 self_test(cfg, history, auto=True)
+        # Secours : certbot.timer renouvelle à 30 jours ; si le certificat atteint renew_days
+        # sans l'avoir été (minuteur arrêté, échec), OdooGuard relance le renouvellement
+        # (au plus une tentative toutes les 20 h).
+        if le and auto_test and ce.auto_renew and days <= ce.renew_days:
+            last = history.kv_get(KV_SELF_RENEW) or {}
+            if now - float(last.get("at") or 0) >= RENEW_EVERY:
+                try:
+                    self_renew(cfg, history, auto=True)
+                except OdooGuardError as exc:
+                    log.warning("renouvellement automatique du certificat d'OdooGuard : %s", exc)
         data["last_renew"] = history.kv_get(KV_SELF_RENEW)
         data["last_test"] = history.kv_get(KV_SELF_TEST)
     if le and timer != "active":
@@ -654,6 +664,10 @@ def self_cert(cfg, now: float | None = None, history=None, *, auto_test: bool = 
         msg += f" ; renouvellement automatique arrêté (certbot.timer : {timer})"
     elif le:
         msg += ", renouvellement automatique par certbot"
+    lr = data.get("last_renew") or {}
+    if le and lr and not lr.get("ok") and days <= ce.renew_days:
+        level = worse(level, "warning")
+        msg += " ; dernier renouvellement en échec : " + str(lr.get("message"))[:200]
     lt = data.get("last_test") or {}
     if le and lt and not lt.get("ok"):
         level = worse(level, "warning")
