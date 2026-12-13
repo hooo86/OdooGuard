@@ -264,8 +264,9 @@ résolu », boutons de test.</p>
 <p>Tableau <strong>Quoi envoyer, et par quel canal</strong> : une ligne
 par type de notification d'OdooGuard (échec de sauvegarde, service
 OdooGuard en échec, état des sauvegardes, espace disque, service arrêté,
-connexions Odoo échouées, débit des NAS, comptes Odoo, activité Odoo
-sans groupe, rapport du test de restauration, une ligne par NAS) :</p>
+connexions Odoo échouées, connexions échouées sur 24 h, débit des NAS,
+comptes Odoo, activité Odoo sans groupe, rapport du test de
+restauration, une ligne par NAS) :</p>
 <ul>
 <li><strong>E-mail / Telegram</strong> : envoi aux destinataires
 généraux ; décocher les deux = journal système seulement ;</li>
@@ -426,9 +427,15 @@ restauration (procédure de restauration, section A10).</p>
 stockage</h2>
 <p><strong>Réglages → Surveillance</strong> : seuils d'espace disque
 (OdooGuard, serveur Odoo, NAS), services surveillés, seuil de connexions
-Odoo échouées, alerte sur les changements de comptes Odoo. Le menu
-<strong>Sécurité Odoo</strong> montre les connexions et les comptes ;
-les alertes correspondantes ont leurs propres types de notification.</p>
+Odoo échouées, alerte sur les changements de comptes Odoo.
+<strong>Connexions échouées sur 24 h</strong> : à partir du seuil (10
+par défaut, 0 = jamais), les échecs de connexion à Odoo
+<strong>et</strong> au tableau de bord OdooGuard déclenchent une
+notification de type à part « Connexions échouées », envoyée par défaut
+sur tous les canaux (Telegram compris), avec les adresses IP en cause.
+Le menu <strong>Sécurité Odoo</strong> montre les connexions et les
+comptes ; les alertes correspondantes ont leurs propres types de
+notification.</p>
 <h3 id="91-certificat-https-dodoo">9.1 Certificat HTTPS d'Odoo</h3>
 <p>Page <strong>Réglages → Certificat HTTPS</strong> (carte « Certificat
 HTTPS » sur le tableau de bord : jours restants, émetteur, mode de

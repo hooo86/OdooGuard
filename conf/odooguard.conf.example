@@ -93,6 +93,8 @@ services_local = odooguard-walreceiver.service, odooguard-web.service, odooguard
 security = yes
 failed_logins_warn = 10
 failed_logins_window = 15
+# Connexions échouées sur 24 h (Odoo + tableau de bord OdooGuard) => notification « connexions » ; 0 = jamais
+failed_logins_day = 10
 notify_accounts = yes
 keep_days = 180
 
@@ -159,7 +161,7 @@ send_resolved = yes
 
 # Envoi par type de notification (facultatif ; absent = tous les canaux activés) :
 #   route_<type> = email, telegram | email | telegram | aucun
-#   types : echec, unite, etat, stockage, services, intrusion, debit, comptes, test, nas-<nom du NAS>
+#   types : echec, unite, etat, stockage, services, intrusion, connexions, debit, comptes, test, nas-<nom du NAS>
 # route_unite = aucun
 
 [smtp]

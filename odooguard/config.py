@@ -38,6 +38,7 @@ NOTIFY_CATEGORIES = {
     "stockage": "Espace disque (OdooGuard, serveur Odoo, NAS)",
     "services": "Service arrêté (Odoo, PostgreSQL, nginx, OdooGuard...)",
     "intrusion": "Connexions Odoo échouées au-delà du seuil",
+    "connexions": "Connexions échouées sur 24 h (Odoo et tableau de bord OdooGuard) au-delà du seuil",
     "debit": "Débit des NAS : copie nettement plus lente que d'habitude (NAS ou réseau dégradé)",
     "comptes": "Comptes Odoo créés, supprimés, archivés",
     "metier": "Activité Odoo (modules, paie, factures, paiements...) sans groupe de destinataires dédié",
@@ -177,6 +178,7 @@ class MonitoringSettings:
     security: bool = True  # lecture des connexions et des comptes Odoo
     failed_logins_warn: int = 10  # échecs de connexion dans la fenêtre => avertissement
     failed_logins_window: int = 15  # minutes
+    failed_logins_day: int = 10  # échecs sur 24 h (Odoo + OdooGuard) => notification « connexions » ; 0 = aucune
     notify_accounts: bool = True  # prévenir à chaque création / suppression de compte Odoo
     keep_days: int = 180  # conservation des événements de sécurité
 
@@ -541,6 +543,7 @@ def load(path: str | None = None, *, strict_perms: bool = True) -> Config:
     m.security = r.bool("monitoring", "security", m.security)
     m.failed_logins_warn = r.int("monitoring", "failed_logins_warn", m.failed_logins_warn)
     m.failed_logins_window = r.int("monitoring", "failed_logins_window", m.failed_logins_window)
+    m.failed_logins_day = r.int("monitoring", "failed_logins_day", m.failed_logins_day)
     m.notify_accounts = r.bool("monitoring", "notify_accounts", m.notify_accounts)
     m.keep_days = r.int("monitoring", "keep_days", m.keep_days)
     if not 1 <= m.disk_warn_pct < m.disk_crit_pct <= 100:

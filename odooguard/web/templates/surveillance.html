@@ -62,6 +62,13 @@
     <label class="radio"><input type="checkbox" name="notify_accounts" {% if (form and f.notify_accounts) or (not form and m.notify_accounts) %}checked{% endif %}> Prévenir à chaque création, suppression, archivage ou réactivation de compte Odoo</label>
     <p class="small muted">Critique à partir du triple du seuil. Détail : page « Sécurité Odoo ».</p>
   </fieldset>
+  <fieldset {% if role != 'admin' %}disabled{% endif %}>
+    <legend>Connexions échouées sur 24 h</legend>
+    <label>Notifier à partir de (échecs en 24 h, Odoo et OdooGuard confondus ; 0 = jamais)
+      <input type="number" name="failed_logins_day" min="0" max="100000" value="{{ f.failed_logins_day or m.failed_logins_day }}"></label>
+    <p class="small muted">Type de notification séparé « Connexions échouées » : canaux choisis dans Réglages → Notifications
+    (par défaut tous, Telegram compris). Compte les échecs de connexion à Odoo et au tableau de bord OdooGuard.</p>
+  </fieldset>
   {% if role == 'admin' %}<div class="actions"><a href="/reglages">← Réglages</a><button type="submit" class="primary">Enregistrer</button></div>
   {% else %}<p class="small muted">Modification réservée au rôle admin.</p>{% endif %}
 </form>

@@ -442,6 +442,7 @@ def validate_monitoring(p: dict) -> dict:
             "security": bool(p.get("security")),
             "failed_logins_warn": int(num("failed_logins_warn", 1, 10000, int)),
             "failed_logins_window": int(num("failed_logins_window", 1, 1440, int)),
+            "failed_logins_day": int(num("failed_logins_day", 0, 100000, int)) if str(p.get("failed_logins_day", "")).strip() else 10,
             "notify_accounts": bool(p.get("notify_accounts")),
             "keep_days": int(num("keep_days", 7, 3650, int))}
 
@@ -453,6 +454,7 @@ def job_monitoring_save(cfg: Config, params: dict) -> dict:
         "services_local": ", ".join(v["services_local"]),
         "security": "yes" if v["security"] else "no",
         "failed_logins_warn": v["failed_logins_warn"], "failed_logins_window": v["failed_logins_window"],
+        "failed_logins_day": v["failed_logins_day"],
         "notify_accounts": "yes" if v["notify_accounts"] else "no", "keep_days": v["keep_days"]},
         comment="Surveillance - modifié depuis le tableau de bord")
     return {**v, "message": f"surveillance enregistrée (disques : {v['disk_warn_pct']:g} % / "

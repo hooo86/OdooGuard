@@ -212,6 +212,29 @@ def security_component(cfg: Config, history: History, now: float) -> dict:
     return _comp("securite:odoo", level, "Connexions Odoo échouées", msg, failed_window=n)
 
 
+def logins_component(cfg: Config, history: History, now: float) -> dict:
+    """Connexions échouées sur 24 h, Odoo et tableau de bord OdooGuard confondus
+    (catégorie de notification « connexions », distincte de l'alerte « intrusion » sur 15 min)."""
+    m = cfg.monitoring
+    day = now - 86400
+    n_odoo = history.security_count(day, "login_failed") if m.security else 0
+    web = history.web_login_failures(day)
+    n_web = sum(w["n"] for w in web)
+    total = n_odoo + n_web
+    level = "warning" if total >= m.failed_logins_day else "ok"
+    msg = f"{total} connexion(s) échouée(s) en 24 h (Odoo {n_odoo}, OdooGuard {n_web}"
+    msg += f" ; seuil {m.failed_logins_day})"
+    if level != "ok":
+        parts = []
+        if n_odoo:
+            parts.append("Odoo : " + ", ".join(f"{t['ip']} ×{t['n']}" for t in history.security_top_ips(day, limit=3)))
+        if n_web:
+            parts.append("OdooGuard : " + ", ".join(f"{w['ip']} ×{w['n']}" for w in web[:3]))
+        msg += " - " + " ; ".join(parts) + ". Détail : pages « Sécurité Odoo » et « Audit »."
+    return _comp("connexions:24h", level, "Connexions échouées (24 h)", msg,
+                 failed_odoo=n_odoo, failed_web=n_web)
+
+
 # ------------------------------------------------------------------ point d'entrée
 def collect(cfg: Config, history: History, *, query_source: bool = True,
             previous: dict | None = None) -> tuple[list[dict], dict]:
@@ -319,6 +342,8 @@ def collect(cfg: Config, history: History, *, query_source: bool = True,
         except Exception as exc:  # noqa: BLE001 - ne jamais bloquer l'état
             log.warning("certificat : %s", exc)
             comps.append(_comp(certcheck.COMPONENT, "warning", certcheck.LABEL, f"contrôle impossible : {exc}"[:300]))
+    if cfg.monitoring.failed_logins_day > 0:
+        comps.append(logins_component(cfg, history, now))
     if cfg.monitoring.security:
         comps.append(security_component(cfg, history, now))
         day = now - 86400

@@ -445,6 +445,20 @@ class History:
                 " FROM security_events WHERE ts >= ? AND kind = ? GROUP BY ip ORDER BY n DESC LIMIT ?",
                 (since, kind, limit))]
 
+    def web_login_failures(self, since: float) -> list[dict]:
+        """Échecs de connexion au tableau de bord OdooGuard (refusés ou bloqués), par adresse IP."""
+        with self._conn() as c:
+            rows = c.execute("SELECT details FROM audit WHERE ts >= ? AND action = 'web-login'"
+                             " AND outcome IN ('failed', 'blocked')", (since,)).fetchall()
+        by_ip: dict[str, int] = {}
+        for (details,) in rows:
+            try:
+                ip = str((json.loads(details or "{}") or {}).get("ip") or "?")
+            except ValueError:
+                ip = "?"
+            by_ip[ip] = by_ip.get(ip, 0) + 1
+        return [{"ip": ip, "n": n} for ip, n in sorted(by_ip.items(), key=lambda x: -x[1])]
+
     def security_purge(self, older_than: float) -> None:
         with self._conn() as c:
             c.execute("DELETE FROM security_events WHERE ts < ?", (older_than,))

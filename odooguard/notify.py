@@ -253,6 +253,8 @@ def category_of(component: str) -> str:
         return "intrusion"
     if component.startswith("certificat:"):
         return "certificat"
+    if component.startswith("connexions:"):
+        return "connexions"
     return "etat"
 
 
@@ -261,7 +263,9 @@ CATEGORY_TITLE = {"etat": ("problème(s) de sauvegarde", "sauvegardes revenues �
                   "services": ("service(s) en panne", "services revenus à la normale"),
                   "intrusion": ("alerte de sécurité Odoo", "sécurité Odoo : retour à la normale"),
                   "debit": ("baisse(s) de débit vers les NAS", "débit des copies vers les NAS revenu à la normale"),
-                  "certificat": ("certificat HTTPS d'Odoo à traiter", "certificat HTTPS d'Odoo revenu à la normale")}
+                  "certificat": ("certificat HTTPS d'Odoo à traiter", "certificat HTTPS d'Odoo revenu à la normale"),
+                  "connexions": ("alerte de connexions échouées (24 h)",
+                                 "connexions échouées sur 24 h : retour sous le seuil")}
 
 
 # ====================================================================== états

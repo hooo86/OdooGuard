@@ -133,7 +133,7 @@ filtre par famille, type, module, niveau, base, période et texte.
 
 Tableau **Quoi envoyer, et par quel canal** : une ligne par type de notification d'OdooGuard
 (échec de sauvegarde, service OdooGuard en échec, état des sauvegardes, espace disque,
-service arrêté, connexions Odoo échouées, débit des NAS, comptes Odoo, activité Odoo
+service arrêté, connexions Odoo échouées, connexions échouées sur 24 h, débit des NAS, comptes Odoo, activité Odoo
 sans groupe, rapport du test de restauration, une ligne par NAS) :
 
 - **E-mail / Telegram** : envoi aux destinataires généraux ; décocher les deux = journal
@@ -223,7 +223,10 @@ La seconde commande extrait un état et affiche la commande de restauration
 
 **Réglages → Surveillance** : seuils d'espace disque (OdooGuard, serveur Odoo, NAS),
 services surveillés, seuil de connexions Odoo échouées, alerte sur les changements de
-comptes Odoo. Le menu **Sécurité Odoo** montre les connexions et les comptes ; les
+comptes Odoo. **Connexions échouées sur 24 h** : à partir du seuil (10 par défaut, 0 = jamais),
+les échecs de connexion à Odoo **et** au tableau de bord OdooGuard déclenchent une
+notification de type à part « Connexions échouées », envoyée par défaut sur tous les canaux
+(Telegram compris), avec les adresses IP en cause. Le menu **Sécurité Odoo** montre les connexions et les comptes ; les
 alertes correspondantes ont leurs propres types de notification.
 
 ### 9.1 Certificat HTTPS d'Odoo

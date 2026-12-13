@@ -1737,7 +1737,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
 
     # ---- surveillance (seuils, services, sécurité)
     MON_FIELDS = ("disk_warn_pct", "disk_crit_pct", "services_local", "failed_logins_warn",
-                  "failed_logins_window", "keep_days")
+                  "failed_logins_window", "failed_logins_day", "keep_days")
 
     @app.get("/surveillance", response_class=HTMLResponse)
     def surveillance(request: Request):
