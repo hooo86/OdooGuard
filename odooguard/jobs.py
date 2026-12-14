@@ -292,6 +292,13 @@ def run_job(cfg: Config, history: History, job: dict) -> None:
                 safe = {k: v for k, v in params.items() if not k.endswith("_token") and k != "confirm"}
                 auditor.record(kind, str(params.get("timer") or params.get("name") or "notifications"),
                                "success", **safe)
+        elif job["kind"] == "password-self":
+            # Changement de son propre mot de passe (page « Mon profil ») : tout rôle, son compte seulement
+            from odooguard import config as config_mod
+            from odooguard import settings
+            result = settings.job_password_self(config_mod.load(cfg.path), params, job["user"])
+            log.info("%s", result["message"])
+            auditor.record("password-self", job["user"], "success")
         elif job["kind"] in ("webcert-renew", "webcert-test", "webcert-token", "webcert-obtain"):
             # Certificat Let's Encrypt du tableau de bord OdooGuard lui-même
             if not can(job["role"], "admin"):

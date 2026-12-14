@@ -142,18 +142,22 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             apply_acks(st, history)  # acquittement pris en compte tout de suite
         return st
 
-    # ---- centre de notifications (cloche en haut à droite), par utilisateur :
-    # « vu » = date de la dernière ouverture du panneau ; « vidé » = notifications masquées
-    # du panneau (le journal, page Alertes, n'est pas modifié).
-    def notif_marks(user: str) -> tuple[float, float]:
-        m = history.kv_get(f"notif_center:{user}") or {}
-        return float(m.get("seen") or 0), float(m.get("cleared") or 0)
+    # ---- centre de notifications (tiroir à droite, ouvert par la cloche), par utilisateur :
+    # « vu » = date du dernier « Tout marquer comme lu » ; non lues = notifications postérieures.
+    def notif_seen(user: str) -> float:
+        return float((history.kv_get(f"notif_center:{user}") or {}).get("seen") or 0)
 
     def notif_unread(user: str | None) -> int:
         if not user:
             return 0
-        seen, cleared = notif_marks(user)
-        return history.notifications_since(max(seen, cleared), limit=1)[1]
+        return history.notifications_since(notif_seen(user), limit=1)[1]
+
+    def monitoring_fresh() -> bool:
+        """Surveillance active = état régénéré récemment (pied de la barre latérale)."""
+        try:
+            return time.time() - os.path.getmtime(cfg.status_file) <= STALE_AFTER
+        except OSError:
+            return False
 
     def page(request: Request, name: str, **ctx) -> HTMLResponse:
         user = ctx.pop("user", None)
@@ -163,6 +167,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             request, name, status_code=status, context={"user": user, "role": role_of(user), "now_ts": time.time(),
                                                          "alerts_count": len(history.alerts_active()) if user else 0,
                                                          "notif_unread": notif_unread(user),
+                                                         "monitoring_fresh": monitoring_fresh() if user else False,
                                                          "switchover": history.kv_get("switchover") if user else None,
                             "csrf": auth.csrf_token(secret, session) if session else "", **ctx})
 
@@ -548,17 +553,29 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             return Response(status_code=200, headers={"HX-Refresh": "true"})
         return go(request, back)
 
+    NOTIF_TABS = ("all", "unread", "alerts")
+
+    def notif_drawer(request: Request, user: str, tab: str) -> HTMLResponse:
+        tab = tab if tab in NOTIF_TABS else "all"
+        seen = notif_seen(user)
+        unread = notif_unread(user)
+        total = history.notifications_since(0, limit=1)[1]
+        active = history.alerts_active()
+        if tab == "alerts":
+            notes, pinned = [], active[:30]
+        elif tab == "unread":
+            notes, pinned = history.notifications_since(seen, limit=20)[0], []
+        else:
+            notes, pinned = history.notifications_since(0, limit=12)[0], active[:4]
+        return page(request, "_notif_panel.html", user=user, tab=tab, notes=notes, total=total,
+                    unread=unread, seen=seen, pinned=pinned, active_total=len(active))
+
     @app.get("/notif-center/panel", response_class=HTMLResponse)
     def notif_panel(request: Request):
         user, redirect = login_required(request)
         if redirect:
             return redirect
-        seen, cleared = notif_marks(user)
-        notes, total = history.notifications_since(cleared, limit=12)
-        history.kv_put(f"notif_center:{user}", {"seen": time.time(), "cleared": cleared})
-        active = history.alerts_active()
-        return page(request, "_notif_panel.html", user=user, notes=notes, total=total, seen=seen,
-                    active=active[:6], active_total=len(active))
+        return notif_drawer(request, user, request.query_params.get("tab", "all"))
 
     @app.get("/notif-center/badge", response_class=HTMLResponse)
     def notif_badge(request: Request):
@@ -567,15 +584,49 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             return redirect
         return page(request, "_notif_badge.html", user=user)
 
-    @app.post("/notif-center/clear", response_class=HTMLResponse)
-    async def notif_clear(request: Request):
+    @app.post("/notif-center/seen", response_class=HTMLResponse)
+    async def notif_mark_seen(request: Request):
+        """« Tout marquer comme lu » : propre à chaque utilisateur, le journal n'est pas modifié."""
         raw = await request.form()
         user, role, err = require(request, "lecteur", raw.get("csrf", ""))
         if err:
             return err
-        now = time.time()
-        history.kv_put(f"notif_center:{user}", {"seen": now, "cleared": now})
-        return notif_panel(request)
+        history.kv_put(f"notif_center:{user}", {"seen": time.time()})
+        if not request.headers.get("HX-Request"):
+            return go(request, "/alerts")
+        return notif_drawer(request, user, str(raw.get("tab") or "all"))
+
+    # ---- profil de l'utilisateur connecté (menu en haut à droite)
+    @app.get("/profil", response_class=HTMLResponse)
+    def profil(request: Request):
+        user, role, err = require(request, "lecteur")
+        if err:
+            return err
+        return page(request, "profil.html", user=user, error=None)
+
+    @app.post("/profil/password")
+    async def profil_password(request: Request):
+        form = dict(await request.form())
+        user, role, err = require(request, "lecteur", form.get("csrf", ""))
+        if err:
+            return err
+        from odooguard import settings
+        current, pw, pw2 = form.get("current") or "", form.get("password") or "", form.get("password2") or ""
+        account = auth.read_accounts(cfg.web.users_file).get(user)
+        error = None
+        if not account or not auth.verify_password(current, account["hash"]):
+            error = "mot de passe actuel incorrect"
+        elif len(pw) < 12:
+            error = "nouveau mot de passe trop court (12 caractères minimum)"
+        elif pw != pw2:
+            error = "les deux saisies du nouveau mot de passe diffèrent"
+        elif pw == current:
+            error = "le nouveau mot de passe doit être différent de l'actuel"
+        if error:
+            history.audit("web-password-self", user, "refused", {"ip": client_ip(request), "reason": error})
+            return page(request, "profil.html", user=user, error=error, status_code=400)
+        return queue(request, user, role, "password-self",
+                     {"hash_token": settings.stash_secret(cfg, auth.hash_password(pw))}, target=f"user:{user}")
 
     @app.get("/audit", response_class=HTMLResponse)
     def audit(request: Request, actor: str = "", action: str = "", outcome: str = "", period: str = "",

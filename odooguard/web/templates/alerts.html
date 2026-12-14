@@ -12,8 +12,8 @@
   {% for a in active %}
     <tr {% if a.ack_at %}class="acked"{% endif %}><td>{{ a.key }}</td>
       <td>{{ badge(a.level) }}{% if a.ack_at %}<div class="small muted">{{ icon('check') }} acquittée par {{ a.ack_by }} le {{ fmt_time(a.ack_at) }}</div>{% endif %}</td>
-      <td>{{ fmt_time(a.first_seen) }}</td>
-      <td>{{ fmt_time(a.last_sent) }}</td><td class="num">{{ a.sent_count }}</td><td class="msg">{{ a.message }}</td>
+      <td class="nowrap">{{ fmt_time(a.first_seen) }}</td>
+      <td class="nowrap">{{ fmt_time(a.last_sent) }}</td><td class="num">{{ a.sent_count }}</td><td class="msg">{{ a.message }}</td>
       <td class="row-actions nowrap">
         {% if role in ('operateur', 'admin') %}
         <form method="post" action="/alerts/{{ 'unack' if a.ack_at else 'ack' }}" class="inline">

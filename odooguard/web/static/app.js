@@ -41,22 +41,46 @@
   });
 })();
 
-// Centre de notifications (cloche en haut à droite) : contenu chargé à l'ouverture,
-// fermeture par Échap ou clic à l'extérieur.
+// Barre haute : tiroir de notifications ancré à droite (ouvert / fermé par la cloche, état
+// mémorisé dans ce navigateur) et menu du compte (fermé par Échap ou clic à l'extérieur).
 (function () {
+  var KEY = "odooguard-notif-drawer";
+  function wide() { return !window.matchMedia || window.matchMedia("(min-width: 1024px)").matches; }
+  function remember(v) { try { localStorage.setItem(KEY, v); } catch (e) { /* sans mémorisation */ } }
+  function recalled() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
   document.addEventListener("DOMContentLoaded", function () {
-    var box = document.getElementById("notif-center");
-    if (!box) return;
-    box.addEventListener("toggle", function () {
-      if (box.open && window.htmx) {
-        window.htmx.ajax("GET", "/notif-center/panel", {target: "#notif-panel-body", swap: "innerHTML"});
-      }
-    });
+    var drawer = document.getElementById("notif-drawer");
+    var bell = document.getElementById("notif-toggle");
+    var menu = document.getElementById("user-menu");
+    function tab() {
+      var cur = drawer.querySelector('.drawer-tabs [aria-selected="true"]');
+      return cur ? cur.getAttribute("hx-get") : "/notif-center/panel";
+    }
+    function load(url) {
+      if (window.htmx) window.htmx.ajax("GET", url, {target: "#notif-drawer-body", swap: "innerHTML"});
+    }
+    function setOpen(open, keep) {
+      drawer.hidden = !open;
+      bell.setAttribute("aria-expanded", open ? "true" : "false");
+      if (keep !== false) remember(open ? "open" : "closed");
+      if (open) load(tab());
+    }
+    if (drawer && bell) {
+      bell.addEventListener("click", function () { setOpen(drawer.hidden); });
+      drawer.addEventListener("click", function (e) {
+        if (e.target.closest("#notif-close")) { setOpen(false); bell.focus(); }
+      });
+      if (wide() && recalled() === "open") setOpen(true, false);
+      window.setInterval(function () { if (!drawer.hidden && !document.hidden) load(tab()); }, 60000);
+    }
     document.addEventListener("click", function (e) {
-      if (box.open && !box.contains(e.target)) box.open = false;
+      if (menu && menu.open && !menu.contains(e.target)) menu.open = false;
+      if (drawer && !drawer.hidden && !wide() && !drawer.contains(e.target) && !bell.contains(e.target)) setOpen(false);
     });
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && box.open) { box.open = false; box.querySelector("summary").focus(); }
+      if (e.key !== "Escape") return;
+      if (menu && menu.open) { menu.open = false; menu.querySelector("summary").focus(); }
+      else if (drawer && !drawer.hidden) { setOpen(false); bell.focus(); }
     });
   });
 })();

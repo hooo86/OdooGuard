@@ -397,6 +397,20 @@ def job_user_save(cfg: Config, params: dict, actor: str) -> dict:
     return {"name": name, "role": role, "message": f"compte {name} {what} (rôle {role})"}
 
 
+def job_password_self(cfg: Config, params: dict, actor: str) -> dict:
+    """Nouveau mot de passe de l'auteur du travail (l'ancien a été vérifié par le tableau de bord)."""
+    from odooguard.web import auth
+    accounts = auth.read_accounts(cfg.web.users_file)
+    if actor not in accounts:
+        raise OdooGuardError(f"compte inconnu : {actor}", "usage")
+    new_hash = take_secret(cfg, params.get("hash_token"))
+    if not new_hash or not new_hash.startswith("pbkdf2_sha256$"):
+        raise OdooGuardError("empreinte de mot de passe absente ou invalide", "usage")
+    accounts[actor]["hash"] = new_hash
+    auth.write_accounts(cfg.web.users_file, accounts)
+    return {"name": actor, "message": f"mot de passe du compte {actor} changé"}
+
+
 def job_user_delete(cfg: Config, params: dict, actor: str) -> dict:
     from odooguard.web import auth
     name = str(params.get("name", ""))

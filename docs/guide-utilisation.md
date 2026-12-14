@@ -53,12 +53,26 @@ quand elle disparaît.
 Sous la liste, **Notifications envoyées** : chaque message, ses canaux et leur résultat
 (ok / erreur), avec filtres et suppression.
 
-**Cloche en haut à droite** (toutes les pages) : le nombre de notifications arrivées depuis
-la dernière ouverture (actualisé chaque minute). Un clic ouvre le panneau : alertes en cours
-(**Acquitter** pour un opérateur ou un admin) et dernières notifications, les nouvelles
-marquées « nouveau ». L'ouverture remet le compteur à zéro. **Vider** masque ces
-notifications du panneau pour soi seul (le journal de la page Alertes est conservé) ;
-**Tout voir** ouvre la page Alertes. Échap ou un clic à l'extérieur ferme le panneau.
+**Barre du haut** (toutes les pages) : le titre de la page et la pastille « N problème(s) en
+cours » (lien vers la page Alertes), puis, à droite, le mode clair / sombre, la cloche et le
+menu du compte.
+
+- **Cloche** : le nombre de notifications non lues (actualisé chaque minute). Un clic ouvre
+  ou ferme le **panneau de notifications ancré à droite** ; il reste ouvert d'une page à
+  l'autre (mémorisé dans le navigateur ; sur téléphone, il se superpose et se ferme par Échap
+  ou un clic à l'extérieur). Onglets **Toutes** (alertes en cours épinglées en tête, puis
+  les dernières notifications), **Non lues** et **Alertes** ; **Acquitter** pour un
+  opérateur ou un admin. Ouvrir le panneau ne marque rien comme lu : **Tout marquer comme lu**
+  remet le compteur à zéro, pour soi seul (le journal de la page Alertes est conservé).
+  « N au total » ouvre la page Alertes.
+- **Menu du compte** (initiales, nom, rôle) : **Mon profil** (identifiant, rôle et
+  changement de son propre mot de passe : mot de passe actuel, puis le nouveau deux fois,
+  12 caractères minimum ; appliqué par odooguard-jobs et tracé dans l'audit), puis, pour un
+  admin, **Préférences d'alerte** (page Notifications) et **Utilisateurs et accès**, et
+  **Déconnexion**.
+- Bas de la barre latérale : **Surveillance active** (point vert) tant que l'état est
+  régénéré, **Surveillance interrompue** (point rouge) s'il ne l'a pas été depuis plus de
+  15 minutes (vérifier odooguard-status.timer).
 
 ## 4. Tests de restauration
 

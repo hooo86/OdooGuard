@@ -184,15 +184,35 @@ suivant (5 min)</strong> : retirer ne corrige rien.</li>
 <p>Sous la liste, <strong>Notifications envoyées</strong> : chaque
 message, ses canaux et leur résultat (ok / erreur), avec filtres et
 suppression.</p>
-<p><strong>Cloche en haut à droite</strong> (toutes les pages) : le
-nombre de notifications arrivées depuis la dernière ouverture (actualisé
-chaque minute). Un clic ouvre le panneau : alertes en cours
-(<strong>Acquitter</strong> pour un opérateur ou un admin) et dernières
-notifications, les nouvelles marquées « nouveau ». L'ouverture remet le
-compteur à zéro. <strong>Vider</strong> masque ces notifications du
-panneau pour soi seul (le journal de la page Alertes est conservé) ;
-<strong>Tout voir</strong> ouvre la page Alertes. Échap ou un clic à
-l'extérieur ferme le panneau.</p>
+<p><strong>Barre du haut</strong> (toutes les pages) : le titre de la
+page et la pastille « N problème(s) en cours » (lien vers la page
+Alertes), puis, à droite, le mode clair / sombre, la cloche et le menu
+du compte.</p>
+<ul>
+<li><strong>Cloche</strong> : le nombre de notifications non lues
+(actualisé chaque minute). Un clic ouvre ou ferme le <strong>panneau de
+notifications ancré à droite</strong> ; il reste ouvert d'une page à
+l'autre (mémorisé dans le navigateur ; sur téléphone, il se superpose et
+se ferme par Échap ou un clic à l'extérieur). Onglets
+<strong>Toutes</strong> (alertes en cours épinglées en tête, puis les
+dernières notifications), <strong>Non lues</strong> et
+<strong>Alertes</strong> ; <strong>Acquitter</strong> pour un opérateur
+ou un admin. Ouvrir le panneau ne marque rien comme lu : <strong>Tout
+marquer comme lu</strong> remet le compteur à zéro, pour soi seul (le
+journal de la page Alertes est conservé). « N au total » ouvre la page
+Alertes.</li>
+<li><strong>Menu du compte</strong> (initiales, nom, rôle) : <strong>Mon
+profil</strong> (identifiant, rôle et changement de son propre mot de
+passe : mot de passe actuel, puis le nouveau deux fois, 12 caractères
+minimum ; appliqué par odooguard-jobs et tracé dans l'audit), puis, pour
+un admin, <strong>Préférences d'alerte</strong> (page Notifications) et
+<strong>Utilisateurs et accès</strong>, et
+<strong>Déconnexion</strong>.</li>
+<li>Bas de la barre latérale : <strong>Surveillance active</strong>
+(point vert) tant que l'état est régénéré, <strong>Surveillance
+interrompue</strong> (point rouge) s'il ne l'a pas été depuis plus de 15
+minutes (vérifier odooguard-status.timer).</li>
+</ul>
 <h2 id="4-tests-de-restauration">4. Tests de restauration</h2>
 <p>Chaque samedi, la base de production est restaurée sur la VM de test
 à « hier 16:00 », neutralisée, Odoo est démarré et la copie est
