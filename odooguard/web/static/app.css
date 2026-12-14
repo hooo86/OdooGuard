@@ -528,3 +528,33 @@ ol.steps { margin: 0 0 12px; padding-left: 20px; display: grid; gap: 4px; }
 .panel-action { margin: 0; }
 button.panel-btn, a.button.panel-btn { padding: 4px 12px; font-size: 13px; line-height: 18px; min-height: 0; }
 button.panel-btn .icon, a.button.panel-btn .icon { width: 16px; height: 16px; }
+
+/* ---------------------------------------------------------------- centre de notifications */
+.page-header { position: relative; }
+.page-header-inner { padding-right: 56px; }
+.notif-center { position: absolute; top: 14px; right: 20px; z-index: 30; }
+.notif-center > summary { list-style: none; position: relative; cursor: pointer; }
+.notif-center > summary::-webkit-details-marker { display: none; }
+.notif-center[open] > summary { color: var(--primary); background: var(--surface-low); }
+.notif-count { position: absolute; top: -4px; right: -6px; min-width: 18px; height: 18px; padding: 0 5px;
+  border-radius: 999px; background: var(--error); color: var(--surface-lowest); font: 700 11px/18px var(--font-body);
+  text-align: center; }
+.notif-count[hidden] { display: none; }
+.notif-panel { position: absolute; right: 0; top: 44px; width: min(400px, calc(100vw - 32px)); max-height: 70vh;
+  overflow-y: auto; background: var(--surface-lowest); border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-md, 12px); box-shadow: 0 12px 32px rgba(0, 0, 0, .18); padding: 12px 14px; }
+.notif-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+.notif-head-actions { display: flex; align-items: center; gap: 12px; font-size: 13px; }
+.notif-head-actions form, .notif-meta form { margin: 0; display: inline; }
+.notif-section h3 { margin: 10px 0 6px; font: 600 13px/18px var(--font-head); }
+.notif-list { list-style: none; margin: 0; padding: 0; }
+.notif-list li { padding: 8px 6px; border-top: 1px solid var(--outline-variant); border-radius: 6px; }
+.notif-list li.unread { background: var(--surface-low); }
+.notif-list li.acked { opacity: .7; }
+.notif-list p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.notif-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.notif-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 4px; }
+button.link-btn { background: none; border: 0; padding: 0; min-height: 0; color: var(--primary); font: inherit;
+  font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+button.link-btn:hover { background: none; color: var(--primary); }
+@media (max-width: 1023px) { .notif-center { top: 10px; right: 12px; } }

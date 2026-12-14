@@ -566,6 +566,14 @@ class History:
                              [*args, max(1, min(limit, 500)), max(0, offset)]).fetchall()
         return [dict(r) for r in rows], total
 
+    def notifications_since(self, since: float, limit: int = 10) -> tuple[list[dict], int]:
+        """Notifications postérieures à ``since``, les plus récentes d'abord : (lignes, total)."""
+        with self._conn() as c:
+            total = c.execute("SELECT count(*) FROM notifications WHERE ts > ?", (since,)).fetchone()[0]
+            rows = [dict(r) for r in c.execute(
+                "SELECT * FROM notifications WHERE ts > ? ORDER BY ts DESC LIMIT ?", (since, limit))]
+        return rows, total
+
     def notifications(self, limit: int = 50) -> list[dict]:
         with self._conn() as c:
             return [dict(r) for r in c.execute(

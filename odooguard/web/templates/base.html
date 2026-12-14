@@ -59,6 +59,13 @@
         </div>
         <div class="page-actions">{% block page_actions %}{% endblock %}</div>
       </div>
+      <details class="notif-center" id="notif-center">
+        <summary class="icon-btn notif-bell" aria-label="Notifications{% if notif_unread %} : {{ notif_unread }} nouvelle(s){% endif %}" title="Notifications">
+          {{ icon('notifications_active') }}{% include "_notif_badge.html" %}</summary>
+        <div class="notif-panel" role="dialog" aria-label="Notifications">
+          <div id="notif-panel-body"><p class="small muted">Chargement…</p></div>
+        </div>
+      </details>
     </header>
     <main>
 {% if switchover and switchover.active and user %}

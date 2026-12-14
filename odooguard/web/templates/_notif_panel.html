@@ -1,0 +1,53 @@
+{% from "_badge.html" import badge %}
+{# Panneau de la cloche : l'ouverture marque tout comme vu ; le compteur est remis à zéro (hx-swap-oob). #}
+<span id="notif-badge" class="notif-count" hx-get="/notif-center/badge" hx-trigger="every 60s" hx-swap="outerHTML"
+      hx-swap-oob="true" hidden role="status" aria-label="aucune nouvelle notification">0</span>
+<div class="notif-head">
+  <strong>Notifications</strong>
+  <div class="notif-head-actions">
+    {% if notes %}
+    <form hx-post="/notif-center/clear" hx-target="#notif-panel-body" hx-swap="innerHTML">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="link-btn" title="Masquer ces notifications du panneau (le journal, page Alertes, est conservé)">Vider</button>
+    </form>
+    {% endif %}
+    <a href="/alerts#notifications">Tout voir</a>
+  </div>
+</div>
+{% if active %}
+<section class="notif-section" aria-label="Alertes en cours">
+  <h3>Alertes en cours <span class="muted">({{ active_total }})</span></h3>
+  <ul class="notif-list">
+  {% for a in active %}
+    <li class="{{ 'acked' if a.ack_at }}">
+      <div class="notif-line">{{ badge(a.level) }}<span class="mono small">{{ a.key }}</span>
+        {% if a.ack_at %}<span class="chip">acquittée</span>{% endif %}</div>
+      <p class="small">{{ a.message|truncate(140, True, '…') }}</p>
+      <div class="notif-meta small muted">depuis le {{ fmt_time(a.first_seen)[:16] }}
+        {% if role in ('operateur', 'admin') and not a.ack_at %}
+        <form hx-post="/alerts/ack" class="inline">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="key" value="{{ a.key }}">
+          <button type="submit" class="link-btn" title="Je m'en occupe : plus de rappel tant que le niveau ne change pas">Acquitter</button>
+        </form>{% endif %}
+      </div>
+    </li>
+  {% endfor %}
+  </ul>
+  {% if active_total > active|length %}<p class="small"><a href="/alerts">+ {{ active_total - active|length }} autre(s)</a></p>{% endif %}
+</section>
+{% endif %}
+<section class="notif-section" aria-label="Dernières notifications">
+  <h3>Dernières notifications{% if total > notes|length %} <span class="muted">({{ notes|length }} sur {{ total }})</span>{% endif %}</h3>
+  {% if notes %}
+  <ul class="notif-list">
+  {% for n in notes %}
+    <li class="{{ 'unread' if n.ts > seen }}">
+      <div class="notif-line">{{ badge(n.level if n.level in ('ok', 'warning', 'critical', 'info') else 'unknown') }}
+        {% if n.ts > seen %}<span class="chip">nouveau</span>{% endif %}
+        <span class="small muted nowrap">{{ fmt_time(n.ts)[:16] }}</span></div>
+      <p class="small"><a href="/alerts?q={{ (n.title or '')[:60]|urlencode }}#notifications">{{ n.title }}</a></p>
+    </li>
+  {% endfor %}
+  </ul>
+  {% else %}<p class="small muted">Aucune notification.</p>{% endif %}
+</section>

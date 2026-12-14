@@ -53,6 +53,13 @@ quand elle disparaît.
 Sous la liste, **Notifications envoyées** : chaque message, ses canaux et leur résultat
 (ok / erreur), avec filtres et suppression.
 
+**Cloche en haut à droite** (toutes les pages) : le nombre de notifications arrivées depuis
+la dernière ouverture (actualisé chaque minute). Un clic ouvre le panneau : alertes en cours
+(**Acquitter** pour un opérateur ou un admin) et dernières notifications, les nouvelles
+marquées « nouveau ». L'ouverture remet le compteur à zéro. **Vider** masque ces
+notifications du panneau pour soi seul (le journal de la page Alertes est conservé) ;
+**Tout voir** ouvre la page Alertes. Échap ou un clic à l'extérieur ferme le panneau.
+
 ## 4. Tests de restauration
 
 Chaque samedi, la base de production est restaurée sur la VM de test à « hier 16:00 »,

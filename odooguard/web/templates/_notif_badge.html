@@ -1,0 +1,3 @@
+<span id="notif-badge" class="notif-count" hx-get="/notif-center/badge" hx-trigger="every 60s" hx-swap="outerHTML"
+      {% if not notif_unread %}hidden{% endif %} role="status"
+      aria-label="{{ notif_unread }} nouvelle(s) notification(s)">{{ notif_unread if notif_unread < 100 else '99+' }}</span>

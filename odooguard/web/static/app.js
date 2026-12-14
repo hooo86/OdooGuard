@@ -40,3 +40,23 @@
     document.querySelectorAll("svg.linechart").forEach(setup);
   });
 })();
+
+// Centre de notifications (cloche en haut à droite) : contenu chargé à l'ouverture,
+// fermeture par Échap ou clic à l'extérieur.
+(function () {
+  document.addEventListener("DOMContentLoaded", function () {
+    var box = document.getElementById("notif-center");
+    if (!box) return;
+    box.addEventListener("toggle", function () {
+      if (box.open && window.htmx) {
+        window.htmx.ajax("GET", "/notif-center/panel", {target: "#notif-panel-body", swap: "innerHTML"});
+      }
+    });
+    document.addEventListener("click", function (e) {
+      if (box.open && !box.contains(e.target)) box.open = false;
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && box.open) { box.open = false; box.querySelector("summary").focus(); }
+    });
+  });
+})();

@@ -142,6 +142,19 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             apply_acks(st, history)  # acquittement pris en compte tout de suite
         return st
 
+    # ---- centre de notifications (cloche en haut à droite), par utilisateur :
+    # « vu » = date de la dernière ouverture du panneau ; « vidé » = notifications masquées
+    # du panneau (le journal, page Alertes, n'est pas modifié).
+    def notif_marks(user: str) -> tuple[float, float]:
+        m = history.kv_get(f"notif_center:{user}") or {}
+        return float(m.get("seen") or 0), float(m.get("cleared") or 0)
+
+    def notif_unread(user: str | None) -> int:
+        if not user:
+            return 0
+        seen, cleared = notif_marks(user)
+        return history.notifications_since(max(seen, cleared), limit=1)[1]
+
     def page(request: Request, name: str, **ctx) -> HTMLResponse:
         user = ctx.pop("user", None)
         status = ctx.pop("status_code", 200)
@@ -149,6 +162,7 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         return templates.TemplateResponse(
             request, name, status_code=status, context={"user": user, "role": role_of(user), "now_ts": time.time(),
                                                          "alerts_count": len(history.alerts_active()) if user else 0,
+                                                         "notif_unread": notif_unread(user),
                                                          "switchover": history.kv_get("switchover") if user else None,
                             "csrf": auth.csrf_token(secret, session) if session else "", **ctx})
 
@@ -523,12 +537,45 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
             ids = [int(i) for i in raw.getlist("ids") if str(i).isdigit()][:500]
             n = history.notifications_delete(ids)
             history.audit("web-notifications-delete", f"{n} notification(s)", "success", {"ip": client_ip(request)})
-            return go(request, back)
-        key = str(raw.get("key") or "")[:120]
-        done = {"ack": lambda: history.alert_ack(key, user), "unack": lambda: history.alert_ack(key, None),
-                "clear": lambda: history.alert_clear(key, user)}[action]()
-        history.audit(f"web-alert-{action}", key, "success" if done else "absent", {"ip": client_ip(request)})
+        else:
+            key = str(raw.get("key") or "")[:120]
+            done = {"ack": lambda: history.alert_ack(key, user), "unack": lambda: history.alert_ack(key, None),
+                    "clear": lambda: history.alert_clear(key, user)}[action]()
+            history.audit(f"web-alert-{action}", key, "success" if done else "absent", {"ip": client_ip(request)})
+        if request.headers.get("HX-Request"):
+            # Recharge la page courante (filtres et page conservés) : une redirection vers
+            # /alerts#notifications depuis /alerts ne recharge pas (simple changement d'ancre).
+            return Response(status_code=200, headers={"HX-Refresh": "true"})
         return go(request, back)
+
+    @app.get("/notif-center/panel", response_class=HTMLResponse)
+    def notif_panel(request: Request):
+        user, redirect = login_required(request)
+        if redirect:
+            return redirect
+        seen, cleared = notif_marks(user)
+        notes, total = history.notifications_since(cleared, limit=12)
+        history.kv_put(f"notif_center:{user}", {"seen": time.time(), "cleared": cleared})
+        active = history.alerts_active()
+        return page(request, "_notif_panel.html", user=user, notes=notes, total=total, seen=seen,
+                    active=active[:6], active_total=len(active))
+
+    @app.get("/notif-center/badge", response_class=HTMLResponse)
+    def notif_badge(request: Request):
+        user, redirect = login_required(request)
+        if redirect:
+            return redirect
+        return page(request, "_notif_badge.html", user=user)
+
+    @app.post("/notif-center/clear", response_class=HTMLResponse)
+    async def notif_clear(request: Request):
+        raw = await request.form()
+        user, role, err = require(request, "lecteur", raw.get("csrf", ""))
+        if err:
+            return err
+        now = time.time()
+        history.kv_put(f"notif_center:{user}", {"seen": now, "cleared": now})
+        return notif_panel(request)
 
     @app.get("/audit", response_class=HTMLResponse)
     def audit(request: Request, actor: str = "", action: str = "", outcome: str = "", period: str = "",
