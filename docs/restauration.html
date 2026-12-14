@@ -197,7 +197,7 @@ d'incident</a></li>
 <main>
 <header class="doc">
 <h1>Procédure de restauration — Odoo du LNHC</h1>
-<p>Version du 11/12/2026 · document à imprimer et à ranger avec le pli scellé des secrets.</p>
+<p>Version du 14/12/2026 · document à imprimer et à ranger avec le pli scellé des secrets.</p>
 <div class="toolbar">
 <button type="button" onclick="window.print()">Imprimer / PDF</button>
 <button type="button" id="reset-checks">Décocher toutes les cases</button>
@@ -554,7 +554,11 @@ ou menu <strong>Restaurer</strong>.</li>
 <code>LNHC_Prod_2025</code>.</li>
 <li><strong>Instant</strong> : <em>État le plus récent</em> ou
 <strong>Instant précis</strong> (date et heure, à la seconde). La
-fenêtre possible est indiquée sous le champ.</li>
+fenêtre possible est indiquée sous le champ ; les dates hors fenêtre
+sont grisées dans le calendrier. Elle commence à la plus ancienne
+sauvegarde complète présente : juste après l'installation, elle est
+courte et s'allonge d'une semaine chaque vendredi jusqu'à la rétention
+choisie. Plus ancien : historique du NAS (section A10).</li>
 <li><strong>Destination</strong> : <em>VM de test</em> ; laisser
 <strong>Copie sous un nouveau nom, neutralisée</strong> ; nom proposé
 automatiquement (<code>LNHC_Prod_2025_copie_AAAAMMJJ_HHMM</code>) ou à

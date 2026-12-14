@@ -166,7 +166,10 @@ tests, **admin** pour remplacer une base, préparer la VM et la reprise.
 1. Bouton **Restaurer** (en haut de la page *État*) ou menu **Restaurer**.
 2. **Base à restaurer** : `LNHC_Prod_2025`.
 3. **Instant** : *État le plus récent* ou **Instant précis** (date et heure, à la seconde).
-   La fenêtre possible est indiquée sous le champ.
+   La fenêtre possible est indiquée sous le champ ; les dates hors fenêtre sont grisées
+   dans le calendrier. Elle commence à la plus ancienne sauvegarde complète présente :
+   juste après l'installation, elle est courte et s'allonge d'une semaine chaque vendredi
+   jusqu'à la rétention choisie. Plus ancien : historique du NAS (section A10).
 4. **Destination** : *VM de test* ; laisser **Copie sous un nouveau nom, neutralisée** ;
    nom proposé automatiquement (`LNHC_Prod_2025_copie_AAAAMMJJ_HHMM`) ou à saisir.
 5. **Pièces jointes** : laisser coché pour avoir aussi les fichiers joints.

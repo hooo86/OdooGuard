@@ -196,32 +196,72 @@ retiré de tous les types.
 
 ## 8. Rétention
 
-**Réglages → Rétention** (admin). Deux parties indépendantes :
+**Réglages → Rétention** (admin). Quatre rubriques : la base et les fichiers, sur OdooGuard
+et sur les NAS. Une restauration complète d'Odoo demande la base **et** le filestore
+(pièces jointes, images) du même moment : les durées doivent donc être harmonisées.
 
 **Sur OdooGuard**
-- base de données : nombre de sauvegardes complètes (une par semaine) et différentielles
-  conservées. Restauration à la seconde près depuis la plus ancienne complète : avec 3
-  complètes, 14 à 21 jours selon le jour de la semaine ;
-- fichiers : instantanés horaires, journaliers, hebdomadaires, mensuels.
+- **base de données** : nombre de sauvegardes complètes (une par semaine, le vendredi à
+  01:00) et différentielles conservées. Le journal des transactions (WAL) est copié en
+  continu : restauration **à la seconde près** depuis la plus ancienne complète. Avec
+  N complètes, la fenêtre va de N−1 à N semaines (une complète n'est supprimée qu'après
+  la réussite de la suivante) ;
+- **fichiers** (filestore, modules, configuration) : instantanés horaires, journaliers,
+  hebdomadaires, mensuels. « 48 / 15 / 0 / 0 » = un par heure sur 2 jours, puis un par
+  jour sur 15 jours, rien au-delà. 0 = ligne désactivée. Chaque ligne compte à partir
+  d'aujourd'hui, indépendamment des autres (12 mensuels = 12 mois en arrière).
 
 **Sur les NAS**
-- base de données : la copie sur le NAS est un **miroir** du dépôt d'OdooGuard (même
+- **base de données** : la copie sur le NAS est un **miroir** du dépôt d'OdooGuard (même
   rétention, restaurable directement). Pour remonter plus loin, un état de cette copie
   est enregistré **une fois par jour** et conservé « un par semaine pendant N semaines »
-  et « un par mois pendant N mois ». Chaque état permet de revenir à n'importe quel
-  instant des 2 à 3 semaines qui le précèdent ; des états hebdomadaires se chevauchent,
-  donc la couverture est continue. 0 et 0 = pas d'historique long ;
-- fichiers : instantanés conservés sur le NAS, **au moins autant** qu'OdooGuard pour
-  chaque ligne (sinon la copie horaire y remettrait ceux supprimés).
+  et « un par mois pendant M mois ». Chaque état contient lui-même la fenêtre d'OdooGuard :
+  la couverture est d'environ **N semaines + la fenêtre d'OdooGuard** (ou M mois + la
+  fenêtre), à la seconde, sans trou. 0 et 0 = pas d'historique long ;
+- **fichiers** : instantanés conservés sur le NAS, **au moins autant** qu'OdooGuard pour
+  chaque ligne (sinon la copie horaire y remettrait ceux supprimés ; la page le refuse).
 
-Exemple « 15 jours sur OdooGuard, 3 mois sur le NAS » :
+**Règles d'harmonisation**
+1. Fichiers sur OdooGuard ≥ fenêtre de la base sur OdooGuard : 5 complètes ≈ 5 semaines
+   → au moins **35 journaliers**. Sinon, au-delà, les pièces jointes ne sont plus que sur
+   le NAS (et perdues si le NAS l'est).
+2. Fichiers sur le NAS ≈ couverture de la base sur le NAS. Sinon, au-delà, la base est
+   restaurable mais sans ses pièces jointes.
 
-| Partie | Valeurs |
-|---|---|
-| OdooGuard, base | 3 complètes / 7 différentielles |
-| OdooGuard, fichiers | 48 / 15 / 0 / 0 |
-| NAS, base | 12 semaines / 0 mois |
-| NAS, fichiers | 48 / 31 / 13 / 0 |
+Réglage recommandé « 5 semaines sur OdooGuard, 3 mois sur le NAS » :
+
+| Rubrique | Valeurs | Couverture |
+|---|---|---|
+| OdooGuard, base | 5 complètes / 7 différentielles | 4 à 5 semaines, à la seconde |
+| OdooGuard, fichiers | 48 / 35 / 0 / 0 | 2 jours à l'heure, puis 5 semaines au jour |
+| NAS, base | 8 semaines / 0 mois | 8 + 5 = 13 semaines (≈ 3 mois), à la seconde |
+| NAS, fichiers | 48 / 92 / 0 / 0 | 92 jours (≈ 3 mois) au jour |
+
+Ce qui est alors restaurable, selon l'ancienneté :
+
+| Ancienneté | Base | Fichiers | Source |
+|---|---|---|---|
+| 0 à 2 jours | à la seconde | à l'heure | OdooGuard |
+| 2 jours à 5 semaines | à la seconde | au jour | OdooGuard (ou NAS) |
+| 5 semaines à 3 mois | à la seconde | au jour | NAS |
+
+Variante « un an d'archive sur le NAS » (OdooGuard inchangé) :
+
+| Rubrique | Valeurs | Couverture |
+|---|---|---|
+| NAS, base | 12 semaines / 12 mois | ≈ 13 mois, à la seconde |
+| NAS, fichiers | 48 / 92 / 26 / 12 | 3 mois au jour, 6 mois à la semaine, 12 mois au mois |
+
+Au-delà de 3 mois, le filestore restauré est alors celui de la semaine ou du mois le plus
+proche de l'instant choisi. Place à prévoir sur le NAS : à peu près une sauvegarde
+complète de la base par mois conservé, plus les pièces jointes ajoutées dans l'année.
+
+**Montée en charge après l'installation** (ou un nouveau dépôt) : les durées ci-dessus sont
+des **maximums**, atteints au fil des semaines. Le calendrier de **Restaurer → Instant
+précis** commence à la plus ancienne complète présente (les dates antérieures sont grisées) ;
+il gagne une semaine chaque vendredi, jusqu'à la (N+1)e complète, qui fait supprimer la
+première : la fenêtre glisse ensuite entre N−1 et N semaines. Il en va de même pour les
+instantanés de fichiers et l'historique du NAS.
 
 Les fichiers de sauvegarde ne changent jamais une fois écrits et sont dédupliqués : un
 état ou un instantané ne coûte que ce qui a changé. Une rétention réduite supprime
