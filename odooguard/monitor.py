@@ -285,6 +285,29 @@ def presence_summary(history: History, presence: dict, now: float) -> dict:
             "measured_at": now}
 
 
+PRESENCE_KV = "odoo_presence_live"  # dernier relevé léger (minuteur odooguard-presence, chaque minute)
+
+
+def refresh_presence(cfg: Config, history: History) -> dict:
+    """Relevé léger des seuls utilisateurs connectés (verbe « presence » de l'agent)."""
+    from odooguard.remote import Agent
+    now = time.time()
+    remote = Agent(cfg.source).call_json("presence", *cfg.databases, timeout=45)
+    if not remote.get("version"):
+        raise OdooGuardError("réponse vide de l'agent", "command")
+    summary = presence_summary(history, remote.get("presence") or {}, now)
+    history.kv_put(PRESENCE_KV, summary)
+    return summary
+
+
+def live_presence(history: History, pres: dict | None) -> dict | None:
+    """Le plus récent du relevé chaque minute et de celui du contrôle d'état (5 min)."""
+    live = history.kv_get(PRESENCE_KV) or {}
+    if live and float(live.get("measured_at") or 0) > float((pres or {}).get("measured_at") or 0):
+        return live
+    return pres
+
+
 def collect(cfg: Config, history: History, *, query_source: bool = True,
             previous: dict | None = None) -> tuple[list[dict], dict]:
     """Retourne (composants pour l'alerte, données pour le tableau de bord)."""

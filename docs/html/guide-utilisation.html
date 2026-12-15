@@ -606,16 +606,19 @@ peut acquitter l'alerte d'une adresse sans toucher aux autres. Le menu
 <strong>Sécurité Odoo</strong> montre les connexions et les comptes ;
 les alertes correspondantes ont leurs propres types de notification.</p>
 <p><strong>Utilisateurs connectés à Odoo</strong> (carte de la page
-État, relevée toutes les 5 minutes, en lecture seule) : nombre
-d'utilisateurs internes connectés, c'est-à-dire actifs ou dont un onglet
-Odoo a donné signe de vie dans les <strong>5 dernières minutes</strong>
-(un utilisateur qui vient de fermer Odoo reste donc compté jusqu'à 5
-min), <strong>en ligne</strong> (actif) ou <strong>absents</strong>
-(sans activité depuis 30 min), avec leurs noms (et leur adresse IP au
-survol) ; pic de la journée et nombre de comptes ayant ouvert une
-session dans les dernières 24 h. Les comptes portail (clients,
-fournisseurs) ne sont pas comptés. Si server01 ne répond pas, le dernier
-relevé reste affiché, marqué « ancien ».</p>
+État, relevée <strong>chaque minute</strong> par le minuteur
+<code>odooguard-presence.timer</code>, en lecture seule, en plus du
+contrôle d'état toutes les 5 minutes) : nombre d'utilisateurs internes
+connectés, c'est-à-dire actifs ou dont un onglet Odoo a donné signe de
+vie dans les <strong>2 dernières minutes</strong> avec la sonde (5
+minutes sans elle ; un utilisateur qui vient de fermer Odoo reste donc
+compté jusqu'à 2 min, et la carte peut avoir une minute de retard),
+<strong>en ligne</strong> (actif) ou <strong>absents</strong> (sans
+activité depuis 30 min), avec leurs noms (et leur adresse IP au survol)
+; pic de la journée et nombre de comptes ayant ouvert une session dans
+les dernières 24 h. Les comptes portail (clients, fournisseurs) ne sont
+pas comptés. Si server01 ne répond pas, le dernier relevé reste affiché,
+marqué « ancien ».</p>
 <p>Deux sources possibles, indiquées sous la carte :</p>
 <ul>
 <li><strong>la sonde OdooGuard</strong> (module Odoo

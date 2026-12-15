@@ -1474,3 +1474,49 @@ def test_presence_widget(cfg, monkeypatch, web):
     with open(cfg.status_file, "w", encoding="utf-8") as fh:
         json.dump(st, fh)
     assert "mise à jour de l'agent" in client("lea").get("/partials/status").text
+
+
+def test_presence_every_minute(cfg, monkeypatch, web):
+    """Relevé léger chaque minute : verbe « presence », valeur la plus récente sur la carte."""
+    from odooguard import remote
+    client, hist = web
+    calls = []
+
+    def fake(self, verb, *args, **kw):
+        calls.append((verb, args))
+        return {"version": 1, "presence": {"P": {"source": "module", "online": 4, "away": 0, "logins_24h": 9,
+                                                 "users": [{"login": "nadia", "name": "Nadia", "status": "online",
+                                                            "ip": "10.1.2.3"}]}}}
+    monkeypatch.setattr(remote.Agent, "call_json", fake)
+    s = monitor.refresh_presence(cfg, hist)
+    assert calls[0][0] == "presence" and list(calls[0][1]) == list(cfg.databases)
+    assert s["connected"] == 4 and hist.kv_get(monitor.PRESENCE_KV)["connected"] == 4
+    old = {**s, "connected": 1, "measured_at": s["measured_at"] - 240}
+    assert monitor.live_presence(hist, old)["connected"] == 4         # relevé de la minute, plus récent
+    newer = {**s, "connected": 2, "measured_at": s["measured_at"] + 10}
+    assert monitor.live_presence(hist, newer)["connected"] == 2       # contrôle d'état plus récent
+    st = {"generated_at": time.time(), "overall": "ok", "components": [], "rpo": {},
+          "monitor": {"collected_at": time.time(), "storage": [], "services": [], "failed_units": {},
+                      "presence": old}}
+    with open(cfg.status_file, "w", encoding="utf-8") as fh:
+        json.dump(st, fh)
+    html = client("lea").get("/partials/status").text
+    assert "nadia · 10.1.2.3" in html and "dans les 2 dernières minutes" in html and "Relevé chaque minute" in html
+    # agent trop ancien : message clair, code 0 (le contrôle d'état prend le relais)
+    monkeypatch.setattr(remote.Agent, "call_json",
+                        lambda self, verb, *a, **k: (_ for _ in ()).throw(OdooGuardError("verbe inconnu : presence")))
+    from odooguard import cli
+    import types
+    ctx = types.SimpleNamespace(cfg=cfg, history=hist, args=types.SimpleNamespace(json=False))
+    assert cli.cmd_presence(ctx) == 0
+
+
+def test_agent_presence_verb():
+    text = open(AGENT, encoding="utf-8").read()
+    assert "\npresence)\n" in text and 'presence_of_db "$db"' in text
+    assert text.index("presence_of_db() {") < text.index('case "$verb" in')
+    assert "interval '2 minutes'" in text                                  # sonde : fenêtre de 2 min
+    timer = open(os.path.join(os.path.dirname(AGENT), "..", "deploy", "systemd", "odooguard-presence.timer")).read()
+    assert "OnCalendar=*-*-* *:*:30" in timer
+    inst = open(os.path.join(os.path.dirname(AGENT), "..", "install", "install-phase3.sh")).read()
+    assert "enable --now odooguard-presence.timer" in inst

@@ -60,6 +60,7 @@
 #                                  connexions Odoo (journal), comptes Odoo, utilisateurs
 #                                  connectés (JSON) ;
 #                                  services : Odoo, PostgreSQL, nginx, cron, ssh + MONITOR_SERVICES
+#   presence BASE...               utilisateurs Odoo connectés seulement (JSON, lecture seule)
 #   pg-restore-cluster VER CLUSTER STANZA HORODATAGE|latest
 #   create-slot VER CLUSTER        (re)crée le slot de réplication « odooguard »
 #   db-list-test                   bases de test « ogtest_* » (JSON)          [VM de test]
@@ -315,6 +316,58 @@ cert_opt() {  # options communes : --cert=NOM --force --days=N --with-key
             *) die "option inconnue : $a" ;;
         esac
     done
+}
+
+presence_of_db() {
+    # Utilisateurs internes connectés d'une base (JSON, ou null) : connecté = activité ou signe de vie
+    # de l'onglet depuis moins de 2 min avec la sonde odooguard_presence (5 min avec la présence
+    # d'Odoo, bus_presence, plus espacée et irrégulière quand le websocket d'Odoo a des erreurs) ;
+    # parmi eux, absent = sans activité depuis 30 min. Et comptes connectés en 24 h.
+    local db="$1" probe pr='null'
+    db_exists "$db" || { printf 'null'; return; }
+    probe=$(as_pg psql -XAtq -d "$db" -c "select to_regclass('public.odooguard_presence') is not null" 2>/dev/null || true)
+    if [[ "$probe" == t ]]; then
+        pr=$(as_pg psql -XAtq -d "$db" <<'SQL' 2>/dev/null || echo 'null'
+select json_build_object(
+  'source', 'module',
+  'online', count(*) filter (where st = 'online'),
+  'away', count(*) filter (where st = 'away'),
+  'users', coalesce(json_agg(json_build_object('login', login, 'name', name, 'status', st, 'ip', ip)
+                             order by st desc, name) filter (where st <> 'offline'), '[]'),
+  'logins_24h', (select count(distinct l.create_uid) from res_users_log l join res_users lu on lu.id = l.create_uid
+                 where not lu.share and l.create_date > (now() at time zone 'utc') - interval '24 hours'))
+from (select u.login, p.name, op.ip,
+             case when greatest(op.last_http, op.last_ws) is null
+                       or greatest(op.last_http, op.last_ws) < (now() at time zone 'utc') - interval '2 minutes'
+                  then 'offline'
+                  when coalesce(op.last_activity, greatest(op.last_http, op.last_ws))
+                       < (now() at time zone 'utc') - interval '30 minutes' then 'away'
+                  else 'online' end as st
+      from odooguard_presence op join res_users u on u.id = op.user_id join res_partner p on p.id = u.partner_id
+      where u.active and not u.share) x
+SQL
+)
+    else
+        pr=$(as_pg psql -XAtq -d "$db" <<'SQL' 2>/dev/null || echo 'null'
+select json_build_object(
+  'source', 'bus',
+  'online', count(*) filter (where st = 'online'),
+  'away', count(*) filter (where st = 'away'),
+  'users', coalesce(json_agg(json_build_object('login', login, 'name', name, 'status', st)
+                             order by st desc, name) filter (where st <> 'offline'), '[]'),
+  'logins_24h', (select count(distinct l.create_uid) from res_users_log l join res_users lu on lu.id = l.create_uid
+                 where not lu.share and l.create_date > (now() at time zone 'utc') - interval '24 hours'))
+from (select u.login, p.name,
+             case when bp.last_poll is null or bp.last_poll < (now() at time zone 'utc') - interval '5 minutes'
+                  then 'offline'
+                  when bp.last_presence < (now() at time zone 'utc') - interval '30 minutes' then 'away'
+                  else 'online' end as st
+      from bus_presence bp join res_users u on u.id = bp.user_id join res_partner p on p.id = u.partner_id
+      where u.active and not u.share) x
+SQL
+)
+    fi
+    printf '%s' "${pr:-null}"
 }
 
 case "$verb" in
@@ -684,6 +737,15 @@ cert-install)
 odoo-status)
     systemctl is-active "$ODOO_SERVICE" || true
     ;;
+presence)
+    #   presence BASE [BASE...]  utilisateurs connectés seulement (relevé léger, chaque minute)
+    for db in "$@"; do valid_db "$db"; done
+    out="{\"version\": 1, \"presence\": {"; sep=""
+    for db in "$@"; do
+        out+="$sep$(json_str "$db"): $(presence_of_db "$db")"; sep=", "
+    done
+    printf '%s}}\n' "$out"
+    ;;
 monitor)
     # Surveillance (lecture seule) : disques, services, connexions Odoo, comptes Odoo.
     #   monitor CURSEUR BASE [BASE...]
@@ -713,55 +775,7 @@ SQL
         else
             u='null'
         fi
-        # Utilisateurs internes connectés : connecté = activité ou signe de vie de l'onglet depuis
-        # moins de 5 min ; parmi eux, absent = sans activité depuis 30 min. Et comptes connectés en
-        # 24 h. Source : la sonde odooguard_presence si elle est installée (fiable), sinon la
-        # présence d'Odoo (bus_presence, irrégulière quand le websocket d'Odoo a des erreurs).
-        pr='null'
-        if db_exists "$db"; then
-            probe=$(as_pg psql -XAtq -d "$db" -c "select to_regclass('public.odooguard_presence') is not null" 2>/dev/null || true)
-            if [[ "$probe" == t ]]; then
-                pr=$(as_pg psql -XAtq -d "$db" <<'SQL' 2>/dev/null || echo 'null'
-select json_build_object(
-  'source', 'module',
-  'online', count(*) filter (where st = 'online'),
-  'away', count(*) filter (where st = 'away'),
-  'users', coalesce(json_agg(json_build_object('login', login, 'name', name, 'status', st, 'ip', ip)
-                             order by st desc, name) filter (where st <> 'offline'), '[]'),
-  'logins_24h', (select count(distinct l.create_uid) from res_users_log l join res_users lu on lu.id = l.create_uid
-                 where not lu.share and l.create_date > (now() at time zone 'utc') - interval '24 hours'))
-from (select u.login, p.name, op.ip,
-             case when greatest(op.last_http, op.last_ws) is null
-                       or greatest(op.last_http, op.last_ws) < (now() at time zone 'utc') - interval '5 minutes'
-                  then 'offline'
-                  when coalesce(op.last_activity, greatest(op.last_http, op.last_ws))
-                       < (now() at time zone 'utc') - interval '30 minutes' then 'away'
-                  else 'online' end as st
-      from odooguard_presence op join res_users u on u.id = op.user_id join res_partner p on p.id = u.partner_id
-      where u.active and not u.share) x
-SQL
-)
-            else
-                pr=$(as_pg psql -XAtq -d "$db" <<'SQL' 2>/dev/null || echo 'null'
-select json_build_object(
-  'source', 'bus',
-  'online', count(*) filter (where st = 'online'),
-  'away', count(*) filter (where st = 'away'),
-  'users', coalesce(json_agg(json_build_object('login', login, 'name', name, 'status', st)
-                             order by st desc, name) filter (where st <> 'offline'), '[]'),
-  'logins_24h', (select count(distinct l.create_uid) from res_users_log l join res_users lu on lu.id = l.create_uid
-                 where not lu.share and l.create_date > (now() at time zone 'utc') - interval '24 hours'))
-from (select u.login, p.name,
-             case when bp.last_poll is null or bp.last_poll < (now() at time zone 'utc') - interval '5 minutes'
-                  then 'offline'
-                  when bp.last_presence < (now() at time zone 'utc') - interval '30 minutes' then 'away'
-                  else 'online' end as st
-      from bus_presence bp join res_users u on u.id = bp.user_id join res_partner p on p.id = u.partner_id
-      where u.active and not u.share) x
-SQL
-)
-            fi
-        fi
+        pr=$(presence_of_db "$db")
         users_json+="$sep$(json_str "$db"): ${u:-[]}"
         presence_json+="$sep$(json_str "$db"): ${pr:-null}"
         sep=", "

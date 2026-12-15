@@ -113,7 +113,8 @@
         {% endfor %}
       </ul>
       {% else %}<p class="small muted">Personne n'est connecté en ce moment.</p>{% endif %}
-      <p class="small muted">Connecté : activité ou signe de vie d'un onglet Odoo dans les 5 dernières minutes (un utilisateur qui vient de fermer Odoo reste compté jusqu'à 5 min) ; en ligne : actif ; absent : sans activité depuis 30 min. Relevé toutes les 5 minutes.
+      {% set win = 2 if pres.source == 'module' else 5 %}
+      <p class="small muted">Connecté : activité ou signe de vie d'un onglet Odoo dans les {{ win }} dernières minutes (un utilisateur qui vient de fermer Odoo reste compté jusqu'à {{ win }} min) ; en ligne : actif ; absent : sans activité depuis 30 min. Relevé chaque minute.
         {% if pres.source == 'module' %}Source : sonde OdooGuard installée dans Odoo.{% else %}Source : présence d'Odoo, irrégulière si son websocket a des erreurs ; installez le module odooguard_presence pour un compte fiable.{% endif %}</p>
       {% else %}<p class="small muted">{% if mon.remote_error %}Indisponible : serveur Odoo injoignable.{% else %}Disponible après la mise à jour de l'agent sur server01.{% endif %}</p>{% endif %}
     </article>

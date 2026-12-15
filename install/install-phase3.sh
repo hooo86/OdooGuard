@@ -53,7 +53,7 @@ for f in "$SRC"/deploy/systemd/*.service; do
         "$f" > "/etc/systemd/system/$(basename "$f")"
     chmod 644 "/etc/systemd/system/$(basename "$f")"
 done
-for u in odooguard-restore-test.timer odooguard-self-backup.timer; do
+for u in odooguard-restore-test.timer odooguard-self-backup.timer odooguard-presence.timer; do
     [[ -f /etc/systemd/system/$u ]] || install -m 644 "$SRC/deploy/systemd/$u" /etc/systemd/system/
 done
 if systemctl daemon-reload 2>/dev/null; then
@@ -74,6 +74,8 @@ if systemctl daemon-reload 2>/dev/null; then
     fi
     # Sauvegarde d'OdooGuard lui-même : activée d'office (quotidienne, légère)
     systemctl enable --now odooguard-self-backup.timer >/dev/null 2>&1 || true
+    # Utilisateurs Odoo connectés : relevé léger chaque minute (lecture seule)
+    systemctl enable --now odooguard-presence.timer >/dev/null 2>&1 || true
     echo "  odooguard-restore-test.timer installé mais NON activé :"
     echo "  l'activer après un premier test manuel réussi (docs/installation-phase3.md, étape 4)."
 else

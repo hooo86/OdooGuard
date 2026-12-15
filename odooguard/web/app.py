@@ -278,7 +278,11 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         user, redirect = login_required(request)
         if redirect:
             return redirect
-        return page(request, "_status.html", user=user, st=load_status(),
+        st = load_status()
+        if st.get("monitor") is not None:  # utilisateurs connectés : relevé de la dernière minute
+            from odooguard.monitor import live_presence
+            st["monitor"]["presence"] = live_presence(history, st["monitor"].get("presence"))
+        return page(request, "_status.html", user=user, st=st,
                     active=history.alerts_active(), speeds=nas_speeds())
 
     RUN_STATUS = {"success": "Réussie", "failed": "En échec", "running": "En cours", "queued": "En file d'attente",

@@ -619,6 +619,22 @@ def cmd_nas_history(ctx: Ctx) -> int:
     return 0
 
 
+def cmd_presence(ctx: Ctx) -> int:
+    """Relevé des utilisateurs Odoo connectés (minuteur odooguard-presence, chaque minute)."""
+    from odooguard import monitor
+    try:
+        s = monitor.refresh_presence(ctx.cfg, ctx.history)
+    except Exception as exc:  # noqa: BLE001 - le relevé complet (5 min) prend le relais
+        text = str(exc)
+        if "verbe inconnu" in text:
+            text = "agent du serveur Odoo trop ancien : le mettre à jour (verbe « presence »)"
+        print(f"utilisateurs connectés : relevé impossible ({text[:300]})")
+        return 0
+    out(ctx, s, f"{s.get('connected', 0)} connecté(s) : {s.get('online', 0)} en ligne, "
+                f"{s.get('away', 0)} absent(s) - source {s.get('source', '?')}")
+    return 0
+
+
 def cmd_self_backup(ctx: Ctx) -> int:
     """Sauvegarde d'OdooGuard lui-même (configuration, secrets sauf restic.pass, historique)."""
     from odooguard import selfbackup
@@ -912,6 +928,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-remote", action="store_true", help="ne pas interroger server01")
     s.add_argument("--rpo-report", metavar="7d", help="perte de données max. mesurée sur N jours")
     s.set_defaults(func=cmd_status)
+
+    pr = sub.add_parser("presence", help="relever les utilisateurs Odoo connectés (chaque minute)")
+    pr.add_argument("--json", action="store_true")
+    pr.set_defaults(func=cmd_presence)
 
     r = sub.add_parser("restore", help="restaurer")
     rs = r.add_subparsers(dest="what", required=True)
