@@ -87,6 +87,38 @@
     {% endif %}
   </section>
 
+  {% if mon %}{% set pres = mon.presence or {} %}
+  <section class="dash-row" aria-label="Utilisateurs connectés à Odoo">
+    <article class="card panel presence-panel">
+      <header class="panel-head">
+        <h2><a href="/securite">{{ icon('group') }}Utilisateurs connectés à Odoo</a></h2>
+        {% if pres %}<span class="mono small muted">relevé à {{ fmt_time(pres.measured_at)[11:16] }}{% if pres.stale %} · ancien (serveur Odoo injoignable){% endif %}</span>{% endif %}
+      </header>
+      {% if pres %}
+      <div class="tiles tiles-4">
+        <div class="tile"><span class="tile-label">Connectés maintenant</span><span class="tile-value">{{ pres.connected }}</span>
+          <span class="mono small muted">{{ pres.online }} en ligne · {{ pres.away }} absent{{ 's' if pres.away > 1 }}</span></div>
+        <div class="tile"><span class="tile-label">Pic aujourd'hui</span><span class="tile-value">{{ pres.peak }}</span>
+          <span class="mono small muted">{% if pres.peak_at %}à {{ fmt_time(pres.peak_at)[11:16] }}{% else %}—{% endif %}</span></div>
+        <div class="tile"><span class="tile-label">Comptes connectés en 24 h</span><span class="tile-value">{{ pres.logins_24h }}</span>
+          <span class="mono small muted">au moins une ouverture de session</span></div>
+        <div class="tile"><span class="tile-label">Base{{ 's' if pres.databases|length > 1 }}</span><span class="tile-value small-value mono">{{ pres.databases|join(', ') }}</span>
+          <span class="mono small muted">utilisateurs internes</span></div>
+      </div>
+      {% if pres.users %}
+      <ul class="presence-list" aria-label="Utilisateurs connectés">
+        {% for u in pres.users %}
+        <li class="presence-{{ u.status }}" title="{{ u.login }}{% if pres.databases|length > 1 %} · base {{ u.db }}{% endif %} · {{ 'en ligne' if u.status == 'online' else 'absent (inactif depuis 30 min)' }}">
+          <span class="dot" aria-hidden="true"></span>{{ u.name or u.login }}<span class="visually-hidden"> ({{ 'en ligne' if u.status == 'online' else 'absent' }})</span></li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="small muted">Personne n'est connecté en ce moment.</p>{% endif %}
+      <p class="small muted">En ligne : un onglet Odoo ouvert et actif ; absent : onglet ouvert sans activité depuis 30 min. Relevé toutes les 5 minutes.</p>
+      {% else %}<p class="small muted">{% if mon.remote_error %}Indisponible : serveur Odoo injoignable.{% else %}Disponible après la mise à jour de l'agent sur server01.{% endif %}</p>{% endif %}
+    </article>
+  </section>
+  {% endif %}
+
   {% if mon %}
   <section class="dash-row dash-row-5-7" aria-label="Stockage et services">
     <article class="card panel">

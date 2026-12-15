@@ -107,8 +107,9 @@ demandent de saisir le nom exact de la base visée.</p>
 <tr class="odd">
 <td><strong>État</strong></td>
 <td>état global, composants (base, WAL, fichiers, copies NAS,
-vérifications, test de restauration, sauvegarde d'OdooGuard), stockage,
-services ; perte de données possible en ce moment (RPO)</td>
+vérifications, test de restauration, sauvegarde d'OdooGuard),
+utilisateurs connectés à Odoo, stockage, services ; perte de données
+possible en ce moment (RPO)</td>
 </tr>
 <tr class="even">
 <td><strong>Sauvegardes</strong></td>
@@ -599,6 +600,17 @@ sur tous les canaux (Telegram compris), avec les adresses IP en cause.
 Le menu <strong>Sécurité Odoo</strong> montre les connexions et les
 comptes ; les alertes correspondantes ont leurs propres types de
 notification.</p>
+<p><strong>Utilisateurs connectés à Odoo</strong> (carte de la page
+État, relevée toutes les 5 minutes, en lecture seule) : nombre
+d'utilisateurs internes connectés en ce moment, <strong>en
+ligne</strong> (onglet Odoo ouvert et actif) ou <strong>absents</strong>
+(onglet ouvert, sans activité depuis 30 min), avec leurs noms ; pic de
+la journée et nombre de comptes ayant ouvert une session dans les
+dernières 24 h. Les comptes portail (clients, fournisseurs) ne sont pas
+comptés. Source : la présence tenue par Odoo (table
+<code>bus_presence</code>) et le journal des connexions
+(<code>res_users_log</code>). Si server01 ne répond pas, le dernier
+relevé reste affiché, marqué « ancien ».</p>
 <h3 id="91-certificat-https-dodoo">9.1 Certificat HTTPS d'Odoo</h3>
 <p>Page <strong>Réglages → Certificat HTTPS</strong> (carte « Certificat
 HTTPS » sur le tableau de bord : jours restants, émetteur, mode de

@@ -57,7 +57,8 @@
 #                                  de la dernière demande, clé actuelle, ou clé PEM fournie
 #                                  avec (--with-key) ; anciens gardés, nginx -t, rechargement
 #   monitor CURSEUR BASE...        surveillance, lecture seule : disques, services,
-#                                  connexions Odoo (journal), comptes Odoo (JSON) ;
+#                                  connexions Odoo (journal), comptes Odoo, utilisateurs
+#                                  connectés (JSON) ;
 #                                  services : Odoo, PostgreSQL, nginx, cron, ssh + MONITOR_SERVICES
 #   pg-restore-cluster VER CLUSTER STANZA HORODATAGE|latest
 #   create-slot VER CLUSTER        (re)crée le slot de réplication « odooguard »
@@ -692,6 +693,7 @@ monitor)
     [[ "$cursor" =~ ^(-|f:[0-9]{1,20}:[0-9]{1,20}|j:[0-9]{1,12})$ ]] || die "curseur invalide"
     for db in "$@"; do valid_db "$db"; done
     users_json="{"
+    presence_json="{"
     sep=""
     for db in "$@"; do
         if db_exists "$db"; then
@@ -711,22 +713,56 @@ SQL
         else
             u='null'
         fi
+        # Utilisateurs internes connectés (présence d'Odoo : en ligne = navigateur ouvert, interrogé
+        # il y a moins de 2 min ; absent = sans activité depuis 30 min) et comptes connectés en 24 h
+        if db_exists "$db"; then
+            pr=$(as_pg psql -XAtq -d "$db" <<'SQL' 2>/dev/null || echo 'null'
+select json_build_object(
+  'online', count(*) filter (where st = 'online'),
+  'away', count(*) filter (where st = 'away'),
+  'users', coalesce(json_agg(json_build_object('login', login, 'name', name, 'status', st)
+                             order by st desc, name) filter (where st <> 'offline'), '[]'),
+  'logins_24h', (select count(distinct l.create_uid) from res_users_log l join res_users lu on lu.id = l.create_uid
+                 where not lu.share and l.create_date > (now() at time zone 'utc') - interval '24 hours'))
+from (select u.login, p.name,
+             case when bp.last_poll is null or bp.last_poll < (now() at time zone 'utc') - interval '2 minutes'
+                  then 'offline'
+                  when bp.last_presence < (now() at time zone 'utc') - interval '30 minutes' then 'away'
+                  else 'online' end as st
+      from bus_presence bp join res_users u on u.id = bp.user_id join res_partner p on p.id = u.partner_id
+      where u.active and not u.share) x
+SQL
+)
+        else
+            pr='null'
+        fi
         users_json+="$sep$(json_str "$db"): ${u:-[]}"
+        presence_json+="$sep$(json_str "$db"): ${pr:-null}"
         sep=", "
     done
     users_json+="}"
+    presence_json+="}"
     logfile=$(sed -n 's/^[[:space:]]*logfile[[:space:]]*=[[:space:]]*//p' "$ODOO_CONF" 2>/dev/null | tail -1 | tr -d '[:space:]')
     [[ "$logfile" =~ ^(False|false|None)?$ ]] && logfile=""
     pgdata="/var/lib/postgresql"
     MONITOR_SERVICES="${MONITOR_SERVICES:-}"
     # Liste des comptes par fichier : elle dépasse vite la taille maximale d'un argument (128 Kio)
     users_file=$(mktemp /tmp/odooguard-monitor.XXXXXX)
-    trap 'rm -f "$users_file"' EXIT
+    presence_file=$(mktemp /tmp/odooguard-presence.XXXXXX)
+    trap 'rm -f "$users_file" "$presence_file"' EXIT
     printf '%s' "$users_json" > "$users_file"
-    python3 - "$cursor" "$logfile" "$ODOO_SERVICE" "$FILESTORE" "$pgdata" "$MONITOR_SERVICES" "$users_file" <<'PY'
+    printf '%s' "$presence_json" > "$presence_file"
+    python3 - "$cursor" "$logfile" "$ODOO_SERVICE" "$FILESTORE" "$pgdata" "$MONITOR_SERVICES" "$users_file" \
+        "$presence_file" <<'PY'
 import datetime as dt, json, os, re, subprocess, sys
 cursor, logfile, odoo_service, filestore, pgdata, extra_services, users_file = sys.argv[1:8]
+presence_file = sys.argv[8] if len(sys.argv) > 8 else ""
 out = {"version": 1}
+try:  # utilisateurs connectés, par base (requête faite plus haut)
+    with open(presence_file, encoding="utf-8") as fh:
+        out["presence"] = json.load(fh)
+except (OSError, ValueError):
+    out["presence"] = {}
 
 # ---- disques : systèmes de fichiers des chemins importants (sans doublon)
 disks, seen = [], set()

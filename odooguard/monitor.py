@@ -236,6 +236,25 @@ def logins_component(cfg: Config, history: History, now: float) -> dict:
 
 
 # ------------------------------------------------------------------ point d'entrée
+def presence_summary(history: History, presence: dict, now: float) -> dict:
+    """Utilisateurs Odoo connectés (relevé de l'agent, par base) : totaux, liste, pic du jour."""
+    bases = {db: p for db, p in (presence or {}).items() if isinstance(p, dict)}
+    if not bases:
+        return {}
+    online = sum(int(p.get("online") or 0) for p in bases.values())
+    away = sum(int(p.get("away") or 0) for p in bases.values())
+    users = [{**u, "db": db} for db, p in bases.items() for u in (p.get("users") or [])][:60]
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    peak = history.kv_get("odoo_presence_peak") or {}
+    if peak.get("day") != day or online + away > int(peak.get("n") or 0):  # nouveau jour ou nouveau pic
+        peak = {"day": day, "n": online + away, "at": now}
+        history.kv_put("odoo_presence_peak", peak)
+    return {"online": online, "away": away, "connected": online + away, "users": users,
+            "logins_24h": sum(int(p.get("logins_24h") or 0) for p in bases.values()),
+            "databases": sorted(bases), "peak": peak.get("n", 0), "peak_at": peak.get("at"),
+            "measured_at": now}
+
+
 def collect(cfg: Config, history: History, *, query_source: bool = True,
             previous: dict | None = None) -> tuple[list[dict], dict]:
     """Retourne (composants pour l'alerte, données pour le tableau de bord)."""
@@ -261,7 +280,7 @@ def collect(cfg: Config, history: History, *, query_source: bool = True,
     if query_source:
         from odooguard.remote import Agent
         cursor = history.kv_get("odoo_auth_cursor", "-") or "-"
-        dbs = cfg.databases if cfg.monitoring.security else []
+        dbs = cfg.databases  # comptes (sécurité) et utilisateurs connectés
         try:
             remote = Agent(cfg.source).call_json("monitor", cursor, *dbs, timeout=180)
             if not remote.get("version"):
@@ -284,6 +303,10 @@ def collect(cfg: Config, history: History, *, query_source: bool = True,
             data["services"].append(s)
         data["failed_units"][ODOO_HOST] = remote.get("failed_units", [])
         data["db_sizes"] = remote.get("db_sizes") or {}
+        try:
+            data["presence"] = presence_summary(history, remote.get("presence") or {}, now)
+        except Exception as exc:  # noqa: BLE001 - ne jamais bloquer l'état
+            log.warning("utilisateurs connectés : %s", exc)
         if cfg.monitoring.security:
             try:
                 process_auth(cfg, history, remote.get("auth") or {})
@@ -315,6 +338,8 @@ def collect(cfg: Config, history: History, *, query_source: bool = True,
             if s.get("host") == ODOO_HOST:
                 data["services"].append({**s, "stale": True})
         data["db_sizes"] = old.get("db_sizes") or {}
+        if old.get("presence"):
+            data["presence"] = {**old["presence"], "stale": True}
 
     for d in data["storage"]:
         if d.get("stale"):

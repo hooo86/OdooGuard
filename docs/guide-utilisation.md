@@ -22,7 +22,7 @@ saisir le nom exact de la base visée.
 
 | Menu | Contenu |
 |---|---|
-| **État** | état global, composants (base, WAL, fichiers, copies NAS, vérifications, test de restauration, sauvegarde d'OdooGuard), stockage, services ; perte de données possible en ce moment (RPO) |
+| **État** | état global, composants (base, WAL, fichiers, copies NAS, vérifications, test de restauration, sauvegarde d'OdooGuard), utilisateurs connectés à Odoo, stockage, services ; perte de données possible en ce moment (RPO) |
 | **Sauvegardes** | liste des sauvegardes de la base et des fichiers ; lancer une sauvegarde à la demande |
 | **Historique** | toutes les exécutions, filtrables (type, état, période), avec leur journal |
 | **Planification** | horaires de chaque sauvegarde, copie, vérification et test ; fuseau horaire |
@@ -307,6 +307,15 @@ les échecs de connexion à Odoo **et** au tableau de bord OdooGuard déclenchen
 notification de type à part « Connexions échouées », envoyée par défaut sur tous les canaux
 (Telegram compris), avec les adresses IP en cause. Le menu **Sécurité Odoo** montre les connexions et les comptes ; les
 alertes correspondantes ont leurs propres types de notification.
+
+**Utilisateurs connectés à Odoo** (carte de la page État, relevée toutes les 5 minutes,
+en lecture seule) : nombre d'utilisateurs internes connectés en ce moment, **en ligne**
+(onglet Odoo ouvert et actif) ou **absents** (onglet ouvert, sans activité depuis 30 min),
+avec leurs noms ; pic de la journée et nombre de comptes ayant ouvert une session dans les
+dernières 24 h. Les comptes portail (clients, fournisseurs) ne sont pas comptés. Source :
+la présence tenue par Odoo (table `bus_presence`) et le journal des connexions
+(`res_users_log`). Si server01 ne répond pas, le dernier relevé reste affiché, marqué
+« ancien ».
 
 ### 9.1 Certificat HTTPS d'Odoo
 

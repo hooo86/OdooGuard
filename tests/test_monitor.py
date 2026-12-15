@@ -61,6 +61,13 @@ def test_agent_monitor_reads_odoo_log_and_rotation(tmp_path):
                         str(tmp_path), "", str(f)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     assert len(json.loads(r.stdout)["users"]["P"]) == 5000
+    # Utilisateurs connectés : relus du fichier préparé par la requête de l'agent
+    pres = tmp_path / "presence.json"
+    pres.write_text(json.dumps({"P": {"online": 2, "away": 1, "users": [], "logins_24h": 4}}))
+    r = subprocess.run([sys.executable, "-I", str(script), "-", str(log), "odoo-inexistant", str(tmp_path),
+                        str(tmp_path), "", str(f), str(pres)], capture_output=True, text=True, timeout=60)
+    assert json.loads(r.stdout)["presence"]["P"]["online"] == 2
+    assert run("-")["presence"] == {}                # ancien appel sans fichier : pas d'erreur
 
 
 def test_agent_monitor_verb_validates_cursor():
@@ -1437,3 +1444,31 @@ def test_bases_list_follows_server(web, monkeypatch):
     assert "Bases du serveur Odoo" in html
     assert 'value="Copie"' in html and 'value="Ancienne"' not in html and 'value="postgres"' not in html
     assert "encore dans la dernière sauvegarde" in html and ">Ancienne<" in html
+
+
+def test_presence_widget(cfg, monkeypatch, web):
+    """Utilisateurs connectés à Odoo : relevé de l'agent, pic du jour, carte du tableau de bord."""
+    from odooguard import monitor
+    client, hist = web
+    now = time.time()
+    pres = {"P": {"online": 2, "away": 1, "logins_24h": 6,
+                  "users": [{"login": "admin", "name": "Administrateur", "status": "online"},
+                            {"login": "nadia", "name": "Nadia <RH>", "status": "online"},
+                            {"login": "ali", "name": "Ali", "status": "away"}]},
+            "Q": None}
+    s = monitor.presence_summary(hist, pres, now)
+    assert (s["connected"], s["online"], s["away"], s["logins_24h"], s["peak"]) == (3, 2, 1, 6, 3)
+    assert s["databases"] == ["P"] and s["users"][0]["db"] == "P"
+    assert monitor.presence_summary(hist, {"P": {"online": 1, "away": 0}}, now + 60)["peak"] == 3  # pic gardé
+    assert monitor.presence_summary(hist, {}, now) == {}
+    st = {"generated_at": now, "overall": "ok", "components": [], "rpo": {},
+          "monitor": {"collected_at": now, "storage": [], "services": [], "failed_units": {}, "presence": s}}
+    with open(cfg.status_file, "w", encoding="utf-8") as fh:
+        json.dump(st, fh)
+    html = client("lea").get("/partials/status").text
+    assert "Utilisateurs connectés à Odoo" in html and "Nadia &lt;RH&gt;" in html
+    assert 'class="presence-away"' in html and "2 en ligne · 1 absent" in html
+    st["monitor"]["presence"] = {}
+    with open(cfg.status_file, "w", encoding="utf-8") as fh:
+        json.dump(st, fh)
+    assert "mise à jour de l'agent" in client("lea").get("/partials/status").text
