@@ -314,15 +314,51 @@ adresse sans toucher aux autres. Le menu **Sécurité Odoo** montre les connexio
 alertes correspondantes ont leurs propres types de notification.
 
 **Utilisateurs connectés à Odoo** (carte de la page État, relevée toutes les 5 minutes,
-en lecture seule) : nombre d'utilisateurs internes connectés, c'est-à-dire dont un onglet
-Odoo a donné signe de vie dans les **5 dernières minutes** (Odoo espace ces signes de vie de
-plusieurs minutes ; un utilisateur qui vient de fermer Odoo reste donc compté jusqu'à 5 min),
-**en ligne** (actif) ou **absents** (sans activité depuis 30 min),
-avec leurs noms ; pic de la journée et nombre de comptes ayant ouvert une session dans les
-dernières 24 h. Les comptes portail (clients, fournisseurs) ne sont pas comptés. Source :
-la présence tenue par Odoo (table `bus_presence`) et le journal des connexions
-(`res_users_log`). Si server01 ne répond pas, le dernier relevé reste affiché, marqué
-« ancien ».
+en lecture seule) : nombre d'utilisateurs internes connectés, c'est-à-dire actifs ou dont un
+onglet Odoo a donné signe de vie dans les **5 dernières minutes** (un utilisateur qui vient
+de fermer Odoo reste donc compté jusqu'à 5 min), **en ligne** (actif) ou **absents** (sans
+activité depuis 30 min), avec leurs noms (et leur adresse IP au survol) ; pic de la journée
+et nombre de comptes ayant ouvert une session dans les dernières 24 h. Les comptes portail
+(clients, fournisseurs) ne sont pas comptés. Si server01 ne répond pas, le dernier relevé
+reste affiché, marqué « ancien ».
+
+Deux sources possibles, indiquées sous la carte :
+
+- **la sonde OdooGuard** (module Odoo `odooguard_presence`, recommandé) : une table à elle,
+  `odooguard_presence`, tenue à jour à chaque requête web et à chaque signe de vie de l'onglet
+  (au plus une écriture par utilisateur toutes les 30 s, sur une connexion séparée : une
+  erreur de la sonde n'interrompt jamais la requête). Elle est notée avant le code de présence
+  d'Odoo, donc fiable même quand celui-ci est en erreur ;
+- **la présence d'Odoo** (`bus_presence`), utilisée tant que le module n'est pas installé.
+  Elle devient irrégulière quand le websocket d'Odoo a des erreurs (traces
+  `_update_bus_presence` dans le journal d'Odoo) : le compteur peut alors tomber à zéro
+  alors que des utilisateurs travaillent.
+
+Le journal des connexions (`res_users_log`) donne les comptes connectés en 24 h dans les deux cas.
+
+**Installer la sonde** (d'abord sur une VM de test, puis sur server01, de préférence hors
+des heures de travail) :
+
+1. copier le module dans un dossier de modules d'Odoo (sur server01 :
+   `/usr/lib/python3/dist-packages/odoo/lnhc`) :
+
+   ```bash
+   cd /root/odooguard-src && sudo git pull && sudo cp -r odoo/odooguard_presence /usr/lib/python3/dist-packages/odoo/lnhc/ && sudo chmod -R a+rX /usr/lib/python3/dist-packages/odoo/lnhc/odooguard_presence
+   ```
+
+2. dans Odoo, en administrateur, mode développeur activé : **Applications → Mettre à jour
+   la liste des applications**, retirer le filtre « Applications », chercher
+   « OdooGuard - présence » et **Activer**. Le module n'ajoute aucun menu ni aucune vue ;
+3. vérifier, quelques minutes plus tard, que la table se remplit :
+
+   ```bash
+   sudo -u postgres psql -d LNHC_Prod_2025 -c "select user_id, last_http, last_ws, last_activity, ip from odooguard_presence order by last_activity desc limit 10"
+   ```
+
+   Au relevé suivant, la carte indique « Source : sonde OdooGuard installée dans Odoo ».
+
+Désinstaller le module (**Applications**, **Désinstaller**) supprime sa table ; OdooGuard
+revient alors de lui-même à la présence d'Odoo.
 
 ### 9.1 Certificat HTTPS d'Odoo
 

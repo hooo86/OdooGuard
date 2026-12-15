@@ -108,12 +108,13 @@
       {% if pres.users %}
       <ul class="presence-list" aria-label="Utilisateurs connectés">
         {% for u in pres.users %}
-        <li class="presence-{{ u.status }}" title="{{ u.login }}{% if pres.databases|length > 1 %} · base {{ u.db }}{% endif %} · {{ 'en ligne' if u.status == 'online' else 'absent (inactif depuis 30 min)' }}">
+        <li class="presence-{{ u.status }}" title="{{ u.login }}{% if u.ip %} · {{ u.ip }}{% endif %}{% if pres.databases|length > 1 %} · base {{ u.db }}{% endif %} · {{ 'en ligne' if u.status == 'online' else 'absent (inactif depuis 30 min)' }}">
           <span class="dot" aria-hidden="true"></span>{{ u.name or u.login }}<span class="visually-hidden"> ({{ 'en ligne' if u.status == 'online' else 'absent' }})</span></li>
         {% endfor %}
       </ul>
       {% else %}<p class="small muted">Personne n'est connecté en ce moment.</p>{% endif %}
-      <p class="small muted">Connecté : signe de vie d'un onglet Odoo dans les 5 dernières minutes (un utilisateur qui vient de fermer Odoo reste compté jusqu'à 5 min) ; en ligne : actif ; absent : sans activité depuis 30 min. Relevé toutes les 5 minutes.</p>
+      <p class="small muted">Connecté : activité ou signe de vie d'un onglet Odoo dans les 5 dernières minutes (un utilisateur qui vient de fermer Odoo reste compté jusqu'à 5 min) ; en ligne : actif ; absent : sans activité depuis 30 min. Relevé toutes les 5 minutes.
+        {% if pres.source == 'module' %}Source : sonde OdooGuard installée dans Odoo.{% else %}Source : présence d'Odoo, irrégulière si son websocket a des erreurs ; installez le module odooguard_presence pour un compte fiable.{% endif %}</p>
       {% else %}<p class="small muted">{% if mon.remote_error %}Indisponible : serveur Odoo injoignable.{% else %}Disponible après la mise à jour de l'agent sur server01.{% endif %}</p>{% endif %}
     </article>
   </section>

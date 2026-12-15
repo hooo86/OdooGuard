@@ -277,7 +277,9 @@ def presence_summary(history: History, presence: dict, now: float) -> dict:
     if peak.get("day") != day or online + away > int(peak.get("n") or 0):  # nouveau jour ou nouveau pic
         peak = {"day": day, "n": online + away, "at": now}
         history.kv_put("odoo_presence_peak", peak)
+    sources = {p.get("source") or "bus" for p in bases.values()}
     return {"online": online, "away": away, "connected": online + away, "users": users,
+            "source": sources.pop() if len(sources) == 1 else "mixte",
             "logins_24h": sum(int(p.get("logins_24h") or 0) for p in bases.values()),
             "databases": sorted(bases), "peak": peak.get("n", 0), "peak_at": peak.get("at"),
             "measured_at": now}

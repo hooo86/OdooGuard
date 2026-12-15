@@ -1451,14 +1451,15 @@ def test_presence_widget(cfg, monkeypatch, web):
     from odooguard import monitor
     client, hist = web
     now = time.time()
-    pres = {"P": {"online": 2, "away": 1, "logins_24h": 6,
-                  "users": [{"login": "admin", "name": "Administrateur", "status": "online"},
+    pres = {"P": {"online": 2, "away": 1, "logins_24h": 6, "source": "module",
+                  "users": [{"login": "admin", "name": "Administrateur", "status": "online", "ip": "192.168.8.10"},
                             {"login": "nadia", "name": "Nadia <RH>", "status": "online"},
                             {"login": "ali", "name": "Ali", "status": "away"}]},
             "Q": None}
     s = monitor.presence_summary(hist, pres, now)
     assert (s["connected"], s["online"], s["away"], s["logins_24h"], s["peak"]) == (3, 2, 1, 6, 3)
-    assert s["databases"] == ["P"] and s["users"][0]["db"] == "P"
+    assert s["databases"] == ["P"] and s["users"][0]["db"] == "P" and s["source"] == "module"
+    assert monitor.presence_summary(hist, {"P": {"online": 1}}, now)["source"] == "bus"  # ancien agent
     assert monitor.presence_summary(hist, {"P": {"online": 1, "away": 0}}, now + 60)["peak"] == 3  # pic gardé
     assert monitor.presence_summary(hist, {}, now) == {}
     st = {"generated_at": now, "overall": "ok", "components": [], "rpo": {},
@@ -1468,6 +1469,7 @@ def test_presence_widget(cfg, monkeypatch, web):
     html = client("lea").get("/partials/status").text
     assert "Utilisateurs connectés à Odoo" in html and "Nadia &lt;RH&gt;" in html
     assert 'class="presence-away"' in html and "2 en ligne · 1 absent" in html
+    assert "admin · 192.168.8.10" in html and "sonde OdooGuard installée" in html
     st["monitor"]["presence"] = {}
     with open(cfg.status_file, "w", encoding="utf-8") as fh:
         json.dump(st, fh)

@@ -607,17 +607,52 @@ peut acquitter l'alerte d'une adresse sans toucher aux autres. Le menu
 les alertes correspondantes ont leurs propres types de notification.</p>
 <p><strong>Utilisateurs connectés à Odoo</strong> (carte de la page
 État, relevée toutes les 5 minutes, en lecture seule) : nombre
-d'utilisateurs internes connectés, c'est-à-dire dont un onglet Odoo a
-donné signe de vie dans les <strong>5 dernières minutes</strong> (Odoo
-espace ces signes de vie de plusieurs minutes ; un utilisateur qui vient
-de fermer Odoo reste donc compté jusqu'à 5 min), <strong>en
-ligne</strong> (actif) ou <strong>absents</strong> (sans activité depuis
-30 min), avec leurs noms ; pic de la journée et nombre de comptes ayant
-ouvert une session dans les dernières 24 h. Les comptes portail
-(clients, fournisseurs) ne sont pas comptés. Source : la présence tenue
-par Odoo (table <code>bus_presence</code>) et le journal des connexions
-(<code>res_users_log</code>). Si server01 ne répond pas, le dernier
+d'utilisateurs internes connectés, c'est-à-dire actifs ou dont un onglet
+Odoo a donné signe de vie dans les <strong>5 dernières minutes</strong>
+(un utilisateur qui vient de fermer Odoo reste donc compté jusqu'à 5
+min), <strong>en ligne</strong> (actif) ou <strong>absents</strong>
+(sans activité depuis 30 min), avec leurs noms (et leur adresse IP au
+survol) ; pic de la journée et nombre de comptes ayant ouvert une
+session dans les dernières 24 h. Les comptes portail (clients,
+fournisseurs) ne sont pas comptés. Si server01 ne répond pas, le dernier
 relevé reste affiché, marqué « ancien ».</p>
+<p>Deux sources possibles, indiquées sous la carte :</p>
+<ul>
+<li><strong>la sonde OdooGuard</strong> (module Odoo
+<code>odooguard_presence</code>, recommandé) : une table à elle,
+<code>odooguard_presence</code>, tenue à jour à chaque requête web et à
+chaque signe de vie de l'onglet (au plus une écriture par utilisateur
+toutes les 30 s, sur une connexion séparée : une erreur de la sonde
+n'interrompt jamais la requête). Elle est notée avant le code de
+présence d'Odoo, donc fiable même quand celui-ci est en erreur ;</li>
+<li><strong>la présence d'Odoo</strong> (<code>bus_presence</code>),
+utilisée tant que le module n'est pas installé. Elle devient irrégulière
+quand le websocket d'Odoo a des erreurs (traces
+<code>_update_bus_presence</code> dans le journal d'Odoo) : le compteur
+peut alors tomber à zéro alors que des utilisateurs travaillent.</li>
+</ul>
+<p>Le journal des connexions (<code>res_users_log</code>) donne les
+comptes connectés en 24 h dans les deux cas.</p>
+<p><strong>Installer la sonde</strong> (d'abord sur une VM de test, puis
+sur server01, de préférence hors des heures de travail) :</p>
+<ol type="1">
+<li><p>copier le module dans un dossier de modules d'Odoo (sur server01
+: <code>/usr/lib/python3/dist-packages/odoo/lnhc</code>) :</p>
+<pre class="bash"><code>cd /root/odooguard-src &amp;&amp; sudo git pull &amp;&amp; sudo cp -r odoo/odooguard_presence /usr/lib/python3/dist-packages/odoo/lnhc/ &amp;&amp; sudo chmod -R a+rX /usr/lib/python3/dist-packages/odoo/lnhc/odooguard_presence</code></pre></li>
+<li><p>dans Odoo, en administrateur, mode développeur activé :
+<strong>Applications → Mettre à jour la liste des applications</strong>,
+retirer le filtre « Applications », chercher « OdooGuard - présence » et
+<strong>Activer</strong>. Le module n'ajoute aucun menu ni aucune vue
+;</p></li>
+<li><p>vérifier, quelques minutes plus tard, que la table se remplit
+:</p>
+<pre class="bash"><code>sudo -u postgres psql -d LNHC_Prod_2025 -c &quot;select user_id, last_http, last_ws, last_activity, ip from odooguard_presence order by last_activity desc limit 10&quot;</code></pre>
+<p>Au relevé suivant, la carte indique « Source : sonde OdooGuard
+installée dans Odoo ».</p></li>
+</ol>
+<p>Désinstaller le module (<strong>Applications</strong>,
+<strong>Désinstaller</strong>) supprime sa table ; OdooGuard revient
+alors de lui-même à la présence d'Odoo.</p>
 <h3 id="91-certificat-https-dodoo">9.1 Certificat HTTPS d'Odoo</h3>
 <p>Page <strong>Réglages → Certificat HTTPS</strong> (carte « Certificat
 HTTPS » sur le tableau de bord : jours restants, émetteur, mode de
