@@ -302,10 +302,15 @@ La seconde commande extrait un état et affiche la commande de restauration
 
 **Réglages → Surveillance** : seuils d'espace disque (OdooGuard, serveur Odoo, NAS),
 services surveillés, seuil de connexions Odoo échouées, alerte sur les changements de
-comptes Odoo. **Connexions échouées sur 24 h** : à partir du seuil (10 par défaut, 0 = jamais),
-les échecs de connexion à Odoo **et** au tableau de bord OdooGuard déclenchent une
-notification de type à part « Connexions échouées », envoyée par défaut sur tous les canaux
-(Telegram compris), avec les adresses IP en cause. Le menu **Sécurité Odoo** montre les connexions et les comptes ; les
+comptes Odoo. **Connexions échouées sur 24 h** : le seuil (10 par défaut, 0 = jamais)
+s'applique **à chaque adresse IP**, en additionnant ses échecs de connexion à Odoo et au
+tableau de bord OdooGuard. Chaque adresse au-delà du seuil a **sa propre alerte et son propre
+message** (type « Connexions échouées », envoyé par défaut sur tous les canaux, Telegram
+compris) : « connexions échouées répétées depuis 192.168.100.73 (24 h) », avec son nombre
+d'échecs (Odoo / OdooGuard), les comptes visés et l'heure du dernier échec. Les autres
+adresses n'y figurent pas. Quand l'adresse repasse sous le seuil (échecs plus vieux que
+24 h), son alerte se clôt (« retour sous le seuil »). On peut acquitter l'alerte d'une
+adresse sans toucher aux autres. Le menu **Sécurité Odoo** montre les connexions et les comptes ; les
 alertes correspondantes ont leurs propres types de notification.
 
 **Utilisateurs connectés à Odoo** (carte de la page État, relevée toutes les 5 minutes,

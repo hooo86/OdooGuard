@@ -64,10 +64,12 @@
   </fieldset>
   <fieldset {% if role != 'admin' %}disabled{% endif %}>
     <legend>Connexions échouées sur 24 h</legend>
-    <label>Notifier à partir de (échecs en 24 h, Odoo et OdooGuard confondus ; 0 = jamais)
+    <label>Notifier à partir de (échecs en 24 h depuis une même adresse IP, Odoo et OdooGuard réunis ; 0 = jamais)
       <input type="number" name="failed_logins_day" min="0" max="100000" value="{{ f.failed_logins_day or m.failed_logins_day }}"></label>
     <p class="small muted">Type de notification séparé « Connexions échouées » : canaux choisis dans Réglages → Notifications
-    (par défaut tous, Telegram compris). Compte les échecs de connexion à Odoo et au tableau de bord OdooGuard.</p>
+    (par défaut tous, Telegram compris). Une alerte par adresse IP au-delà du seuil : la notification ne cite que
+    cette adresse, son nombre d'échecs et les comptes visés ; les autres adresses n'y figurent pas. L'alerte se clôt
+    quand l'adresse repasse sous le seuil.</p>
   </fieldset>
   {% if role == 'admin' %}<div class="actions"><a href="/reglages">← Réglages</a><button type="submit" class="primary">Enregistrer</button></div>
   {% else %}<p class="small muted">Modification réservée au rôle admin.</p>{% endif %}

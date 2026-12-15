@@ -38,7 +38,7 @@ NOTIFY_CATEGORIES = {
     "stockage": "Espace disque (OdooGuard, serveur Odoo, NAS)",
     "services": "Service arrêté (Odoo, PostgreSQL, nginx, OdooGuard...)",
     "intrusion": "Connexions Odoo échouées au-delà du seuil",
-    "connexions": "Connexions échouées sur 24 h (Odoo et tableau de bord OdooGuard) au-delà du seuil",
+    "connexions": "Connexions échouées sur 24 h depuis une même adresse IP (Odoo et tableau de bord OdooGuard) au-delà du seuil",
     "debit": "Débit des NAS : copie nettement plus lente que d'habitude (NAS ou réseau dégradé)",
     "comptes": "Comptes Odoo créés, supprimés, archivés",
     "metier": "Activité Odoo (modules, paie, factures, paiements, comptes bancaires...) sans groupe de destinataires dédié",
@@ -178,7 +178,7 @@ class MonitoringSettings:
     security: bool = True  # lecture des connexions et des comptes Odoo
     failed_logins_warn: int = 10  # échecs de connexion dans la fenêtre => avertissement
     failed_logins_window: int = 15  # minutes
-    failed_logins_day: int = 10  # échecs sur 24 h (Odoo + OdooGuard) => notification « connexions » ; 0 = aucune
+    failed_logins_day: int = 10  # échecs sur 24 h d'une même IP (Odoo + OdooGuard) => notification « connexions » ; 0 = aucune
     notify_accounts: bool = True  # prévenir à chaque création / suppression de compte Odoo
     keep_days: int = 180  # conservation des événements de sécurité
 

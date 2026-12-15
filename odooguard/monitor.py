@@ -212,27 +212,55 @@ def security_component(cfg: Config, history: History, now: float) -> dict:
     return _comp("securite:odoo", level, "Connexions Odoo échouées", msg, failed_window=n)
 
 
-def logins_component(cfg: Config, history: History, now: float) -> dict:
-    """Connexions échouées sur 24 h, Odoo et tableau de bord OdooGuard confondus
-    (catégorie de notification « connexions », distincte de l'alerte « intrusion » sur 15 min)."""
+LOGINS_PREFIX = "connexions:ip:"
+MAX_IP_ALERTS = 20
+
+
+def _who(logins: dict, n: int = 4) -> str:
+    top = sorted(logins.items(), key=lambda x: -x[1])
+    text = ", ".join(f"{k} ×{v}" for k, v in top[:n])
+    return text + (f" et {len(top) - n} autre(s)" if len(top) > n else "")
+
+
+def logins_components(cfg: Config, history: History, now: float) -> list[dict]:
+    """Connexions échouées sur 24 h, une alerte PAR ADRESSE IP au-delà du seuil (Odoo et
+    tableau de bord OdooGuard réunis) : la notification ne cite que l'adresse en cause.
+    Catégorie « connexions », distincte de l'alerte « intrusion » sur 15 min."""
     m = cfg.monitoring
     day = now - 86400
-    n_odoo = history.security_count(day, "login_failed") if m.security else 0
-    web = history.web_login_failures(day)
-    n_web = sum(w["n"] for w in web)
-    total = n_odoo + n_web
-    level = "warning" if total >= m.failed_logins_day else "ok"
-    msg = f"{total} connexion(s) échouée(s) en 24 h (Odoo {n_odoo}, OdooGuard {n_web}"
-    msg += f" ; seuil {m.failed_logins_day})"
-    if level != "ok":
-        parts = []
-        if n_odoo:
-            parts.append("Odoo : " + ", ".join(f"{t['ip']} ×{t['n']}" for t in history.security_top_ips(day, limit=3)))
-        if n_web:
-            parts.append("OdooGuard : " + ", ".join(f"{w['ip']} ×{w['n']}" for w in web[:3]))
-        msg += " - " + " ; ".join(parts) + ". Détail : pages « Sécurité Odoo » et « Audit »."
-    return _comp("connexions:24h", level, "Connexions échouées (24 h)", msg,
-                 failed_odoo=n_odoo, failed_web=n_web)
+    odoo = {e["ip"]: e for e in history.security_failures_by_ip(day)} if m.security else {}
+    web = {e["ip"]: e for e in history.web_login_failures(day)}
+    totals = {ip: (odoo.get(ip, {}).get("n", 0), web.get(ip, {}).get("n", 0)) for ip in set(odoo) | set(web)}
+    over = sorted((ip for ip, (a, b) in totals.items() if a + b >= m.failed_logins_day),
+                  key=lambda ip: -sum(totals[ip]))[:MAX_IP_ALERTS]
+    # Adresses déjà en alerte et repassées sous le seuil : composant « ok » (alerte résolue)
+    active = [al["key"][len(LOGINS_PREFIX):] for al in history.alerts_active()
+              if al["key"].startswith(LOGINS_PREFIX)]
+    comps = []
+    for ip in over + [ip for ip in active if ip not in over]:
+        n_odoo, n_web = totals.get(ip, (0, 0))
+        total = n_odoo + n_web
+        level = "warning" if ip in over else "ok"
+        msg = f"{ip} : {total} connexion(s) échouée(s) en 24 h"
+        src = [f"Odoo {n_odoo}" if n_odoo else "", f"OdooGuard {n_web}" if n_web else ""]
+        msg += f" ({', '.join(x for x in src if x) or 'aucune'} ; seuil {m.failed_logins_day} par adresse)"
+        if level != "ok":
+            logins = {**odoo.get(ip, {}).get("logins", {})}
+            for k, v in web.get(ip, {}).get("logins", {}).items():
+                logins[f"{k} (OdooGuard)"] = v
+            last = max(odoo.get(ip, {}).get("last", 0), web.get(ip, {}).get("last", 0))
+            msg += f" - comptes visés : {_who(logins)}"
+            if last:
+                msg += f" ; dernier échec à {time.strftime('%H:%M', time.localtime(last))}"
+            msg += ". Détail : pages « Sécurité Odoo » et « Audit »."
+        comps.append(_comp(LOGINS_PREFIX + ip, level, f"Connexions échouées depuis {ip} (24 h)", msg,
+                           failed_odoo=n_odoo, failed_web=n_web, ip=ip))
+    # Ancienne alerte globale (toutes adresses confondues) : close une fois
+    old = history.alert_get("connexions:24h")
+    if old and old["resolved_at"] is None:
+        comps.append(_comp("connexions:24h", "ok", "Connexions échouées (24 h)",
+                           "remplacée par une alerte par adresse IP"))
+    return comps
 
 
 # ------------------------------------------------------------------ point d'entrée
@@ -376,7 +404,7 @@ def collect(cfg: Config, history: History, *, query_source: bool = True,
         comps.append(own[0])
         data["certificate_self"] = own[1]
     if cfg.monitoring.failed_logins_day > 0:
-        comps.append(logins_component(cfg, history, now))
+        comps += logins_components(cfg, history, now)
     if cfg.monitoring.security:
         comps.append(security_component(cfg, history, now))
         day = now - 86400

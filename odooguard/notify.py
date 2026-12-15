@@ -258,14 +258,22 @@ def category_of(component: str) -> str:
     return "etat"
 
 
+def group_of(component: str) -> str:
+    """Regroupement des alertes en messages : par catégorie, sauf les connexions échouées,
+    envoyées adresse IP par adresse IP (« connexions|1.2.3.4 »)."""
+    if component.startswith("connexions:ip:"):
+        return "connexions|" + component[len("connexions:ip:"):]
+    return category_of(component)
+
+
 CATEGORY_TITLE = {"etat": ("problème(s) de sauvegarde", "sauvegardes revenues à la normale"),
                   "stockage": ("alerte(s) d'espace disque", "espace disque revenu à la normale"),
                   "services": ("service(s) en panne", "services revenus à la normale"),
                   "intrusion": ("alerte de sécurité Odoo", "sécurité Odoo : retour à la normale"),
                   "debit": ("baisse(s) de débit vers les NAS", "débit des copies vers les NAS revenu à la normale"),
                   "certificat": ("certificat HTTPS d'Odoo à traiter", "certificat HTTPS d'Odoo revenu à la normale"),
-                  "connexions": ("alerte de connexions échouées (24 h)",
-                                 "connexions échouées sur 24 h : retour sous le seuil")}
+                  "connexions": ("adresse(s) IP en échec de connexion répété (24 h)",
+                                 "connexions échouées sur 24 h : adresse(s) revenue(s) sous le seuil")}
 
 
 # ====================================================================== états
@@ -288,7 +296,7 @@ class Alerter:
             key, level = comp["name"], comp["level"]
             if level not in LEVELS:
                 level = "warning"
-            g = grp(category_of(key))
+            g = grp(group_of(key))
             cur = self.history.alert_get(key)
             active = cur is not None and cur["resolved_at"] is None
             msg = (comp.get("message") or "")[:300]
@@ -320,11 +328,12 @@ class Alerter:
             if al["key"] not in present and al["key"] not in ("test",):
                 self.history.alert_put(al["key"], level="ok", resolved_at=self.now,
                                        message="n'est plus surveillé (suspendu ou retiré)")
-                grp(category_of(al["key"]))["ok"].append(f"{ICON['ok']} {al['key']} : n'est plus surveillé")
+                grp(group_of(al["key"]))["ok"].append(f"{ICON['ok']} {al['key']} : n'est plus surveillé")
         results = {}
-        for cat, g in groups.items():
+        for gid, g in groups.items():
             if not (g["new"] or g["rem"] or (g["ok"] and a.send_resolved)):
                 continue
+            cat, _, ip = gid.partition("|")
             parts = []
             if g["new"]:
                 parts.append("Changements :\n" + "\n".join(g["new"]))
@@ -343,7 +352,10 @@ class Alerter:
             else:
                 bad_title, ok_title = CATEGORY_TITLE[cat]
             title = f"{n_bad} {bad_title}" if n_bad else ok_title
-            results[cat] = dispatch(self.cfg, g["worst"] if n_bad else "ok", title, "\n\n".join(parts),
-                                    key="status" if cat == "etat" else f"status:{cat}",
+            if ip:  # connexions échouées : un message par adresse IP, qui ne cite qu'elle
+                title = (f"connexions échouées répétées depuis {ip} (24 h)" if n_bad
+                         else f"connexions échouées depuis {ip} : retour sous le seuil")
+            results[gid] = dispatch(self.cfg, g["worst"] if n_bad else "ok", title, "\n\n".join(parts),
+                                    key="status" if cat == "etat" else f"status:{gid}",
                                     history=self.history, category=cat)
         return results or None

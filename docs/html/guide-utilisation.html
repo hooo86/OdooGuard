@@ -592,14 +592,19 @@ stockage</h2>
 <p><strong>Réglages → Surveillance</strong> : seuils d'espace disque
 (OdooGuard, serveur Odoo, NAS), services surveillés, seuil de connexions
 Odoo échouées, alerte sur les changements de comptes Odoo.
-<strong>Connexions échouées sur 24 h</strong> : à partir du seuil (10
-par défaut, 0 = jamais), les échecs de connexion à Odoo
-<strong>et</strong> au tableau de bord OdooGuard déclenchent une
-notification de type à part « Connexions échouées », envoyée par défaut
-sur tous les canaux (Telegram compris), avec les adresses IP en cause.
-Le menu <strong>Sécurité Odoo</strong> montre les connexions et les
-comptes ; les alertes correspondantes ont leurs propres types de
-notification.</p>
+<strong>Connexions échouées sur 24 h</strong> : le seuil (10 par défaut,
+0 = jamais) s'applique <strong>à chaque adresse IP</strong>, en
+additionnant ses échecs de connexion à Odoo et au tableau de bord
+OdooGuard. Chaque adresse au-delà du seuil a <strong>sa propre alerte et
+son propre message</strong> (type « Connexions échouées », envoyé par
+défaut sur tous les canaux, Telegram compris) : « connexions échouées
+répétées depuis 192.168.100.73 (24 h) », avec son nombre d'échecs (Odoo
+/ OdooGuard), les comptes visés et l'heure du dernier échec. Les autres
+adresses n'y figurent pas. Quand l'adresse repasse sous le seuil (échecs
+plus vieux que 24 h), son alerte se clôt (« retour sous le seuil »). On
+peut acquitter l'alerte d'une adresse sans toucher aux autres. Le menu
+<strong>Sécurité Odoo</strong> montre les connexions et les comptes ;
+les alertes correspondantes ont leurs propres types de notification.</p>
 <p><strong>Utilisateurs connectés à Odoo</strong> (carte de la page
 État, relevée toutes les 5 minutes, en lecture seule) : nombre
 d'utilisateurs internes connectés en ce moment, <strong>en

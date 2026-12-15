@@ -93,7 +93,8 @@ services_local = odooguard-walreceiver.service, odooguard-web.service, odooguard
 security = yes
 failed_logins_warn = 10
 failed_logins_window = 15
-# Connexions échouées sur 24 h (Odoo + tableau de bord OdooGuard) => notification « connexions » ; 0 = jamais
+# Connexions échouées sur 24 h depuis une même adresse IP (Odoo + tableau de bord OdooGuard)
+# => notification « connexions » ne citant que cette adresse ; 0 = jamais
 failed_logins_day = 10
 notify_accounts = yes
 keep_days = 180

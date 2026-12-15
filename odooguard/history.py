@@ -446,18 +446,37 @@ class History:
                 (since, kind, limit))]
 
     def web_login_failures(self, since: float) -> list[dict]:
-        """Échecs de connexion au tableau de bord OdooGuard (refusés ou bloqués), par adresse IP."""
+        """Échecs de connexion au tableau de bord OdooGuard (refusés ou bloqués), par adresse IP :
+        nombre, dernier échec, comptes visés (compte -> nombre)."""
         with self._conn() as c:
-            rows = c.execute("SELECT details FROM audit WHERE ts >= ? AND action = 'web-login'"
+            rows = c.execute("SELECT ts, target, details FROM audit WHERE ts >= ? AND action = 'web-login'"
                              " AND outcome IN ('failed', 'blocked')", (since,)).fetchall()
-        by_ip: dict[str, int] = {}
-        for (details,) in rows:
+        by_ip: dict[str, dict] = {}
+        for ts, target, details in rows:
             try:
                 ip = str((json.loads(details or "{}") or {}).get("ip") or "?")
             except ValueError:
                 ip = "?"
-            by_ip[ip] = by_ip.get(ip, 0) + 1
-        return [{"ip": ip, "n": n} for ip, n in sorted(by_ip.items(), key=lambda x: -x[1])]
+            e = by_ip.setdefault(ip, {"ip": ip, "n": 0, "last": 0.0, "logins": {}})
+            e["n"] += 1
+            e["last"] = max(e["last"], ts or 0)
+            login = str(target or "?")[:60]
+            e["logins"][login] = e["logins"].get(login, 0) + 1
+        return sorted(by_ip.values(), key=lambda x: -x["n"])
+
+    def security_failures_by_ip(self, since: float) -> list[dict]:
+        """Échecs de connexion à Odoo par adresse IP : nombre, dernier échec, comptes visés."""
+        with self._conn() as c:
+            rows = c.execute("SELECT ip, login, count(*), max(ts) FROM security_events WHERE ts >= ?"
+                             " AND kind = 'login_failed' GROUP BY ip, login", (since,)).fetchall()
+        by_ip: dict[str, dict] = {}
+        for ip, login, n, last in rows:
+            ip = ip or "?"
+            e = by_ip.setdefault(ip, {"ip": ip, "n": 0, "last": 0.0, "logins": {}})
+            e["n"] += n
+            e["last"] = max(e["last"], last or 0)
+            e["logins"][str(login or "?")[:60]] = n
+        return sorted(by_ip.values(), key=lambda x: -x["n"])
 
     def security_purge(self, older_than: float) -> None:
         with self._conn() as c:
