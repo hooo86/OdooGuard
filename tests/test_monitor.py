@@ -1477,7 +1477,7 @@ def test_presence_widget(cfg, monkeypatch, web):
 
 
 def test_presence_every_minute(cfg, monkeypatch, web):
-    """Relevé léger chaque minute : verbe « presence », valeur la plus récente sur la carte."""
+    """Relevé léger toutes les 30 s : verbe « presence », valeur la plus récente sur la carte."""
     from odooguard import remote
     client, hist = web
     calls = []
@@ -1501,7 +1501,11 @@ def test_presence_every_minute(cfg, monkeypatch, web):
     with open(cfg.status_file, "w", encoding="utf-8") as fh:
         json.dump(st, fh)
     html = client("lea").get("/partials/status").text
-    assert "nadia · 10.1.2.3" in html and "dans les 2 dernières minutes" in html and "Relevé chaque minute" in html
+    assert "nadia · 10.1.2.3" in html and "dans les 2 dernières minutes" in html and "toutes les 30 secondes" in html
+    assert 'hx-get="/partials/presence" hx-trigger="every 30s"' in html
+    card = client("lea").get("/partials/presence").text                # carte seule, rechargée à part
+    assert card.lstrip().startswith("{#") is False and 'id="presence-card"' in card and "nadia · 10.1.2.3" in card
+    assert 'id="status"' not in card
     # agent trop ancien : message clair, code 0 (le contrôle d'état prend le relais)
     monkeypatch.setattr(remote.Agent, "call_json",
                         lambda self, verb, *a, **k: (_ for _ in ()).throw(OdooGuardError("verbe inconnu : presence")))
@@ -1517,6 +1521,7 @@ def test_agent_presence_verb():
     assert text.index("presence_of_db() {") < text.index('case "$verb" in')
     assert "interval '2 minutes'" in text                                  # sonde : fenêtre de 2 min
     timer = open(os.path.join(os.path.dirname(AGENT), "..", "deploy", "systemd", "odooguard-presence.timer")).read()
-    assert "OnCalendar=*-*-* *:*:30" in timer
+    assert "OnCalendar=*-*-* *:*:00/30" in timer
     inst = open(os.path.join(os.path.dirname(AGENT), "..", "install", "install-phase3.sh")).read()
-    assert "enable --now odooguard-presence.timer" in inst
+    assert 'install -m 644 "$SRC/deploy/systemd/odooguard-presence.timer"' in inst
+    assert "restart odooguard-presence.timer" in inst

@@ -285,6 +285,19 @@ def create_app(cfg: Config, history: History | None = None) -> FastAPI:
         return page(request, "_status.html", user=user, st=st,
                     active=history.alerts_active(), speeds=nas_speeds())
 
+    @app.get("/partials/presence", response_class=HTMLResponse)
+    def partial_presence(request: Request):
+        """Carte des utilisateurs connectés seule (rechargée toutes les 30 s)."""
+        user, redirect = login_required(request)
+        if redirect:
+            return redirect
+        mon = load_status().get("monitor")
+        if mon is None:
+            return HTMLResponse("")
+        from odooguard.monitor import live_presence
+        pres = live_presence(history, mon.get("presence")) or {}
+        return page(request, "_presence.html", user=user, mon=mon, pres=pres)
+
     RUN_STATUS = {"success": "Réussie", "failed": "En échec", "running": "En cours", "queued": "En file d'attente",
                   "interrupted": "Interrompue"}
 

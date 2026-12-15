@@ -620,7 +620,7 @@ def cmd_nas_history(ctx: Ctx) -> int:
 
 
 def cmd_presence(ctx: Ctx) -> int:
-    """Relevé des utilisateurs Odoo connectés (minuteur odooguard-presence, chaque minute)."""
+    """Relevé des utilisateurs Odoo connectés (minuteur odooguard-presence, toutes les 30 s)."""
     from odooguard import monitor
     try:
         s = monitor.refresh_presence(ctx.cfg, ctx.history)
@@ -929,7 +929,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--rpo-report", metavar="7d", help="perte de données max. mesurée sur N jours")
     s.set_defaults(func=cmd_status)
 
-    pr = sub.add_parser("presence", help="relever les utilisateurs Odoo connectés (chaque minute)")
+    pr = sub.add_parser("presence", help="relever les utilisateurs Odoo connectés (toutes les 30 s)")
     pr.add_argument("--json", action="store_true")
     pr.set_defaults(func=cmd_presence)
 

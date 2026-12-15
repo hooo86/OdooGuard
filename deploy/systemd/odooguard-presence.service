@@ -1,4 +1,4 @@
-# Relevé léger des utilisateurs connectés à Odoo (carte de la page État), chaque minute.
+# Relevé léger des utilisateurs connectés à Odoo (carte de la page État), toutes les 30 secondes.
 # Lecture seule sur server01 (verbe « presence » de l'agent) ; un échec est sans effet :
 # le contrôle d'état (5 min) relève aussi la présence.
 [Unit]
@@ -11,5 +11,5 @@ Group=odooguard
 RuntimeDirectory=odooguard
 RuntimeDirectoryPreserve=yes
 ExecStart=/usr/local/bin/odooguard presence
-TimeoutStartSec=55s
+TimeoutStartSec=28s
 Nice=5

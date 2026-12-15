@@ -738,7 +738,7 @@ odoo-status)
     systemctl is-active "$ODOO_SERVICE" || true
     ;;
 presence)
-    #   presence BASE [BASE...]  utilisateurs connectés seulement (relevé léger, chaque minute)
+    #   presence BASE [BASE...]  utilisateurs connectés seulement (relevé léger, toutes les 30 s)
     for db in "$@"; do valid_db "$db"; done
     out="{\"version\": 1, \"presence\": {"; sep=""
     for db in "$@"; do

@@ -313,12 +313,12 @@ adresses n'y figurent pas. Quand l'adresse repasse sous le seuil (échecs plus v
 adresse sans toucher aux autres. Le menu **Sécurité Odoo** montre les connexions et les comptes ; les
 alertes correspondantes ont leurs propres types de notification.
 
-**Utilisateurs connectés à Odoo** (carte de la page État, relevée **chaque minute** par le
-minuteur `odooguard-presence.timer`, en lecture seule, en plus du contrôle d'état toutes les
-5 minutes) : nombre d'utilisateurs internes connectés, c'est-à-dire actifs ou dont un onglet
+**Utilisateurs connectés à Odoo** (carte de la page État, relevée **toutes les 30 secondes**
+par le minuteur `odooguard-presence.timer`, en lecture seule, en plus du contrôle d'état toutes
+les 5 minutes ; la carte se recharge seule toutes les 30 secondes, sans recharger la page) : nombre d'utilisateurs internes connectés, c'est-à-dire actifs ou dont un onglet
 Odoo a donné signe de vie dans les **2 dernières minutes** avec la sonde (5 minutes sans
 elle ; un utilisateur qui vient de fermer Odoo reste donc compté jusqu'à 2 min, et la carte
-peut avoir une minute de retard), **en ligne** (actif) ou **absents** (sans
+peut avoir jusqu'à une minute de retard), **en ligne** (actif) ou **absents** (sans
 activité depuis 30 min), avec leurs noms (et leur adresse IP au survol) ; pic de la journée
 et nombre de comptes ayant ouvert une session dans les dernières 24 h. Les comptes portail
 (clients, fournisseurs) ne sont pas comptés. Si server01 ne répond pas, le dernier relevé
