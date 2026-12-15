@@ -12,15 +12,20 @@ réduire, supprimer sur server01 les bases devenues inutiles (copies, essais).</
 <form method="post" action="/bases/save" class="card wizard">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <fieldset {% if role != 'admin' %}disabled{% endif %}>
-    <legend>Bases présentes dans la dernière sauvegarde</legend>
     {% set sz = (db_sizes or {}).get('sizes') or {} %}
-    {% set listed = (found + current)|unique|list %}
+    {% set system = ['postgres', 'template0', 'template1'] %}
+    {# Liste réelle du serveur quand l'agent répond ; sinon, celle de la dernière sauvegarde #}
+    {% set on_server = sz|reject('in', system)|list %}
+    <legend>{{ "Bases du serveur Odoo" if sz else "Bases présentes dans la dernière sauvegarde" }}</legend>
+    {% set listed = ((on_server if sz else found) + current)|unique|list %}
     {% for db in listed %}
     <label class="radio"><input type="checkbox" name="db" value="{{ db }}" {% if db in current %}checked{% endif %}>
-      <span class="mono">{{ db }}</span>{% if db in sz %} <span class="db-size">{{ fmt_size(sz[db]) }}</span>{% endif %}{% if db not in found and found %} <span class="small muted">(absente de la dernière sauvegarde)</span>{% endif %}</label>
+      <span class="mono">{{ db }}</span>{% if db in sz %} <span class="db-size">{{ fmt_size(sz[db]) }}</span>{% endif %}
+      {%- if sz and db not in sz %} <span class="small muted">(absente du serveur)</span>
+      {%- elif found and db not in found %} <span class="small muted">(pas encore dans une sauvegarde)</span>{% endif %}</label>
     {% endfor %}
     {% if db_sizes and db_sizes.total %}<p class="small muted">Taille totale de l'instance PostgreSQL (volume d'une sauvegarde complète, avant compression) : <strong>{{ fmt_size(db_sizes.total) }}</strong>.
-      {% set others = sz|reject('in', listed)|list %}{% if others %}Autres bases du serveur : {% for o in others %}<span class="mono">{{ o }}</span> {{ fmt_size(sz[o]) }}{{ ', ' if not loop.last }}{% endfor %}.{% endif %}</p>
+      {% set gone = found|reject('in', sz)|list %}{% if gone %}Supprimées du serveur mais encore dans la dernière sauvegarde (restaurables tant qu'elle est conservée) : {% for o in gone %}<span class="mono">{{ o }}</span>{{ ', ' if not loop.last }}{% endfor %}.{% endif %}</p>
     {% elif db_sizes and db_sizes.error %}<p class="small muted">Tailles des bases indisponibles : {{ db_sizes.error }}</p>{% endif %}
     {% if found_err %}<p class="small muted">Liste de la dernière sauvegarde indisponible : {{ found_err }}</p>{% endif %}
     <label>Autre base (nom exact, séparées par des virgules) <input name="other" value=""></label>
@@ -29,7 +34,7 @@ réduire, supprimer sur server01 les bases devenues inutiles (copies, essais).</
   {% else %}<p class="small muted">Modification réservée au rôle admin.</p>{% endif %}
 </form>
 
-{% set droppable = sz|reject('in', current)|reject('in', ['postgres', 'template0', 'template1'])|list %}
+{% set droppable = on_server|reject('in', current)|list %}
 {% if droppable %}
 <section class="card wizard">
   <h2>Bases inutiles sur server01</h2>
@@ -42,7 +47,7 @@ réduire, supprimer sur server01 les bases devenues inutiles (copies, essais).</
     <tbody>
     {% for db in droppable %}
     <tr>
-      <td class="mono">{{ db }}{% if found and db not in found %} <span class="small muted">(absente de la dernière sauvegarde : suppression refusée)</span>{% endif %}</td>
+      <td class="mono">{{ db }}{% if found and db not in found %} <span class="small muted">(pas encore dans une sauvegarde : suppression refusée)</span>{% endif %}</td>
       <td>{{ fmt_size(sz[db]) }}</td>
       <td>{% if role == 'admin' %}
         <details class="remove"><summary>Supprimer</summary>

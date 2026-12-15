@@ -336,7 +336,8 @@ def test_bases_page_sizes(web, monkeypatch):
                                          {"name": "postgres", "bytes": 8 * 1024 ** 2}]} if verb == "db-sizes" else {})
     html = client("ada").get("/bases").text
     assert '60.0 Gio' in html and '20.0 Gio' in html and '85.0 Gio' in html
-    assert 'Autres bases du serveur' in html and '>postgres<' in html
+    # bases réelles du serveur cochables ; bases système (postgres...) jamais proposées
+    assert 'value="Copie"' in html and 'value="postgres"' not in html and "Bases du serveur Odoo" in html
 
 
 def test_bases_page_sizes_unavailable(web, monkeypatch):
@@ -1418,3 +1419,21 @@ def test_drop_unused_reader_forbidden(web, monkeypatch):
     tok = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
     lea.post("/bases/supprimer", data={"csrf": tok, "db": "Copie", "confirm": "Copie"})
     assert not hist.jobs_recent(1)
+
+
+def test_bases_list_follows_server(web, monkeypatch):
+    """Une base supprimée du serveur ne figure plus dans la liste, même si la dernière
+    sauvegarde la contient encore ; elle est signalée comme restaurable."""
+    client, _ = web
+    from odooguard import pg
+    monkeypatch.setattr(pg.PgBackRest, "database_list",
+                        lambda self, label=None: ["LNHC_Prod_2025", "Ancienne", "Copie"])
+    gib = 1024 ** 3
+    monkeypatch.setattr("odooguard.remote.Agent.call_json", lambda self, verb, *a, **k: {
+        "total": 40 * gib, "databases": [{"name": "LNHC_Prod_2025", "bytes": 10 * gib},
+                                         {"name": "Copie", "bytes": 27 * gib},
+                                         {"name": "postgres", "bytes": 7 * 1024 ** 2}]})
+    html = client("ada").get("/bases").text
+    assert "Bases du serveur Odoo" in html
+    assert 'value="Copie"' in html and 'value="Ancienne"' not in html and 'value="postgres"' not in html
+    assert "encore dans la dernière sauvegarde" in html and ">Ancienne<" in html
