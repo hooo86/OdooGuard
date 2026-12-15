@@ -129,7 +129,24 @@ Relevé toutes les 5 minutes, **en lecture seule**, de chaque base suivie : inst
 désinstallation et mise à jour de modules ; employés ajoutés, archivés, supprimés ;
 contrats créés, supprimés, salaire de base et rubriques modifiés ; bulletins de paie
 validés remis en brouillon ou supprimés ; factures validées modifiées, remises en
-brouillon, supprimées ; encaissements et décaissements ; modèles supplémentaires choisis.
+brouillon, supprimées ; encaissements et décaissements ; **comptes bancaires** ;
+modèles supplémentaires choisis.
+
+**Comptes bancaires** (famille « Comptes bancaires », module `account`) : tous les comptes
+d'Odoo (fournisseurs, clients, employés, société) sont suivis.
+
+| Événement | Niveau |
+|---|---|
+| Compte bancaire ajouté (indique si les paiements sortants sont autorisés) | avertissement |
+| Compte bancaire modifié : numéro, titulaire, partenaire, banque, archivé / réactivé, paiements sortants autorisés / retirés | critique |
+| Compte bancaire supprimé | avertissement |
+| Compte bancaire de paie d'un employé changé (fiche employé, ancien → nouveau compte) | critique |
+
+Le numéro n'est jamais transmis ni conservé en clair : seuls ses 4 derniers caractères
+(« …7890 ») et une empreinte quittent server01. Un chiffre changé au milieu du numéro est
+donc détecté, même si la fin est identique (« numéro …7890 → …7890 »). Pour être prévenu,
+cocher ces types dans un groupe (par exemple la comptabilité et la direction), ou le module
+`account` ; sinon ils partent aux destinataires par défaut (type « metier »).
 
 Chaque événement indique la base, l'enregistrement, l'auteur (compte Odoo), le détail du
 changement, le **module Odoo** concerné et les groupes prévenus. La page **Activité Odoo**

@@ -249,3 +249,52 @@ def test_events_end_to_end_with_diff(db, capsys, cfg):
     assert got["contract_wage"]["detail"] == "Salaire : 80000 → 95000" and got["contract_wage"]["actor"] == "rh"
     assert got["invoice_reset"]["actor"] == "compta" and got["payslip_deleted"]["record"].startswith("SLIP/002 - Nadia")
     assert got["payment_sent"]["detail"].startswith("7 000,00 DZD, journal Banque")
+
+
+def test_bank_accounts_changes_end_to_end(db, capsys, cfg):
+    """Comptes bancaires : numéro jamais relevé en clair, changement du milieu du numéro vu,
+    compte de paie d'un employé changé."""
+    from odooguard import odooevents
+    helper = load_helper()
+    odoo_schema(db)
+    sql(db, """
+    create table res_bank (id serial primary key, name varchar);
+    create table res_partner_bank (id serial primary key, acc_number varchar, partner_id int, bank_id int,
+        acc_holder_name varchar, active boolean, allow_out_payment boolean,
+        create_date timestamp, write_date timestamp, create_uid int, write_uid int);
+    alter table hr_employee add column bank_account_id int;
+    insert into res_bank (name) values ('BEA'), ('CPA');
+    insert into res_partner_bank (acc_number, partner_id, bank_id, active, allow_out_payment, create_date, write_date,
+                                  create_uid, write_uid) values
+        ('0020 0012 3456 7890', 2, 1, true, true, now() - interval '9 day', now() - interval '9 day', 2, 2),
+        ('0040 0098 7654 3210', 1, 2, true, false, now() - interval '9 day', now() - interval '9 day', 2, 2),
+        ('0020 0011 1111 4444', 1, 1, true, false, now() - interval '9 day', now() - interval '9 day', 2, 2);
+    update hr_employee set bank_account_id = 2 where id = 1;
+    """)
+    _, first = run(helper, capsys, "events", db, "-")
+    rows = first["snap"]["bank_accounts"]["rows"]
+    assert rows["1"]["last4"] == "7890" and rows["1"]["bank"] == "BEA" and rows["1"]["partner"] == "Fournisseur B"
+    assert "0012" not in json.dumps(first["snap"]["bank_accounts"])    # jamais le numéro en clair
+    assert first["snap"]["employees"]["rows"]["1"]["bank_id"] == 2
+    _, state = odooevents.diff_db(cfg, db, first, None, first["now"])
+    sql(db, """
+    update res_partner_bank set acc_number = '0020 0099 3456 7890', write_date = now() + interval '1 second',
+        write_uid = 2 where id = 1;
+    update hr_employee set bank_account_id = 3, write_date = now() + interval '1 second', write_uid = 3 where id = 1;
+    delete from res_partner_bank where id = 2;
+    insert into res_partner_bank (acc_number, partner_id, bank_id, active, allow_out_payment, create_date, write_date,
+                                  create_uid, write_uid)
+        values ('0040 0000 0000 5555', 2, 2, true, true, now() + interval '1 second', now() + interval '1 second', 3, 3);
+    """)
+    _, second = run(helper, capsys, "events", db, str(first["now"] - 120))
+    events, _ = odooevents.diff_db(cfg, db, second, state, second["now"])
+    got = {e["kind"]: e for e in events}
+    assert set(got) == {"bank_account_changed", "bank_account_deleted", "bank_account_created", "employee_bank_changed"}
+    assert got["bank_account_changed"]["detail"] == "numéro …7890 → …7890"          # même fin, milieu changé
+    assert got["bank_account_changed"]["level"] == "critical" and got["bank_account_changed"]["actor"] == "compta"
+    assert got["bank_account_created"]["record"] == "…5555 - Fournisseur B (CPA)"
+    assert got["bank_account_created"]["detail"] == "paiements sortants autorisés"
+    assert got["bank_account_deleted"]["record"] == "…3210 - Client A (CPA)"
+    assert got["employee_bank_changed"]["record"] == "Ali" and got["employee_bank_changed"]["actor"] == "rh"
+    assert got["employee_bank_changed"]["detail"] == "…3210 - Client A (CPA) → …4444 - Client A (BEA)"
+    assert {e["module"] for e in events} == {"account", "hr"}

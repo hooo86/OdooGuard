@@ -236,3 +236,38 @@ def test_group_modules_validation(cfg):
     assert v["modules"] == ["hr_payroll", "lnhc_paie"]
     with pytest.raises(OdooGuardError, match="module"):
         settings.validate_group(cfg, {**base, "modules_extra": "Bad Name"})
+
+
+def bank(last4="7890", fp="a1", partner="Fournisseur B", **kw):
+    return {"last4": last4, "fp": fp, "partner": partner, "holder": None, "bank": "BEA", "active": True,
+            "allow_out_payment": False, "by": "compta", "ts": NOW - 60, **kw}
+
+
+def test_bank_accounts(cfg):
+    prev = {"bank_accounts": {"rows": {"1": bank(), "2": bank(last4="1111", fp="b2")}},
+            "employees": {"rows": {"1": {"name": "Ali", "active": True}}}}        # relevé d'avant la mise à jour
+    cur = snap(bank_accounts={"ids": "1-2", "rows": {
+                   "1": bank(holder="SARL X", allow_out_payment=True),
+                   "2": bank(last4="1111", fp="b2", active=False)}},
+               employees={"ids": "1", "rows": {"1": {"name": "Ali", "active": True, "bank_id": 2}}})
+    events, state = oe.diff_db(cfg, "P", cur, prev, NOW)
+    got = {e["res_id"]: e for e in events}
+    assert set(got) == {1, 2} and all(e["kind"] == "bank_account_changed" for e in events)  # pas de faux « employé »
+    assert got[1]["detail"] == "titulaire vide → SARL X ; paiements sortants autorisés"
+    assert got[2]["detail"] == "archivé" and got[1]["record"] == "…7890 - Fournisseur B (BEA)"
+    assert oe.FAMILIES[oe.EVENTS["bank_account_changed"][2]] == "Comptes bancaires"
+    assert {e["module"] for e in events} == {"account"}
+    # numéro modifié, compte de paie changé ; relevé suivant identique : aucun doublon
+    cur = snap(bank_accounts={"ids": "1-2", "rows": {"1": bank(fp="zz", holder="SARL X", allow_out_payment=True)}},
+               employees={"ids": "1", "rows": {"1": {"name": "Ali", "active": True, "bank_id": 1, "by": "rh"}}})
+    events, state = oe.diff_db(cfg, "P", cur, state, NOW + 300)
+    got = {e["kind"]: e for e in events}
+    assert got["bank_account_changed"]["detail"] == "numéro …7890 → …7890"
+    assert got["employee_bank_changed"]["detail"] == "…1111 - Fournisseur B (BEA) → …7890 - Fournisseur B (BEA)"
+    assert got["employee_bank_changed"]["level"] == "critical"
+    assert oe.diff_db(cfg, "P", cur, state, NOW + 600)[0] == []
+
+
+def test_bank_accounts_first_snapshot_is_reference(cfg):
+    events, state = oe.diff_db(cfg, "P", snap(bank_accounts={"ids": "1", "rows": {"1": bank()}}), {}, NOW)
+    assert events == [] and state["bank_accounts"]["rows"]["1"]["last4"] == "7890"

@@ -269,7 +269,47 @@ modules ; employés ajoutés, archivés, supprimés ; contrats créés,
 supprimés, salaire de base et rubriques modifiés ; bulletins de paie
 validés remis en brouillon ou supprimés ; factures validées modifiées,
 remises en brouillon, supprimées ; encaissements et décaissements ;
-modèles supplémentaires choisis.</p>
+<strong>comptes bancaires</strong> ; modèles supplémentaires
+choisis.</p>
+<p><strong>Comptes bancaires</strong> (famille « Comptes bancaires »,
+module <code>account</code>) : tous les comptes d'Odoo (fournisseurs,
+clients, employés, société) sont suivis.</p>
+<table>
+<thead>
+<tr class="header">
+<th>Événement</th>
+<th>Niveau</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Compte bancaire ajouté (indique si les paiements sortants sont
+autorisés)</td>
+<td>avertissement</td>
+</tr>
+<tr class="even">
+<td>Compte bancaire modifié : numéro, titulaire, partenaire, banque,
+archivé / réactivé, paiements sortants autorisés / retirés</td>
+<td>critique</td>
+</tr>
+<tr class="odd">
+<td>Compte bancaire supprimé</td>
+<td>avertissement</td>
+</tr>
+<tr class="even">
+<td>Compte bancaire de paie d'un employé changé (fiche employé, ancien →
+nouveau compte)</td>
+<td>critique</td>
+</tr>
+</tbody>
+</table>
+<p>Le numéro n'est jamais transmis ni conservé en clair : seuls ses 4
+derniers caractères (« …7890 ») et une empreinte quittent server01. Un
+chiffre changé au milieu du numéro est donc détecté, même si la fin est
+identique (« numéro …7890 → …7890 »). Pour être prévenu, cocher ces
+types dans un groupe (par exemple la comptabilité et la direction), ou
+le module <code>account</code> ; sinon ils partent aux destinataires par
+défaut (type « metier »).</p>
 <p>Chaque événement indique la base, l'enregistrement, l'auteur (compte
 Odoo), le détail du changement, le <strong>module Odoo</strong> concerné
 et les groupes prévenus. La page <strong>Activité Odoo</strong> filtre

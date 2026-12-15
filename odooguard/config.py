@@ -41,7 +41,7 @@ NOTIFY_CATEGORIES = {
     "connexions": "Connexions échouées sur 24 h (Odoo et tableau de bord OdooGuard) au-delà du seuil",
     "debit": "Débit des NAS : copie nettement plus lente que d'habitude (NAS ou réseau dégradé)",
     "comptes": "Comptes Odoo créés, supprimés, archivés",
-    "metier": "Activité Odoo (modules, paie, factures, paiements...) sans groupe de destinataires dédié",
+    "metier": "Activité Odoo (modules, paie, factures, paiements, comptes bancaires...) sans groupe de destinataires dédié",
     "test": "Rapport du test de restauration hebdomadaire",
     "certificat": "Certificat HTTPS d'Odoo : expiration proche, invalide, renouvellement",
 }

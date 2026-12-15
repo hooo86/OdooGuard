@@ -366,14 +366,36 @@ def events(db, since_arg, models):
     def employees():
         if not table_exists(cur, "hr_employee"):
             return None
+        # Compte bancaire de paie de l'employé (identifiant du compte : changement = autre compte)
+        bank = "'bank_id', t.bank_account_id, " if "bank_account_id" in columns(cur, "hr_employee") else ""
         return fixed_snapshot(
             cur, "hr_employee", "true",
-            "'name', t.name, 'active', t.active, 'job', t.job_title, "
+            f"{bank}'name', t.name, 'active', t.active, 'job', t.job_title, "
             f"'department', (select {txt(cur, 'd', 'hr_department', 'name')} from hr_department d "
             "where d.id = t.department_id), 'by', u.login, 'created_by', cu.login, "
             "'ts', extract(epoch from t.write_date), 'created', extract(epoch from t.create_date)",
             "left join res_users u on u.id = t.write_uid left join res_users cu on cu.id = t.create_uid", since)
     guard("employees", employees)
+
+    # Comptes bancaires (fournisseurs, clients, employés, société) : numéro jamais transmis en
+    # clair - 4 derniers caractères et empreinte (md5) pour voir tout changement du numéro
+    def bank_accounts():
+        if not table_exists(cur, "res_partner_bank"):
+            return None
+        bcols = columns(cur, "res_partner_bank")
+        num = "regexp_replace(coalesce(t.acc_number, ''), '\\s', '', 'g')"
+        extra = "".join(f"'{c}', t.{c}, " for c in ("active", "allow_out_payment") if c in bcols)
+        holder = "'holder', t.acc_holder_name, " if "acc_holder_name" in bcols else ""
+        bank = ("'bank', (select b.name from res_bank b where b.id = t.bank_id), "
+                if "bank_id" in bcols and table_exists(cur, "res_bank") else "")
+        return fixed_snapshot(
+            cur, "res_partner_bank", "true",
+            f"'last4', right({num}, 4), 'fp', md5({num}), {extra}{holder}{bank}"
+            "'partner', p.name, 'by', u.login, 'created_by', cu.login, "
+            "'ts', extract(epoch from t.write_date), 'created', extract(epoch from t.create_date)",
+            "left join res_partner p on p.id = t.partner_id left join res_users u on u.id = t.write_uid "
+            "left join res_users cu on cu.id = t.create_uid", since)
+    guard("bank_accounts", bank_accounts)
 
     for model in ["hr.contract"] + [m for m in models if m != "hr.contract"]:
         guard("model:" + model, lambda model=model: generic_snapshot(cur, model, since))

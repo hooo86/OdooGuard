@@ -11,7 +11,7 @@
 <section class="hero" aria-label="Activité des dernières 24 heures">
   {% for fam, lib in families.items() %}
   <article class="metric">
-    <header><span class="label">{{ lib }}</span>{{ icon({'modules': 'dns', 'rh': 'group', 'paie': 'receipt_long', 'compta': 'fact_check', 'autres': 'search'}[fam]) }}</header>
+    <header><span class="label">{{ lib }}</span>{{ icon({'modules': 'dns', 'rh': 'group', 'paie': 'receipt_long', 'compta': 'fact_check', 'banque': 'lock', 'autres': 'search'}.get(fam, 'info')) }}</header>
     <div class="kpi"><a href="/activite?family={{ fam }}&amp;period=24h">{{ fam24[fam] }}</a></div>
     <span class="small muted">événement(s) en 24 h</span>
   </article>

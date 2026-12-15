@@ -6,6 +6,8 @@ seule (``odoo-events``, script ``odooguard-odoo``) :
 * l'état des modules (installation, désinstallation, mise à jour) ;
 * les employés, les contrats (salaire de base, rubriques : tout champ du contrat) ;
 * les bulletins de paie validés, les factures numérotées, les paiements validés ;
+* les comptes bancaires (partenaires, employés, société) : ajout, changement de numéro,
+  de titulaire ou de banque, suppression, et le compte de paie de chaque employé ;
 * les modèles supplémentaires choisis dans les réglages (lignes de rubriques...).
 
 Chaque relevé est comparé au précédent (gardé dans l'historique d'OdooGuard) : une
@@ -48,16 +50,20 @@ EVENTS: dict[str, tuple[str, str, str]] = {
     "payment_received": ("Encaissement", "info", "compta"),
     "payment_sent": ("Décaissement", "info", "compta"),
     "payment_cancelled": ("Paiement validé annulé ou supprimé", "warning", "compta"),
+    "bank_account_created": ("Compte bancaire ajouté", "warning", "banque"),
+    "bank_account_changed": ("Compte bancaire modifié (numéro, titulaire, banque...)", "critical", "banque"),
+    "bank_account_deleted": ("Compte bancaire supprimé", "warning", "banque"),
+    "employee_bank_changed": ("Compte bancaire de paie d'un employé changé", "critical", "banque"),
     "record_created": ("Modèle surveillé : création", "info", "autres"),
     "record_changed": ("Modèle surveillé : modification", "warning", "autres"),
     "record_deleted": ("Modèle surveillé : suppression", "warning", "autres"),
 }
 FAMILIES = {"modules": "Modules", "rh": "Employés et contrats", "paie": "Paie",
-            "compta": "Factures et paiements", "autres": "Modèles surveillés"}
+            "compta": "Factures et paiements", "banque": "Comptes bancaires", "autres": "Modèles surveillés"}
 LEVEL_RANK = {"info": 0, "warning": 1, "critical": 2}
 # Module Odoo par défaut des modèles relevés (si la base ne l'indique pas)
 DEFAULT_MODULES = {"account.move": "account", "account.payment": "account", "hr.payslip": "hr_payroll",
-                   "hr.employee": "hr", "hr.contract": "hr_contract"}
+                   "hr.employee": "hr", "hr.contract": "hr_contract", "res.partner.bank": "account"}
 KV_SINCE = "odoo_events_since"
 NOISE = {"write_date", "write_uid", "create_date", "create_uid", "message_main_attachment_id", "_names",
          "__last_update", "activity_date_deadline", "message_needaction", "message_has_error"}
@@ -256,7 +262,7 @@ def diff_payments(db, prev, cur, now, min_amount: float = 0.0) -> list[dict]:
     return events
 
 
-def diff_employees(db, prev, cur, now) -> list[dict]:
+def diff_employees(db, prev, cur, now, banks: dict | None = None) -> list[dict]:
     prev_rows, ids, changed = _merge(prev, cur)
     events = []
     for i in sorted(ids - set(prev_rows), key=int):
@@ -273,9 +279,62 @@ def diff_employees(db, prev, cur, now) -> list[dict]:
         elif r and not p.get("active") and r.get("active"):
             events.append(_ev("employee_reactivated", db, now, row=r, model="hr.employee", res_id=i,
                               record=r.get("name") or "?"))
-        elif not r and i not in ids:
+        if r and p and "bank_id" in p and "bank_id" in r and p.get("bank_id") != r.get("bank_id"):
+            events.append(_ev("employee_bank_changed", db, now, row=r, model="hr.employee", res_id=i,
+                              record=r.get("name") or "?",
+                              detail=f"{_bank_ref(banks, p.get('bank_id'))} → {_bank_ref(banks, r.get('bank_id'))}"))
+        if not r and i not in ids:
             events.append(_ev("employee_deleted", db, now, model="hr.employee", res_id=i,
                               record=p.get("name") or "?", detail="constaté au relevé", actor="", ts=now))
+    return events
+
+
+def _masked(r: dict) -> str:
+    return f"…{r.get('last4')}" if r.get("last4") else "vide"
+
+
+def _bank_label(r: dict) -> str:
+    return f"{_masked(r)} - {r.get('partner') or 'sans titulaire'}" + (f" ({r['bank']})" if r.get("bank") else "")
+
+
+def _bank_ref(banks: dict | None, bid) -> str:
+    if not bid:
+        return "aucun compte"
+    r = (banks or {}).get(str(bid))
+    return _bank_label(r) if r else f"compte n° {bid}"
+
+
+def diff_bank_accounts(db, prev, cur, now) -> list[dict]:
+    """Comptes bancaires : le numéro n'est jamais relevé en clair (4 derniers caractères et
+    empreinte), un changement de chiffre au milieu du numéro est donc vu aussi."""
+    prev_rows, ids, changed = _merge(prev, cur)
+    events = []
+    for i in sorted(ids - set(prev_rows), key=int):
+        r = changed.get(i) or {}
+        events.append(_ev("bank_account_created", db, now, row=r, model="res.partner.bank", res_id=i,
+                          record=_bank_label(r), actor=r.get("created_by") or r.get("by"),
+                          ts=_epoch(r.get("created"), now),
+                          detail="paiements sortants autorisés" if r.get("allow_out_payment") else ""))
+    for i, p in prev_rows.items():
+        r = changed.get(i)
+        if r and p:
+            ch = []
+            if p.get("fp") != r.get("fp"):
+                ch.append(f"numéro {_masked(p)} → {_masked(r)}")
+            for key, label in (("partner", "partenaire"), ("holder", "titulaire"), ("bank", "banque")):
+                if key in p and key in r and (p.get(key) or "") != (r.get(key) or ""):
+                    ch.append(f"{label} {p.get(key) or 'vide'} → {r.get(key) or 'vide'}")
+            if "active" in p and "active" in r and p.get("active") != r.get("active"):
+                ch.append("réactivé" if r.get("active") else "archivé")
+            if "allow_out_payment" in p and "allow_out_payment" in r and \
+                    bool(p.get("allow_out_payment")) != bool(r.get("allow_out_payment")):
+                ch.append("paiements sortants " + ("autorisés" if r.get("allow_out_payment") else "retirés"))
+            if ch:
+                events.append(_ev("bank_account_changed", db, now, row=r, model="res.partner.bank", res_id=i,
+                                  record=_bank_label(r), detail=" ; ".join(ch)))
+        elif not r and i not in ids:
+            events.append(_ev("bank_account_deleted", db, now, model="res.partner.bank", res_id=i,
+                              record=_bank_label(p), detail="constaté au relevé", actor="", ts=now))
     return events
 
 
@@ -390,7 +449,12 @@ def diff_db(cfg: Config, db: str, data: dict, prev: dict | None, now: float) -> 
         elif key == "payments":
             events += diff_payments(db, p, cur, now, cfg.odoo_events.payment_min_amount)
         elif key == "employees":
-            events += diff_employees(db, p, cur, now)
+            banks = {**((prev.get("bank_accounts") or {}).get("rows") or {}),
+                     **(((snap.get("bank_accounts") or {}) if isinstance(snap.get("bank_accounts"), dict)
+                         else {}).get("rows") or {})}
+            events += diff_employees(db, p, cur, now, banks)
+        elif key == "bank_accounts":
+            events += diff_bank_accounts(db, p, cur, now)
         elif key.startswith("model:"):
             events += diff_model(db, key[6:], p, cur, now)
     for e in events:
