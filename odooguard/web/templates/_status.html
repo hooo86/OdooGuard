@@ -113,7 +113,7 @@
         {% endfor %}
       </ul>
       {% else %}<p class="small muted">Personne n'est connecté en ce moment.</p>{% endif %}
-      <p class="small muted">En ligne : un onglet Odoo ouvert et actif ; absent : onglet ouvert sans activité depuis 30 min. Relevé toutes les 5 minutes.</p>
+      <p class="small muted">Connecté : signe de vie d'un onglet Odoo dans les 5 dernières minutes (un utilisateur qui vient de fermer Odoo reste compté jusqu'à 5 min) ; en ligne : actif ; absent : sans activité depuis 30 min. Relevé toutes les 5 minutes.</p>
       {% else %}<p class="small muted">{% if mon.remote_error %}Indisponible : serveur Odoo injoignable.{% else %}Disponible après la mise à jour de l'agent sur server01.{% endif %}</p>{% endif %}
     </article>
   </section>

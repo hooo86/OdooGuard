@@ -713,8 +713,9 @@ SQL
         else
             u='null'
         fi
-        # Utilisateurs internes connectés (présence d'Odoo : en ligne = navigateur ouvert, interrogé
-        # il y a moins de 2 min ; absent = sans activité depuis 30 min) et comptes connectés en 24 h
+        # Utilisateurs internes connectés (présence d'Odoo) : connecté = signe de vie du navigateur
+        # depuis moins de 5 min (Odoo les espace de plusieurs minutes) ; parmi eux, absent = sans
+        # activité depuis 30 min. Et comptes connectés en 24 h.
         if db_exists "$db"; then
             pr=$(as_pg psql -XAtq -d "$db" <<'SQL' 2>/dev/null || echo 'null'
 select json_build_object(
@@ -725,7 +726,7 @@ select json_build_object(
   'logins_24h', (select count(distinct l.create_uid) from res_users_log l join res_users lu on lu.id = l.create_uid
                  where not lu.share and l.create_date > (now() at time zone 'utc') - interval '24 hours'))
 from (select u.login, p.name,
-             case when bp.last_poll is null or bp.last_poll < (now() at time zone 'utc') - interval '2 minutes'
+             case when bp.last_poll is null or bp.last_poll < (now() at time zone 'utc') - interval '5 minutes'
                   then 'offline'
                   when bp.last_presence < (now() at time zone 'utc') - interval '30 minutes' then 'away'
                   else 'online' end as st

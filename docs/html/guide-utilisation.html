@@ -607,13 +607,15 @@ peut acquitter l'alerte d'une adresse sans toucher aux autres. Le menu
 les alertes correspondantes ont leurs propres types de notification.</p>
 <p><strong>Utilisateurs connectés à Odoo</strong> (carte de la page
 État, relevée toutes les 5 minutes, en lecture seule) : nombre
-d'utilisateurs internes connectés en ce moment, <strong>en
-ligne</strong> (onglet Odoo ouvert et actif) ou <strong>absents</strong>
-(onglet ouvert, sans activité depuis 30 min), avec leurs noms ; pic de
-la journée et nombre de comptes ayant ouvert une session dans les
-dernières 24 h. Les comptes portail (clients, fournisseurs) ne sont pas
-comptés. Source : la présence tenue par Odoo (table
-<code>bus_presence</code>) et le journal des connexions
+d'utilisateurs internes connectés, c'est-à-dire dont un onglet Odoo a
+donné signe de vie dans les <strong>5 dernières minutes</strong> (Odoo
+espace ces signes de vie de plusieurs minutes ; un utilisateur qui vient
+de fermer Odoo reste donc compté jusqu'à 5 min), <strong>en
+ligne</strong> (actif) ou <strong>absents</strong> (sans activité depuis
+30 min), avec leurs noms ; pic de la journée et nombre de comptes ayant
+ouvert une session dans les dernières 24 h. Les comptes portail
+(clients, fournisseurs) ne sont pas comptés. Source : la présence tenue
+par Odoo (table <code>bus_presence</code>) et le journal des connexions
 (<code>res_users_log</code>). Si server01 ne répond pas, le dernier
 relevé reste affiché, marqué « ancien ».</p>
 <h3 id="91-certificat-https-dodoo">9.1 Certificat HTTPS d'Odoo</h3>

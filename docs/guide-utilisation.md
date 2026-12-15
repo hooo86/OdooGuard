@@ -314,8 +314,10 @@ adresse sans toucher aux autres. Le menu **Sécurité Odoo** montre les connexio
 alertes correspondantes ont leurs propres types de notification.
 
 **Utilisateurs connectés à Odoo** (carte de la page État, relevée toutes les 5 minutes,
-en lecture seule) : nombre d'utilisateurs internes connectés en ce moment, **en ligne**
-(onglet Odoo ouvert et actif) ou **absents** (onglet ouvert, sans activité depuis 30 min),
+en lecture seule) : nombre d'utilisateurs internes connectés, c'est-à-dire dont un onglet
+Odoo a donné signe de vie dans les **5 dernières minutes** (Odoo espace ces signes de vie de
+plusieurs minutes ; un utilisateur qui vient de fermer Odoo reste donc compté jusqu'à 5 min),
+**en ligne** (actif) ou **absents** (sans activité depuis 30 min),
 avec leurs noms ; pic de la journée et nombre de comptes ayant ouvert une session dans les
 dernières 24 h. Les comptes portail (clients, fournisseurs) ne sont pas comptés. Source :
 la présence tenue par Odoo (table `bus_presence`) et le journal des connexions
