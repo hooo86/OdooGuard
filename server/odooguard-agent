@@ -323,13 +323,17 @@ presence_of_db() {
     # de l'onglet depuis moins de 2 min avec la sonde odooguard_presence (5 min avec la présence
     # d'Odoo, bus_presence, plus espacée et irrégulière quand le websocket d'Odoo a des erreurs) ;
     # parmi eux, absent = sans activité depuis 30 min. Et comptes connectés en 24 h.
-    local db="$1" probe pr='null'
+    local db="$1" probe pr='null' mod
     db_exists "$db" || { printf 'null'; return; }
+    # État du module de la sonde dans Odoo : installed, uninstalled (présent, pas installé),
+    # to install / to upgrade / to remove (opération inachevée) ou absent (pas dans la liste)
+    mod=$(as_pg psql -XAtq -d "$db" -c "select coalesce((select state from ir_module_module where name = 'odooguard_presence'), 'absent')" 2>/dev/null || true)
+    [[ "$mod" =~ ^[a-z\ ]{1,20}$ ]] || mod="inconnu"
     probe=$(as_pg psql -XAtq -d "$db" -c "select to_regclass('public.odooguard_presence') is not null" 2>/dev/null || true)
     if [[ "$probe" == t ]]; then
-        pr=$(as_pg psql -XAtq -d "$db" <<'SQL' 2>/dev/null || echo 'null'
+        pr=$(as_pg psql -XAtq -v probe="$mod" -d "$db" <<'SQL' 2>/dev/null || echo 'null'
 select json_build_object(
-  'source', 'module',
+  'source', 'module', 'probe', :'probe',
   'online', count(*) filter (where st = 'online'),
   'away', count(*) filter (where st = 'away'),
   'users', coalesce(json_agg(json_build_object('login', login, 'name', name, 'status', st, 'ip', ip)
@@ -348,9 +352,9 @@ from (select u.login, p.name, op.ip,
 SQL
 )
     else
-        pr=$(as_pg psql -XAtq -d "$db" <<'SQL' 2>/dev/null || echo 'null'
+        pr=$(as_pg psql -XAtq -v probe="$mod" -d "$db" <<'SQL' 2>/dev/null || echo 'null'
 select json_build_object(
-  'source', 'bus',
+  'source', 'bus', 'probe', :'probe',
   'online', count(*) filter (where st = 'online'),
   'away', count(*) filter (where st = 'away'),
   'users', coalesce(json_agg(json_build_object('login', login, 'name', name, 'status', st)

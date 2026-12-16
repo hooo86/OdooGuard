@@ -1520,8 +1520,34 @@ def test_agent_presence_verb():
     assert "\npresence)\n" in text and 'presence_of_db "$db"' in text
     assert text.index("presence_of_db() {") < text.index('case "$verb" in')
     assert "interval '2 minutes'" in text                                  # sonde : fenêtre de 2 min
+    assert "where name = 'odooguard_presence'" in text and text.count("'probe', :'probe'") == 2
     timer = open(os.path.join(os.path.dirname(AGENT), "..", "deploy", "systemd", "odooguard-presence.timer")).read()
     assert "OnCalendar=*-*-* *:*:00/30" in timer
     inst = open(os.path.join(os.path.dirname(AGENT), "..", "install", "install-phase3.sh")).read()
     assert 'install -m 644 "$SRC/deploy/systemd/odooguard-presence.timer"' in inst
     assert "restart odooguard-presence.timer" in inst
+
+
+def test_probe_module_watched(cfg, monkeypatch, web):
+    """Le module odooguard_presence est surveillé : composant par base, badge sur la carte."""
+    comps = monitor.probe_components({"P": {"probe": "installed"}, "Q": {"probe": "uninstalled"},
+                                      "R": {"probe": "absent"}, "S": {"probe": "to install"},
+                                      "T": {"online": 1}, "U": None})
+    by = {c["name"]: c for c in comps}
+    assert set(by) == {"surveillance:sonde:P", "surveillance:sonde:Q", "surveillance:sonde:R", "surveillance:sonde:S"}
+    assert by["surveillance:sonde:P"]["level"] == "ok"
+    assert by["surveillance:sonde:Q"]["level"] == "warning" and "Activer" in by["surveillance:sonde:Q"]["message"]
+    assert "liste des applications" in by["surveillance:sonde:R"]["message"]
+    assert "inachevée" in by["surveillance:sonde:S"]["message"] and "to install" in by["surveillance:sonde:S"]["message"]
+    from odooguard import notify
+    assert notify.category_of("surveillance:sonde:P") == "services"
+    client, hist = web
+    s = monitor.presence_summary(hist, {"P": {"online": 1, "away": 0, "source": "bus", "probe": "uninstalled",
+                                              "users": []}}, time.time())
+    assert s["probe"] == {"P": "uninstalled"}
+    st = {"generated_at": time.time(), "overall": "ok", "components": [], "rpo": {},
+          "monitor": {"collected_at": time.time(), "storage": [], "services": [], "failed_units": {}, "presence": s}}
+    with open(cfg.status_file, "w", encoding="utf-8") as fh:
+        json.dump(st, fh)
+    html = client("lea").get("/partials/presence").text
+    assert "Module odooguard_presence" in html and "badge-warning" in html and "présent, pas installé" in html

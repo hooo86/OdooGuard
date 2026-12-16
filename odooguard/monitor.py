@@ -278,14 +278,40 @@ def presence_summary(history: History, presence: dict, now: float) -> dict:
         peak = {"day": day, "n": online + away, "at": now}
         history.kv_put("odoo_presence_peak", peak)
     sources = {p.get("source") or "bus" for p in bases.values()}
+    probe = {db: p["probe"] for db, p in bases.items() if p.get("probe")}
     return {"online": online, "away": away, "connected": online + away, "users": users,
-            "source": sources.pop() if len(sources) == 1 else "mixte",
+            "source": sources.pop() if len(sources) == 1 else "mixte", "probe": probe,
             "logins_24h": sum(int(p.get("logins_24h") or 0) for p in bases.values()),
             "databases": sorted(bases), "peak": peak.get("n", 0), "peak_at": peak.get("at"),
             "measured_at": now}
 
 
 PRESENCE_KV = "odoo_presence_live"  # dernier relevé léger (minuteur odooguard-presence, toutes les 30 s)
+
+
+PROBE_MODULE = "odooguard_presence"
+PROBE_STATES = {
+    "installed": ("ok", "installé et actif dans Odoo"),
+    "uninstalled": ("warning", "présent sur le serveur mais pas installé dans Odoo : Applications, "
+                               "« OdooGuard - présence des utilisateurs », Activer"),
+    "absent": ("warning", "absent de la liste des applications d'Odoo : copier le dossier "
+                          "odoo/odooguard_presence dans un dossier de modules d'Odoo puis mettre à jour "
+                          "la liste des applications"),
+}
+
+
+def probe_components(presence: dict) -> list[dict]:
+    """Un composant par base : le module de la sonde est-il installé dans Odoo ?"""
+    comps = []
+    for db, p in sorted((presence or {}).items()):
+        if not isinstance(p, dict) or not p.get("probe"):
+            continue  # base injoignable ou agent trop ancien : rien à dire
+        state = str(p["probe"])
+        level, text = PROBE_STATES.get(state, ("warning", f"installation ou désinstallation inachevée "
+                                                          f"(état Odoo « {state} »)"))
+        comps.append(_comp(f"surveillance:sonde:{db}", level, f"Sonde de présence Odoo ({db})",
+                           f"module {PROBE_MODULE} {text}"))
+    return comps
 
 
 def refresh_presence(cfg: Config, history: History) -> dict:
@@ -358,6 +384,7 @@ def collect(cfg: Config, history: History, *, query_source: bool = True,
         data["db_sizes"] = remote.get("db_sizes") or {}
         try:
             data["presence"] = presence_summary(history, remote.get("presence") or {}, now)
+            comps += probe_components(remote.get("presence") or {})
         except Exception as exc:  # noqa: BLE001 - ne jamais bloquer l'état
             log.warning("utilisateurs connectés : %s", exc)
         if cfg.monitoring.security:

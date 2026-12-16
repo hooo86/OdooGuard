@@ -362,6 +362,14 @@ des heures de travail) :
 Désinstaller le module (**Applications**, **Désinstaller**) supprime sa table ; OdooGuard
 revient alors de lui-même à la présence d'Odoo.
 
+**Surveillance du module** : à chaque contrôle d'état (5 min), OdooGuard lit l'état du module
+dans Odoo (`ir_module_module`) pour chaque base suivie. La carte l'affiche sous la liste
+(« installé », « présent, pas installé », « absent de la liste des applications »,
+« installation en cours »...). Tant qu'il n'est pas installé, ou s'il est désinstallé, le
+composant « Sonde de présence Odoo (base) » passe en **avertissement** et une alerte part
+(catégorie « services ») avec la marche à suivre ; elle se clôt d'elle-même une fois le
+module installé.
+
 ### 9.1 Certificat HTTPS d'Odoo
 
 Page **Réglages → Certificat HTTPS** (carte « Certificat HTTPS » sur le tableau de bord :
