@@ -83,3 +83,16 @@ def test_agent_prefers_module_table():
     i = agent.index("to_regclass('public.odooguard_presence')")
     assert i < agent.index("'source', 'module'") < agent.index("'source', 'bus'")
     assert "from odooguard_presence op join res_users" in agent
+
+
+def test_uninstall_protection():
+    """Désinstallation (directe ou par cascade) et suppression refusées depuis le navigateur."""
+    text = open(os.path.join(ROOT, "models", "ir_module.py"), encoding="utf-8").read()
+    assert '_inherit = "ir.module.module"' in text and 'PROTECTED = "odooguard_presence"' in text
+    for meth in ("def button_uninstall(self)", "def module_uninstall(self)", "def unlink(self)", "def write(self, vals)"):
+        body = text.split(meth, 1)[1].split("\n    def ", 1)[0]
+        assert "_odooguard_guard(" in body and "return super()." in body, meth
+        assert body.index("_odooguard_guard(") < body.index("return super()."), meth
+    assert "self.downstream_dependencies()" in text                 # désinstallation de « mail »
+    assert "raise UserError" in text and "_from_browser()" in text   # le serveur (odoo shell) reste libre
+    assert "from . import ir_module" in open(os.path.join(ROOT, "models", "__init__.py"), encoding="utf-8").read()

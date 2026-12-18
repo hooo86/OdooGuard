@@ -1521,6 +1521,7 @@ def test_agent_presence_verb():
     assert text.index("presence_of_db() {") < text.index('case "$verb" in')
     assert "interval '2 minutes'" in text                                  # sonde : fenêtre de 2 min
     assert "where name = 'odooguard_presence'" in text and text.count("'probe', :'probe'") == 2
+    assert text.count("'files', :'files'") == 2 and 'odooguard_presence/__manifest__.py' in text
     timer = open(os.path.join(os.path.dirname(AGENT), "..", "deploy", "systemd", "odooguard-presence.timer")).read()
     assert "OnCalendar=*-*-* *:*:00/30" in timer
     inst = open(os.path.join(os.path.dirname(AGENT), "..", "install", "install-phase3.sh")).read()
@@ -1541,6 +1542,9 @@ def test_probe_module_watched(cfg, monkeypatch, web):
     assert "inachevée" in by["surveillance:sonde:S"]["message"] and "to install" in by["surveillance:sonde:S"]["message"]
     from odooguard import notify
     assert notify.category_of("surveillance:sonde:P") == "services"
+    gone = monitor.probe_components({"P": {"probe": "installed", "files": "absent"}})[0]
+    assert gone["level"] == "critical" and "fichiers supprimés" in gone["message"]
+    assert monitor.probe_components({"P": {"probe": "installed", "files": "present"}})[0]["level"] == "ok"
     client, hist = web
     s = monitor.presence_summary(hist, {"P": {"online": 1, "away": 0, "source": "bus", "probe": "uninstalled",
                                               "users": []}}, time.time())
@@ -1551,3 +1555,6 @@ def test_probe_module_watched(cfg, monkeypatch, web):
         json.dump(st, fh)
     html = client("lea").get("/partials/presence").text
     assert "Module odooguard_presence" in html and "badge-warning" in html and "présent, pas installé" in html
+    s2 = monitor.presence_summary(hist, {"P": {"online": 0, "away": 0, "probe": "installed", "files": "absent"}},
+                                  time.time())
+    assert s2["probe"] == {"P": "files-missing"}

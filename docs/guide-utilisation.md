@@ -342,11 +342,15 @@ Le journal des connexions (`res_users_log`) donne les comptes connectés en 24 h
 des heures de travail) :
 
 1. copier le module dans un dossier de modules d'Odoo (sur server01 :
-   `/usr/lib/python3/dist-packages/odoo/lnhc`) :
+   `/usr/lib/python3/dist-packages/odoo/lnhc`) et rendre ses fichiers non modifiables
+   (`chattr +i` : même root ne peut plus les supprimer sans lever ce verrou). La même
+   commande sert pour une mise à jour du module :
 
    ```bash
-   cd /root/odooguard-src && sudo git pull && sudo cp -r odoo/odooguard_presence /usr/lib/python3/dist-packages/odoo/lnhc/ && sudo chmod -R a+rX /usr/lib/python3/dist-packages/odoo/lnhc/odooguard_presence
+   cd /root/odooguard-src && sudo git pull && D=/usr/lib/python3/dist-packages/odoo/lnhc/odooguard_presence && { [ -d $D ] && sudo chattr -R -i $D; true; } && sudo cp -r odoo/odooguard_presence /usr/lib/python3/dist-packages/odoo/lnhc/ && sudo chmod -R a+rX $D && sudo chattr -R +i $D && lsattr -d $D
    ```
+
+   Après une mise à jour : dans Odoo, **Applications**, ouvrir le module, **Mettre à jour**.
 
 2. dans Odoo, en administrateur, mode développeur activé : **Applications → Mettre à jour
    la liste des applications**, retirer le filtre « Applications », chercher
@@ -359,8 +363,32 @@ des heures de travail) :
 
    Au relevé suivant, la carte indique « Source : sonde OdooGuard installée dans Odoo ».
 
-Désinstaller le module (**Applications**, **Désinstaller**) supprime sa table ; OdooGuard
-revient alors de lui-même à la présence d'Odoo.
+**Protection du module** :
+
+- **dans Odoo** : depuis l'interface, sa désinstallation est refusée (message « Le module …
+  est protégé »), qu'elle soit demandée directement ou entraînée par celle de « mail » dont il
+  dépend, de même que la suppression de sa fiche dans la liste des applications ; chaque
+  tentative est notée dans le journal d'Odoo (« odooguard_presence : désinstallation refusée
+  (utilisateur …) »). Sa mise à jour reste permise ;
+- **sur le disque** : les fichiers sont verrouillés par `chattr +i` (étape 1) ;
+- **par OdooGuard** : s'il est désinstallé malgré tout, le composant « Sonde de présence Odoo »
+  passe en avertissement ; si ses fichiers disparaissent du serveur alors qu'Odoo le connaît,
+  il passe en **critique** (badge rouge « fichiers supprimés du serveur »). La page Activité
+  signale aussi toute désinstallation de module (critique).
+
+**Désinstallation volontaire** (sur server01 seulement, en root) : lever le verrou des
+fichiers, puis désinstaller depuis `odoo shell`, sans passer par le navigateur :
+
+```bash
+sudo -u odoo odoo shell -c /etc/odoo/odoo.conf -d LNHC_Prod_2025 --no-http <<'PY'
+env['ir.module.module'].search([('name', '=', 'odooguard_presence')]).button_immediate_uninstall()
+env.cr.commit()
+PY
+```
+
+puis, si on veut retirer aussi les fichiers :
+`sudo chattr -R -i /usr/lib/python3/dist-packages/odoo/lnhc/odooguard_presence && sudo rm -r /usr/lib/python3/dist-packages/odoo/lnhc/odooguard_presence`.
+La désinstallation supprime la table ; OdooGuard revient alors de lui-même à la présence d'Odoo.
 
 **Surveillance du module** : à chaque contrôle d'état (5 min), OdooGuard lit l'état du module
 dans Odoo (`ir_module_module`) pour chaque base suivie. La carte l'affiche sous la liste

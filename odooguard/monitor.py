@@ -278,7 +278,8 @@ def presence_summary(history: History, presence: dict, now: float) -> dict:
         peak = {"day": day, "n": online + away, "at": now}
         history.kv_put("odoo_presence_peak", peak)
     sources = {p.get("source") or "bus" for p in bases.values()}
-    probe = {db: p["probe"] for db, p in bases.items() if p.get("probe")}
+    probe = {db: ("files-missing" if p.get("files") == "absent" and p["probe"] != "absent" else p["probe"])
+             for db, p in bases.items() if p.get("probe")}
     return {"online": online, "away": away, "connected": online + away, "users": users,
             "source": sources.pop() if len(sources) == 1 else "mixte", "probe": probe,
             "logins_24h": sum(int(p.get("logins_24h") or 0) for p in bases.values()),
@@ -309,6 +310,10 @@ def probe_components(presence: dict) -> list[dict]:
         state = str(p["probe"])
         level, text = PROBE_STATES.get(state, ("warning", f"installation ou désinstallation inachevée "
                                                           f"(état Odoo « {state} »)"))
+        if p.get("files") == "absent" and state != "absent":
+            level, text = "critical", ("fichiers supprimés du serveur Odoo (dossier introuvable dans "
+                                       "addons_path) alors que le module est connu d'Odoo : les remettre "
+                                       "en place depuis le dépôt d'OdooGuard")
         comps.append(_comp(f"surveillance:sonde:{db}", level, f"Sonde de présence Odoo ({db})",
                            f"module {PROBE_MODULE} {text}"))
     return comps

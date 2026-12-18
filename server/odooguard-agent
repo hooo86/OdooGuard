@@ -329,11 +329,19 @@ presence_of_db() {
     # to install / to upgrade / to remove (opération inachevée) ou absent (pas dans la liste)
     mod=$(as_pg psql -XAtq -d "$db" -c "select coalesce((select state from ir_module_module where name = 'odooguard_presence'), 'absent')" 2>/dev/null || true)
     [[ "$mod" =~ ^[a-z\ ]{1,20}$ ]] || mod="inconnu"
+    # Fichiers du module sur le disque (dossiers de modules d'Odoo, addons_path)
+    local files="absent" ap
+    ap=$(sed -n 's/^[[:space:]]*addons_path[[:space:]]*=[[:space:]]*//p' "$ODOO_CONF" 2>/dev/null | tail -1)
+    local -a _dirs; IFS=',' read -ra _dirs <<< "$ap"
+    for d in "${_dirs[@]}"; do
+        d="${d//[[:space:]]/}"
+        [[ -n "$d" && -f "$d/odooguard_presence/__manifest__.py" ]] && { files="present"; break; }
+    done
     probe=$(as_pg psql -XAtq -d "$db" -c "select to_regclass('public.odooguard_presence') is not null" 2>/dev/null || true)
     if [[ "$probe" == t ]]; then
-        pr=$(as_pg psql -XAtq -v probe="$mod" -d "$db" <<'SQL' 2>/dev/null || echo 'null'
+        pr=$(as_pg psql -XAtq -v probe="$mod" -v files="$files" -d "$db" <<'SQL' 2>/dev/null || echo 'null'
 select json_build_object(
-  'source', 'module', 'probe', :'probe',
+  'source', 'module', 'probe', :'probe', 'files', :'files',
   'online', count(*) filter (where st = 'online'),
   'away', count(*) filter (where st = 'away'),
   'users', coalesce(json_agg(json_build_object('login', login, 'name', name, 'status', st, 'ip', ip)
@@ -352,9 +360,9 @@ from (select u.login, p.name, op.ip,
 SQL
 )
     else
-        pr=$(as_pg psql -XAtq -v probe="$mod" -d "$db" <<'SQL' 2>/dev/null || echo 'null'
+        pr=$(as_pg psql -XAtq -v probe="$mod" -v files="$files" -d "$db" <<'SQL' 2>/dev/null || echo 'null'
 select json_build_object(
-  'source', 'bus', 'probe', :'probe',
+  'source', 'bus', 'probe', :'probe', 'files', :'files',
   'online', count(*) filter (where st = 'online'),
   'away', count(*) filter (where st = 'away'),
   'users', coalesce(json_agg(json_build_object('login', login, 'name', name, 'status', st)
