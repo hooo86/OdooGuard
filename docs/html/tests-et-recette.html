@@ -1,0 +1,290 @@
+<nav class="doc-toc" aria-label="Sommaire"><p class="doc-toc-title">Sommaire</p>
+<ul>
+<li><a href="#tests-et-recette--phase-1"
+id="toc-tests-et-recette--phase-1">Tests et recette — phase 1</a>
+<ul>
+<li><a href="#1-tests-automatisés" id="toc-1-tests-automatisés">1. Tests
+automatisés</a>
+<ul>
+<li><a href="#tests-unitaires-aucune-dépendance-quelques-secondes"
+id="toc-tests-unitaires-aucune-dépendance-quelques-secondes">Tests
+unitaires (aucune dépendance, quelques secondes)</a></li>
+<li><a
+href="#test-dintégration-de-bout-en-bout-machine-jetable-uniquement"
+id="toc-test-dintégration-de-bout-en-bout-machine-jetable-uniquement">Test
+d'intégration de bout en bout (machine jetable uniquement)</a></li>
+</ul></li>
+<li><a
+href="#2-recette-sur-linfrastructure-réelle-critères-dacceptation"
+id="toc-2-recette-sur-linfrastructure-réelle-critères-dacceptation">2.
+Recette sur l'infrastructure réelle (critères d'acceptation)</a>
+<ul>
+<li><a
+href="#r1--restauration-de-lnhc_prod_2025-à-une-heure-donnée-de-la-veille"
+id="toc-r1--restauration-de-lnhc_prod_2025-à-une-heure-donnée-de-la-veille">R1
+— Restauration de <code>LNHC_Prod_2025</code> à une heure donnée de la
+veille</a></li>
+<li><a
+href="#r2--perte-de-données-maximale--1-h-mesurée-sur-une-semaine"
+id="toc-r2--perte-de-données-maximale--1-h-mesurée-sur-une-semaine">R2 —
+Perte de données maximale ≤ 1 h mesurée sur une semaine</a></li>
+<li><a
+href="#r3--échecs-détectés-en-moins-de-15-min-sans-sauvegarde-partielle-valide"
+id="toc-r3--échecs-détectés-en-moins-de-15-min-sans-sauvegarde-partielle-valide">R3
+— Échecs détectés en moins de 15 min, sans sauvegarde partielle
+valide</a></li>
+<li><a href="#r4--test-de-restauration-hebdomadaire"
+id="toc-r4--test-de-restauration-hebdomadaire">R4 — Test de restauration
+hebdomadaire</a></li>
+<li><a href="#r5--impact-imperceptible-pour-les-utilisateurs"
+id="toc-r5--impact-imperceptible-pour-les-utilisateurs">R5 — Impact
+imperceptible pour les utilisateurs</a></li>
+</ul></li>
+</ul></li>
+</ul>
+</nav>
+
+<div class="doc-body">
+<h1 id="tests-et-recette--phase-1">Tests et recette — phase 1</h1>
+<h2 id="1-tests-automatisés">1. Tests automatisés</h2>
+<h3 id="tests-unitaires-aucune-dépendance-quelques-secondes">Tests
+unitaires (aucune dépendance, quelques secondes)</h3>
+<pre class="bash"><code>python3 -m pytest -q</code></pre>
+<p>Ils couvrent :</p>
+<ul>
+<li>la configuration : droits 600 exigés, surcharge par l'environnement,
+aucun secret dans le dépôt ;</li>
+<li>l'interprétation des dates (« hier 14:30 », « -2h », ISO) ;</li>
+<li>la classification des erreurs (E/S, disque plein) et le test
+d'écriture réel ;</li>
+<li>les verrous ;</li>
+<li>l'analyse de <code>pgbackrest info</code> ;</li>
+<li>le versement des WAL : ordre, reprise après échec, rétention du
+tampon ;</li>
+<li>le choix de l'instantané restic ;</li>
+<li>la confirmation des opérations destructives et l'audit ;</li>
+<li>le calcul d'état : WAL en retard, NAS non monté, copie en erreur
+d'E/S → critique ;</li>
+<li>le <strong>filtrage SSH</strong> : 9 tentatives d'injection refusées
+par <code>odooguard-pgbr-gate</code>, 9 par
+<code>odooguard-agent</code>.</li>
+</ul>
+<h3
+id="test-dintégration-de-bout-en-bout-machine-jetable-uniquement">Test
+d'intégration de bout en bout (machine jetable uniquement)</h3>
+<pre class="bash"><code>sudo PG_VERSION=16 tests/integration/lab.sh</code></pre>
+<p>Il faut une machine Ubuntu 24.04 jetable (conteneur ou VM), car
+<strong>le test détruit l'instance PostgreSQL locale</strong>. Paquets
+nécessaires : <code>postgresql-16</code>, <code>pgbackrest</code>,
+<code>restic</code>, <code>rsync</code>, <code>openssh-server</code>,
+<code>sqlite3</code>, <code>acl</code>.</p>
+<p>La même machine joue server01 et OdooGuard, et les échanges passent
+réellement par SSH avec les commandes forcées. Dernier résultat :
+<strong>31 contrôles OK sur 31</strong>.</p>
+<table>
+<thead>
+<tr class="header">
+<th>Étape</th>
+<th>Vérifie</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>1–2</td>
+<td>scripts d'installation réels, <code>archive_mode</code> après
+redémarrage</td>
+</tr>
+<tr class="even">
+<td>4–5</td>
+<td>init, flux WAL pull, complète, incrémentale, fichiers ×2, list,
+status</td>
+</tr>
+<tr class="odd">
+<td>6</td>
+<td><strong>restauration à un instant T</strong> sous un autre nom :
+base à T (« avant » présent, « après » absent), filestore à T, rapport
+de contrôle, propriétaire</td>
+</tr>
+<tr class="even">
+<td>6b</td>
+<td>transaction de 3 s présente seulement dans le segment en cours →
+récupérée (<strong>perte ≈ 0</strong>)</td>
+</tr>
+<tr class="odd">
+<td>7</td>
+<td>refus sans <code>--force</code>, ancienne base renommée et non
+supprimée, journal d'audit</td>
+</tr>
+<tr class="even">
+<td>8</td>
+<td>copie NAS vérifiée, la copie est un dépôt pgBackRest autonome,
+<code>verify</code>, <strong>NAS non monté détecté</strong>, échec
+historisé</td>
+</tr>
+<tr class="odd">
+<td>10</td>
+<td><code>pgbr-reader</code> ne peut ni écrire ni supprimer, lit le
+dépôt chiffré, filtre SSH (<code>expire</code> et shell refusés)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="2-recette-sur-linfrastructure-réelle-critères-dacceptation">2.
+Recette sur l'infrastructure réelle (critères d'acceptation)</h2>
+<h3
+id="r1--restauration-de-lnhc_prod_2025-à-une-heure-donnée-de-la-veille">R1
+— Restauration de <code>LNHC_Prod_2025</code> à une heure donnée de la
+veille</h3>
+<ol type="1">
+<li><p>Le jour J à une heure H (par exemple 15:12), noter une
+modification visible et datée : créer un contact « RECETTE-ODOOGUARD H
+».</p></li>
+<li><p>Le jour J+1, sur la VM de test :</p>
+<pre class="bash"><code>sudo odooguard restore db --db LNHC_Prod_2025 --as RECETTE_J --time &quot;hier 15:13&quot; --target testvm --json | tee /var/lib/odooguard/recette-R1.json</code></pre></li>
+<li><p>Vérifier :</p>
+<ul>
+<li>le contact existe ;</li>
+<li>toute modification faite après 15:13 est absente ;</li>
+<li><code>control.attachments_missing = 0</code> ;</li>
+<li><code>recovery_point</code> du rapport est ≤ 15:13 ;</li>
+<li><code>/web/login</code> répond sur la VM de test.</li>
+</ul></li>
+<li><p>Conserver le rapport JSON et l'extrait d'<code>audit.log</code>
+dans le dossier de recette.</p></li>
+</ol>
+<h3 id="r2--perte-de-données-maximale--1-h-mesurée-sur-une-semaine">R2 —
+Perte de données maximale ≤ 1 h mesurée sur une semaine</h3>
+<p><code>odooguard-status.timer</code> mesure toutes les 5 min la perte
+de données courante :</p>
+<ul>
+<li>base : retard du flux WAL ;</li>
+<li>fichiers : âge du dernier instantané.</li>
+</ul>
+<p>Au bout de 7 jours :</p>
+<pre class="bash"><code>sudo odooguard status --rpo-report 7d</code></pre>
+<p>Attendu :</p>
+<ul>
+<li>base : <strong>quelques secondes</strong> ;</li>
+<li>fichiers : environ 35 min. Les instantanés sont faits toutes les 30
+min, plus la durée d'un passage.</li>
+</ul>
+<p>Les deux maxima doivent être ≤ 1 h. Joindre la sortie au dossier de
+recette.</p>
+<h3
+id="r3--échecs-détectés-en-moins-de-15-min-sans-sauvegarde-partielle-valide">R3
+— Échecs détectés en moins de 15 min, sans sauvegarde partielle
+valide</h3>
+<table>
+<thead>
+<tr class="header">
+<th>Scénario</th>
+<th>Comment le provoquer</th>
+<th>Détection</th>
+<th>Délai</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>NAS absent</td>
+<td><code>sudo umount -l /mnt/nas-odoo</code> (ou couper le
+partage)</td>
+<td><code>nas:nas1</code> critique au contrôle suivant ;
+<code>copy:nas1</code> en échec catégorie <code>mount</code></td>
+<td>≤ 5 min</td>
+</tr>
+<tr class="even">
+<td>Erreur d'E/S</td>
+<td>NAS en lecture seule, ou quota plein côté NAS</td>
+<td>test d'écriture et relecture → catégorie <code>io</code></td>
+<td>≤ 5 min</td>
+</tr>
+<tr class="odd">
+<td>Disque plein</td>
+<td><code>fallocate -l &lt;taille&gt; /srv/odooguard/remplissage</code>
+jusqu'à &lt; <code>min_free_gb</code></td>
+<td><code>disk:repo</code> critique ; la sauvegarde suivante refuse de
+démarrer (<code>space</code>)</td>
+<td>≤ 5 min</td>
+</tr>
+<tr class="even">
+<td>Chaîne d'alerte en panne</td>
+<td><code>sudo odooguard alert-test</code> après avoir faussé
+<code>[smtp] host</code> et le jeton Telegram</td>
+<td>composant <code>alerting</code> critique sur le tableau de bord et
+dans Zabbix</td>
+<td>≤ 5 min</td>
+</tr>
+<tr class="odd">
+<td>Veeam en échec / muet</td>
+<td>désactiver la tâche planifiée Veeam ou provoquer l'échec d'un
+travail</td>
+<td><code>ext:veeam</code> critique</td>
+<td>rapport suivant, ou 26 h sans rapport</td>
+</tr>
+<tr class="even">
+<td>Sauvegarde base en erreur</td>
+<td><code>sudo systemctl stop odooguard-walingest</code>, puis
+<code>systemctl start odooguard-backup-db@incr</code></td>
+<td>échec <code>archive-timeout</code> → <code>OnFailure</code> →
+alerte</td>
+<td>≤ 10 min</td>
+</tr>
+<tr class="odd">
+<td>Flux WAL coupé</td>
+<td><code>sudo systemctl stop odooguard-walreceiver</code></td>
+<td><code>wal</code> critique dès 10 min de retard</td>
+<td>≤ 15 min</td>
+</tr>
+<tr class="even">
+<td>server01 injoignable</td>
+<td>couper le réseau de server01 sur une VM de test</td>
+<td>échec des sauvegardes et retard WAL</td>
+<td>≤ 15 min</td>
+</tr>
+</tbody>
+</table>
+<p>Pour chaque scénario :</p>
+<ul>
+<li>noter l'heure de provocation et l'heure de l'alerte. En phase 1,
+l'alerte est dans l'heure de réception de l'e-mail ou du message
+Telegram (l'heure exacte d'envoi figure dans la page « Alertes » du
+tableau de bord et dans <code>journalctl -t odooguard-alert</code>)
+;</li>
+<li>vérifier avec <code>odooguard list</code> qu'aucune sauvegarde ou
+copie n'a été ajoutée pendant l'incident ;</li>
+<li>remettre en état et vérifier le retour à OK.</li>
+</ul>
+<h3 id="r4--test-de-restauration-hebdomadaire">R4 — Test de restauration
+hebdomadaire</h3>
+<p><code>odooguard-restore-test.timer</code> (samedi 06:30) restaure
+<code>LNHC_Prod_2025</code> sur la VM de test à « hier 16:00 ». Il
+contrôle :</p>
+<ul>
+<li>l'arrêt au bon instant et la fraîcheur des données ;</li>
+<li>les comptages comparés à la production ;</li>
+<li>200 pièces jointes ;</li>
+<li>la neutralisation ;</li>
+<li>le démarrage d'Odoo et la réponse de <code>/web/login</code>.</li>
+</ul>
+<p>Le rapport part par e-mail et Telegram. Critère : un rapport « RÉUSSI
+» reçu chaque samedi pendant la période de recette, et consultable dans
+« Tests de restauration ». Les durées du rapport fournissent la mesure
+du temps de reprise. Le test R1 est le même avec un instant choisi à la
+main :</p>
+<pre class="bash"><code>sudo odooguard restore-test --time &quot;hier 15:13&quot;</code></pre>
+<h3 id="r5--impact-imperceptible-pour-les-utilisateurs">R5 — Impact
+imperceptible pour les utilisateurs</h3>
+<p>Mesure sur une journée ouvrée complète, depuis OdooGuard :</p>
+<pre class="bash"><code>sudo -u odooguard python3 /opt/odooguard/tools/mesure-impact.py --url http://192.168.8.80:8069/web/login --duree 10h --intervalle 10 --csv /var/lib/odooguard/impact-$(date +%F).csv</code></pre>
+<p>Le script compare le temps de réponse médian et le 95e centile
+<strong>avec et sans</strong> sauvegarde en cours. Critère proposé : p95
+pendant une sauvegarde ≤ p95 hors sauvegarde + 20 %, et aucune erreur.
+Compléter sur server01 avec <code>vmstat 10</code> et
+<code>iostat -x 10</code> (paquet <code>sysstat</code>) pendant une
+incrémentale.</p>
+<p>Leviers si l'impact est visible :</p>
+<ul>
+<li><code>process-max=1</code> dans <code>pgbackrest.conf</code> ;</li>
+<li><code>rsync_bwlimit_day</code> plus bas ;</li>
+<li>incrémentales toutes les 2 h (le RPO ne dépend pas d'elles).</li>
+</ul>
+</div>

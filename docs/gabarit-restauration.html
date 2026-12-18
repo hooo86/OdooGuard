@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Procédure de restauration — Odoo du LNHC</title>
+<style>
+:root{--ink:#1a1d23;--muted:#5b6270;--line:#d9dee6;--soft:#f4f6fa;--brand:#0b3a75;--accent:#c4521c;--ok:#1d7a46;--code:#f6f8fa;--warn-bg:#fff6e5;}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;font:15px/1.55 "Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;color:var(--ink);background:#fff}
+.layout{display:grid;grid-template-columns:290px minmax(0,1fr);min-height:100vh}
+nav#TOC{position:sticky;top:0;height:100vh;overflow:auto;padding:20px 16px 40px;background:var(--soft);border-right:1px solid var(--line);font-size:13px}
+nav#TOC .brand{font-weight:700;color:var(--brand);font-size:15px;margin:0 0 4px}
+nav#TOC .sub{color:var(--muted);font-size:12px;margin:0 0 14px}
+nav#TOC input{width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:7px;font:inherit;margin-bottom:12px}
+nav#TOC ul{list-style:none;margin:0;padding:0}
+nav#TOC ul ul{padding-left:12px}
+nav#TOC li{margin:1px 0}
+nav#TOC a{display:block;padding:3px 6px;border-radius:5px;color:var(--ink);text-decoration:none}
+nav#TOC a:hover{background:#e6ebf3}
+nav#TOC a.active{background:var(--brand);color:#fff}
+nav#TOC > ul > li > a{font-weight:600;margin-top:6px}
+main{min-width:0;padding:28px clamp(16px,4vw,56px) 80px;max-width:1080px}
+header.doc{border-bottom:3px solid var(--accent);padding-bottom:12px;margin-bottom:18px}
+header.doc h1{margin:0;color:var(--brand);font-size:28px;line-height:1.2}
+header.doc p{margin:6px 0 0;color:var(--muted)}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.toolbar button{font:inherit;font-size:13px;padding:6px 12px;border:1px solid var(--line);background:#fff;border-radius:7px;cursor:pointer}
+.toolbar button:hover{background:var(--soft)}
+h1{font-size:24px}
+h2{font-size:21px;color:var(--brand);margin:38px 0 10px;padding:6px 10px;background:var(--soft);border-left:5px solid var(--brand);border-radius:0 6px 6px 0}
+h3{font-size:17px;color:var(--brand);margin:28px 0 8px;padding-bottom:4px;border-bottom:1px solid var(--line)}
+h2,h3{scroll-margin-top:12px}
+a{color:#1446a0}
+p,li{max-width:80ch}
+table{border-collapse:collapse;width:100%;margin:10px 0 16px;font-size:14px;display:block;overflow-x:auto}
+th,td{border:1px solid var(--line);padding:6px 9px;vertical-align:top;text-align:left}
+th{background:var(--soft);font-weight:600}
+tbody tr:nth-child(even) td{background:#fbfcfe}
+code{font:13px/1.45 ui-monospace,"Cascadia Code",Consolas,"DejaVu Sans Mono",monospace;background:var(--code);padding:1px 4px;border-radius:4px;overflow-wrap:anywhere}
+pre{position:relative;background:var(--code);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:6px;padding:10px 12px;padding-right:84px;overflow-x:auto;margin:8px 0 12px}
+pre code{background:none;padding:0;white-space:pre-wrap;word-break:break-all}
+pre .copy{position:absolute;top:6px;right:6px;font:12px system-ui,sans-serif;padding:3px 9px;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:pointer;color:var(--muted)}
+pre .copy.done{color:var(--ok);border-color:var(--ok)}
+li input[type=checkbox]{transform:scale(1.15);margin-right:6px;vertical-align:-1px}
+ul.task-list{list-style:none;padding-left:4px}
+hr{border:0;border-top:1px solid var(--line);margin:28px 0}
+blockquote{margin:10px 0;padding:8px 12px;background:var(--warn-bg);border-left:4px solid #e0a100;border-radius:0 6px 6px 0}
+.hidden-by-filter{display:none}
+@media (max-width:860px){.layout{grid-template-columns:minmax(0,1fr)}nav#TOC{position:static;height:auto;max-height:55vh;border-right:0;border-bottom:1px solid var(--line)}}
+@media print{
+  @page{size:A4;margin:14mm 13mm 16mm}
+  body{font-size:10.5pt}
+  .layout{display:block}
+  nav#TOC,.toolbar,pre .copy{display:none!important}
+  main{max-width:none;padding:0}
+  h2{break-after:avoid;margin-top:18px}
+  h3{break-after:avoid}
+  pre,tr{break-inside:avoid}
+  pre{padding-right:12px}
+  a{color:inherit;text-decoration:none}
+  table{display:table}
+}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav id="TOC" aria-label="Sommaire">
+<p class="brand">Restauration — LNHC</p>
+<p class="sub">Odoo 17 · OdooGuard</p>
+<input type="search" id="toc-filter" placeholder="Filtrer le sommaire…" aria-label="Filtrer le sommaire">
+$toc$
+</nav>
+<main>
+<header class="doc">
+<h1>Procédure de restauration — Odoo du LNHC</h1>
+<p>Version du $date$ · document à imprimer et à ranger avec le pli scellé des secrets.</p>
+<div class="toolbar">
+<button type="button" onclick="window.print()">Imprimer / PDF</button>
+<button type="button" id="reset-checks">Décocher toutes les cases</button>
+</div>
+</header>
+$body$
+</main>
+</div>
+<script>
+(function(){
+  // Boutons « Copier » sur chaque commande
+  document.querySelectorAll('pre').forEach(function(pre){
+    var b=document.createElement('button');b.type='button';b.className='copy';b.textContent='Copier';
+    b.addEventListener('click',function(){
+      var t=pre.querySelector('code')?pre.querySelector('code').innerText:pre.innerText;
+      var done=function(){b.textContent='Copié ✓';b.classList.add('done');setTimeout(function(){b.textContent='Copier';b.classList.remove('done')},1500)};
+      if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(done)}
+      else{var ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');done()}catch(e){}document.body.removeChild(ta)}
+    });
+    pre.appendChild(b);
+  });
+  // Cases à cocher utilisables (mémorisées dans ce navigateur)
+  var boxes=document.querySelectorAll('li input[type=checkbox]');
+  boxes.forEach(function(cb,i){
+    cb.disabled=false;var k='restauration-lnhc-case-'+i;
+    try{cb.checked=localStorage.getItem(k)==='1'}catch(e){}
+    cb.addEventListener('change',function(){try{localStorage.setItem(k,cb.checked?'1':'0')}catch(e){}});
+  });
+  document.getElementById('reset-checks').addEventListener('click',function(){
+    boxes.forEach(function(cb,i){cb.checked=false;try{localStorage.removeItem('restauration-lnhc-case-'+i)}catch(e){}});
+  });
+  // Filtre du sommaire
+  var f=document.getElementById('toc-filter');
+  f.addEventListener('input',function(){
+    var q=f.value.toLowerCase();
+    document.querySelectorAll('#TOC li').forEach(function(li){
+      li.classList.toggle('hidden-by-filter',q&&li.innerText.toLowerCase().indexOf(q)<0);
+    });
+  });
+  // Section en cours surlignée dans le sommaire
+  var links={};document.querySelectorAll('#TOC a').forEach(function(a){links[decodeURIComponent(a.getAttribute('href').slice(1))]=a});
+  if('IntersectionObserver' in window){
+    var obs=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting&&links[e.target.id]){
+      Object.values(links).forEach(function(a){a.classList.remove('active')});links[e.target.id].classList.add('active');}})},{rootMargin:'0px 0px -75% 0px'});
+    document.querySelectorAll('main h2[id],main h3[id]').forEach(function(h){obs.observe(h)});
+  }
+})();
+</script>
+</body>
+</html>

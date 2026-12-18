@@ -1,0 +1,31 @@
+# /etc/odooguard-agent.conf  sur server01 et la VM de test (root:root 644, sans secret)
+ODOO_USER=odoo
+ODOO_DB_USER=odoo
+ODOO_SERVICE=odoo
+ODOO_CONF=/etc/odoo/odoo.conf
+ODOO_BIN=/usr/bin/odoo
+FILESTORE=/var/lib/odoo/.local/share/Odoo/filestore
+# Chemins que « odooguard restore files --push » / « restore full » peuvent
+# réinstaller, avec propriétaire:groupe à appliquer (modules du LNHC : dossier du paquet).
+IMPORT_PATHS="/etc/odoo:odoo:odoo /usr/lib/python3/dist-packages/odoo/oca_17:root:root /usr/lib/python3/dist-packages/odoo/extra-addons-17:root:root /usr/lib/python3/dist-packages/odoo/ayrade_17:root:root /usr/lib/python3/dist-packages/odoo/ayrade_payroll_17:root:root /usr/lib/python3/dist-packages/odoo/lnhc:root:root /var/lib/odoo/.local/share/Odoo/filestore:odoo:odoo"
+RECOVERY_TIMEOUT=21600
+# VM de test UNIQUEMENT : autorise la suppression des bases ogtest_* (tests de restauration)
+ALLOW_TEST_DROP=no
+# Bases que le bouton « Supprimer » (Réglages → Bases Odoo) ne peut jamais supprimer,
+# en plus de db_name d'odoo.conf ; séparées par des espaces.
+PROTECTED_DBS=""
+# Surveillance (verbe « monitor », lecture seule) : services surveillés EN PLUS
+# d'Odoo, des instances PostgreSQL, de nginx, cron et ssh. Ex. "redis-server wkhtmltopdf"
+MONITOR_SERVICES=""
+# Certificat HTTPS d'Odoo (verbes « cert-status » et « cert-renew »). Vides = lus dans la
+# configuration nginx (ssl_certificate / ssl_certificate_key) ou apache2.
+CERT_FILE=""
+CERT_KEY=""
+# auto : certbot si le certificat est sous /etc/letsencrypt, cloudflare si l'émetteur est
+# Cloudflare (renouvelé par OdooGuard), autosigné régénéré s'il est autosigné, sinon rien
+# (certificat d'une autre autorité : à renouveler auprès d'elle).
+CERT_METHOD=auto
+# Durée d'un certificat autosigné régénéré (jours)
+CERT_DAYS=397
+# Serveur web à recharger après renouvellement ; vide = nginx, apache2 ou haproxy actif
+WEB_SERVICE=""

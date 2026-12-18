@@ -1,0 +1,343 @@
+<nav class="doc-toc" aria-label="Sommaire"><p class="doc-toc-title">Sommaire</p>
+<ul>
+<li><a href="#installation--phase-1-socle"
+id="toc-installation--phase-1-socle">Installation — phase 1 (socle)</a>
+<ul>
+<li><a href="#étape-0--relevés-préalables-sur-server01"
+id="toc-étape-0--relevés-préalables-sur-server01">Étape 0 — Relevés
+préalables sur server01</a></li>
+<li><a href="#étape-1--vm-odooguard-ubuntu-server-2404-lts"
+id="toc-étape-1--vm-odooguard-ubuntu-server-2404-lts">Étape 1 — VM
+OdooGuard (Ubuntu Server 24.04 LTS)</a></li>
+<li><a href="#étape-2--installation-dodooguard"
+id="toc-étape-2--installation-dodooguard">Étape 2 — Installation
+d'OdooGuard</a></li>
+<li><a href="#étape-3--préparation-de-server01-sans-coupure"
+id="toc-étape-3--préparation-de-server01-sans-coupure">Étape 3 —
+Préparation de server01 (sans coupure)</a>
+<ul>
+<li><a href="#modifications-exactes-de-la-configuration-postgresql"
+id="toc-modifications-exactes-de-la-configuration-postgresql">Modifications
+exactes de la configuration PostgreSQL</a></li>
+</ul></li>
+<li><a href="#étape-4--fenêtre-de-maintenance-odoo-coupé-environ-1-min"
+id="toc-étape-4--fenêtre-de-maintenance-odoo-coupé-environ-1-min">Étape
+4 — Fenêtre de maintenance (Odoo coupé environ 1 min)</a></li>
+<li><a
+href="#étape-5--initialisation-et-première-sauvegarde-sur-odooguard"
+id="toc-étape-5--initialisation-et-première-sauvegarde-sur-odooguard">Étape
+5 — Initialisation et première sauvegarde (sur OdooGuard)</a></li>
+<li><a href="#étape-6--activation-des-planifications"
+id="toc-étape-6--activation-des-planifications">Étape 6 — Activation des
+planifications</a></li>
+<li><a href="#étape-7--contrôles-de-fin-dinstallation"
+id="toc-étape-7--contrôles-de-fin-dinstallation">Étape 7 — Contrôles de
+fin d'installation</a></li>
+</ul></li>
+</ul>
+</nav>
+
+<div class="doc-body">
+<h1 id="installation--phase-1-socle">Installation — phase 1 (socle)</h1>
+<p>Durée estimée : une demi-journée, plus une <strong>fenêtre de
+maintenance d'environ 5 min</strong> sur server01 (redémarrage de
+PostgreSQL, Odoo coupé environ 1 min).</p>
+<p>Hypothèses (à adapter) : OdooGuard = <code>192.168.8.81</code>, VM de
+test = <code>192.168.8.82</code>. Les valeurs marquées <strong>[À
+VÉRIFIER]</strong> sont à confirmer sur place.</p>
+<hr />
+<h2 id="étape-0--relevés-préalables-sur-server01">Étape 0 — Relevés
+préalables sur server01</h2>
+<pre class="bash"><code>pg_lsclusters</code></pre>
+<pre class="bash"><code>psql -V</code></pre>
+<pre class="bash"><code>cat /etc/debian_version</code></pre>
+<pre class="bash"><code>df -h /var/lib/postgresql /var/lib/odoo</code></pre>
+<pre class="bash"><code>grep -E &#39;^(addons_path|data_dir|db_user|db_host)&#39; /etc/odoo/odoo.conf</code></pre>
+<pre class="bash"><code>sudo -u postgres psql -XAtc &quot;select name, setting from pg_settings where name in (&#39;wal_level&#39;,&#39;archive_mode&#39;,&#39;archive_command&#39;,&#39;listen_addresses&#39;,&#39;max_wal_senders&#39;,&#39;max_replication_slots&#39;)&quot;</code></pre>
+<p>Noter :</p>
+<ul>
+<li>la <strong>version majeure de PostgreSQL</strong>. Debian 12 → 15.
+Tous les fichiers sont écrits pour 15 ; les scripts acceptent
+<code>PG_VERSION=</code> ;</li>
+<li>le <strong>chemin des modules additionnels</strong>
+(<code>addons_path</code>), à reporter dans <code>file_sources</code> et
+<code>IMPORT_PATHS</code> ;</li>
+<li>l'<strong>espace libre</strong> sous
+<code>/var/lib/postgresql</code>. Il borne
+<code>max_slot_wal_keep_size</code> (20 Go par défaut) et doit
+permettre, lors d'une restauration de l'instance, de conserver l'ancien
+répertoire.</li>
+</ul>
+<p>Sauvegarde de sécurité avant toute modification : laisser tourner une
+dernière fois <code>odoo_backup.sh</code> et vérifier le snapshot Veeam
+de server01.</p>
+<hr />
+<h2 id="étape-1--vm-odooguard-ubuntu-server-2404-lts">Étape 1 — VM
+OdooGuard (Ubuntu Server 24.04 LTS)</h2>
+<p>1.1 Créer la VM : 4 vCPU, 8 Go de RAM, disque système de 40 Go,
+<strong>second disque de 1 To</strong> pour les dépôts, de préférence
+sur un autre datastore que server01. Réseau dans le même VLAN que
+server01. IP fixe 192.168.8.81.</p>
+<p>1.2 Installer Ubuntu Server 24.04 minimal, avec OpenSSH, et activer
+les mises à jour de sécurité automatiques
+(<code>unattended-upgrades</code>).</p>
+<p>1.3 Formater et monter le disque des dépôts :</p>
+<pre class="bash"><code>sudo mkfs.ext4 -L odooguard /dev/sdb</code></pre>
+<pre class="bash"><code>echo &#39;LABEL=odooguard /srv/odooguard ext4 defaults,noatime 0 2&#39; | sudo tee -a /etc/fstab</code></pre>
+<pre class="bash"><code>sudo mkdir -p /srv/odooguard &amp;&amp; sudo mount /srv/odooguard</code></pre>
+<p>1.4 Montages des NAS.</p>
+<p><strong>Plus simple, après l'installation de la phase 3 :</strong>
+menu <strong>NAS</strong> du tableau de bord
+(<code>docs/installation-phase3.md</code>, section 5 bis). Les étapes
+ci-dessous sont la méthode manuelle équivalente. Les identifiants vont
+dans un fichier 600, jamais dans fstab :</p>
+<pre class="bash"><code>sudo install -d -m 700 /etc/odooguard</code></pre>
+<pre class="bash"><code>sudo install -m 600 /dev/null /etc/odooguard/nas1.cred</code></pre>
+<pre class="bash"><code>sudoedit /etc/odooguard/nas1.cred</code></pre>
+<p>Contenu de <code>nas1.cred</code> : <code>username=...</code>,
+<code>password=...</code>, <code>domain=...</code>, une clé par ligne.
+Faire de même pour <code>nas2.cred</code>. Les UID et GID
+d'<code>odooguard</code> sont connus après l'étape 2 ; les remplacer
+ci-dessous. Lignes à ajouter à <code>/etc/fstab</code> :</p>
+<pre><code>//192.168.8.30/odoo     /mnt/nas-odoo     cifs  credentials=/etc/odooguard/nas1.cred,uid=odooguard,gid=odooguard,file_mode=0640,dir_mode=0750,vers=3.0,soft,echo_interval=15,_netdev,x-systemd.automount,x-systemd.mount-timeout=30  0 0
+//192.168.3.19/Backups  /mnt/nas-backups  cifs  credentials=/etc/odooguard/nas2.cred,uid=odooguard,gid=odooguard,file_mode=0640,dir_mode=0750,vers=3.0,soft,echo_interval=15,_netdev,x-systemd.automount,x-systemd.mount-timeout=30  0 0</code></pre>
+<p><code>soft</code> : si le NAS ne répond plus, l'écriture échoue avec
+une erreur d'E/S au lieu de bloquer indéfiniment (ce que ferait
+<code>hard</code>) ; OdooGuard la détecte, alerte et retente (test
+d'écriture et relecture avant chaque copie, puis toutes les 5 min).</p>
+<hr />
+<h2 id="étape-2--installation-dodooguard">Étape 2 — Installation
+d'OdooGuard</h2>
+<pre class="bash"><code>git clone &lt;url-du-dépôt&gt; /root/odooguard-src</code></pre>
+<pre class="bash"><code>cd /root/odooguard-src &amp;&amp; sudo ODOO_IP=192.168.8.80 OG_IP=192.168.8.81 PG_VERSION=15 ./install/install-odooguard.sh</code></pre>
+<p>Le script :</p>
+<ul>
+<li>ajoute apt.postgresql.org ;</li>
+<li>installe <code>postgresql-15</code> (binaires seulement, aucune
+instance créée), pgBackRest, restic et rsync ;</li>
+<li>crée les comptes <code>odooguard</code> et <code>pgbr-reader</code>
+(lecture seule) et l'arborescence ;</li>
+<li>génère <strong>une seule fois</strong> les secrets :
+<code>restic.pass</code>, <code>pgbackrest-cipher.pass</code> et
+<code>pgpass</code> ;</li>
+<li>génère les clés SSH <code>id_agent</code> et
+<code>id_pgbackrest</code> ;</li>
+<li>installe la configuration et les unités systemd <strong>sans les
+activer</strong>.</li>
+</ul>
+<p>Il affiche à la fin :</p>
+<ul>
+<li>les deux clés publiques à installer sur server01 ;</li>
+<li>le mot de passe du rôle de réplication, 5e champ de
+<code>/etc/odooguard/pgpass</code>.</li>
+</ul>
+<p><strong>Imprimer <code>restic.pass</code> et
+<code>pgbackrest-cipher.pass</code> et les ranger sous pli
+scellé</strong> (coffre, avec la procédure de restauration). Sans eux,
+les copies NAS sont inutilisables.</p>
+<p>Relire <code>/etc/odooguard/odooguard.conf</code> et corriger les
+valeurs <strong>[À VÉRIFIER]</strong> (<code>file_sources</code>,
+cibles, NAS).</p>
+<hr />
+<h2 id="étape-3--préparation-de-server01-sans-coupure">Étape 3 —
+Préparation de server01 (sans coupure)</h2>
+<p>Copier le dépôt sur server01, puis :</p>
+<pre class="bash"><code>sudo OG_IP=192.168.8.81 PG_VERSION=15 AGENT_PUBKEY=&quot;$(cat id_agent.pub)&quot; PGBR_PUBKEY=&quot;$(cat id_pgbackrest.pub)&quot; REPL_PASSWORD=&#39;&lt;5e champ du pgpass&gt;&#39; ./install/install-server01.sh</code></pre>
+<p>Le script ne redémarre rien. Il :</p>
+<ol type="1">
+<li>ajoute apt.postgresql.org et installe pgBackRest, à la <strong>même
+version</strong> que sur OdooGuard ;</li>
+<li>installe <code>odooguard-agent</code>,
+<code>odooguard-pgbr-gate</code>, <code>odooguard-export</code> et
+<code>/etc/odooguard-agent.conf</code> ;</li>
+<li>ajoute les clés d'OdooGuard avec
+<code>restrict,from="192.168.8.81",command="…"</code> et
+<code>PermitRootLogin forced-commands-only</code> ;</li>
+<li>crée le rôle <code>odooguard_repl</code> (REPLICATION, sans autre
+droit) et le slot <code>odooguard</code> ;</li>
+<li>ajoute la ligne <code>pg_hba.conf</code> et dépose
+<code>conf.d/odooguard.conf</code>, puis recharge PostgreSQL ;</li>
+<li>ouvre le port 5432 à OdooGuard seulement, si ufw est actif ;</li>
+<li>sauvegarde chaque fichier modifié en
+<code>*.avant-odooguard</code>.</li>
+</ol>
+<p>Il affiche la clé publique <code>postgres@server01</code> à autoriser
+pour <code>pgbr-reader</code> sur OdooGuard :</p>
+<pre class="bash"><code>echo &#39;restrict,from=&quot;192.168.8.80,192.168.8.82&quot;,command=&quot;/usr/local/sbin/odooguard-pgbr-gate repo&quot; ssh-ed25519 AAAA... postgres@server01-restore&#39; | sudo tee -a /var/lib/pgbr-reader/.ssh/authorized_keys</code></pre>
+<p>Empreintes d'hôte. <strong>Vérifier visuellement</strong> l'empreinte
+affichée contre celle de la console de server01
+(<code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>). Sur
+OdooGuard :</p>
+<pre class="bash"><code>sudo -u odooguard sh -c &#39;ssh-keyscan 192.168.8.80 &gt;&gt; ~/.ssh/known_hosts&#39;</code></pre>
+<p>Sur server01 :</p>
+<pre class="bash"><code>sudo -u postgres sh -c &#39;ssh-keyscan 192.168.8.81 &gt;&gt; ~/.ssh/known_hosts&#39;</code></pre>
+<h3
+id="modifications-exactes-de-la-configuration-postgresql">Modifications
+exactes de la configuration PostgreSQL</h3>
+<p>Fichier ajouté :
+<code>/etc/postgresql/15/main/conf.d/odooguard.conf</code>, voir
+<code>conf/postgresql/odooguard.conf</code>.</p>
+<table>
+<thead>
+<tr class="header">
+<th>Paramètre</th>
+<th>Avant (défaut Debian)</th>
+<th>Après</th>
+<th>Prise en compte</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>listen_addresses</code></td>
+<td><code>localhost</code></td>
+<td><code>localhost,192.168.8.80</code></td>
+<td><strong>redémarrage</strong></td>
+</tr>
+<tr class="even">
+<td><code>wal_level</code></td>
+<td><code>replica</code></td>
+<td><code>replica</code> (explicite)</td>
+<td>redémarrage si modifié</td>
+</tr>
+<tr class="odd">
+<td><code>archive_mode</code></td>
+<td><code>off</code></td>
+<td><code>on</code></td>
+<td><strong>redémarrage</strong></td>
+</tr>
+<tr class="even">
+<td><code>archive_command</code></td>
+<td>vide</td>
+<td><code>/bin/true # pgbackrest : …</code></td>
+<td>rechargement</td>
+</tr>
+<tr class="odd">
+<td><code>archive_timeout</code></td>
+<td><code>0</code></td>
+<td><code>300</code></td>
+<td>rechargement</td>
+</tr>
+<tr class="even">
+<td><code>max_wal_senders</code></td>
+<td><code>10</code></td>
+<td><code>10</code></td>
+<td>redémarrage si modifié</td>
+</tr>
+<tr class="odd">
+<td><code>max_replication_slots</code></td>
+<td><code>10</code></td>
+<td><code>10</code></td>
+<td>redémarrage si modifié</td>
+</tr>
+<tr class="even">
+<td><code>max_slot_wal_keep_size</code></td>
+<td><code>-1</code></td>
+<td><code>20GB</code> <strong>[À VÉRIFIER : espace libre]</strong></td>
+<td>rechargement</td>
+</tr>
+<tr class="odd">
+<td><code>wal_compression</code></td>
+<td><code>off</code></td>
+<td><code>lz4</code></td>
+<td>rechargement</td>
+</tr>
+</tbody>
+</table>
+<p>Ligne ajoutée <strong>en tête</strong> de <code>pg_hba.conf</code>
+(rechargement) :</p>
+<pre><code>host    replication     odooguard_repl      192.168.8.81/32     scram-sha-256</code></pre>
+<hr />
+<h2 id="étape-4--fenêtre-de-maintenance-odoo-coupé-environ-1-min">Étape
+4 — Fenêtre de maintenance (Odoo coupé environ 1 min)</h2>
+<p>Prévenir les utilisateurs, puis sur server01 :</p>
+<pre class="bash"><code>sudo -u postgres psql -XAtc &quot;select name, setting from pg_settings where pending_restart&quot;</code></pre>
+<pre class="bash"><code>sudo systemctl stop odoo</code></pre>
+<p>Facultatif, recommandé : passer PostgreSQL sur les paquets pgdg, même
+version majeure (mise à jour mineure, sans conversion de données) :</p>
+<pre class="bash"><code>sudo apt-get install -y --only-upgrade postgresql-15 postgresql-client-15</code></pre>
+<p>Redémarrage, puis contrôles :</p>
+<pre class="bash"><code>sudo systemctl restart postgresql@15-main</code></pre>
+<pre class="bash"><code>sudo -u postgres psql -XAtc &quot;show archive_mode; show listen_addresses&quot;</code></pre>
+<pre class="bash"><code>sudo systemctl start odoo</code></pre>
+<pre class="bash"><code>curl -s -o /dev/null -w &#39;%{http_code}\n&#39; http://localhost:8069/web/login</code></pre>
+<p>Retour arrière immédiat en cas de problème :
+<code>docs/retour-arriere-phase1.md</code>, section A.</p>
+<hr />
+<h2
+id="étape-5--initialisation-et-première-sauvegarde-sur-odooguard">Étape
+5 — Initialisation et première sauvegarde (sur OdooGuard)</h2>
+<pre class="bash"><code>sudo systemctl enable --now odooguard-walreceiver.service</code></pre>
+<pre class="bash"><code>sudo odooguard init</code></pre>
+<p><code>init</code> récupère <code>pg_control</code>, crée la stanza
+pgBackRest et initialise restic. Démarrer ensuite le versement des WAL
+et vérifier :</p>
+<pre class="bash"><code>sudo systemctl enable --now odooguard-walingest.service</code></pre>
+<pre class="bash"><code>sudo -u odooguard pgbackrest --stanza=lnhc check</code></pre>
+<p>Première sauvegarde complète, de préférence le soir. Durée attendue :
+30 à 60 min.</p>
+<pre class="bash"><code>sudo systemctl start odooguard-backup-db@full.service</code></pre>
+<p>Puis la première sauvegarde des fichiers. Elle copie environ 60 Go,
+ensuite seulement les différences.</p>
+<pre class="bash"><code>sudo systemctl start odooguard-backup-files.service</code></pre>
+<p>Initialiser les copies NAS : la première est longue, les suivantes
+incrémentales.</p>
+<pre class="bash"><code>sudo install -d -o odooguard -g odooguard /mnt/nas-odoo/odooguard /mnt/nas-backups/odooguard</code></pre>
+<pre class="bash"><code>sudo systemctl start odooguard-copy.service</code></pre>
+<p>État :</p>
+<pre class="bash"><code>sudo odooguard status</code></pre>
+<pre class="bash"><code>sudo odooguard list</code></pre>
+<hr />
+<h2 id="étape-6--activation-des-planifications">Étape 6 — Activation des
+planifications</h2>
+<pre class="bash"><code>sudo systemctl enable --now odooguard-backup-db-full.timer odooguard-backup-db-diff.timer odooguard-backup-db-incr.timer odooguard-backup-files.timer odooguard-copy.timer odooguard-verify-quick.timer odooguard-verify-full.timer odooguard-maintenance.timer odooguard-status.timer</code></pre>
+<pre class="bash"><code>systemctl list-timers &#39;odooguard*&#39;</code></pre>
+<p>Laisser tourner l'ancien <code>odoo_backup.sh</code> en parallèle
+<strong>pendant 2 semaines</strong> : il reste le filet de sécurité
+jusqu'à la recette (<code>docs/tests-et-recette.md</code>). Le
+désactiver ensuite, ou le passer en hebdomadaire.</p>
+<hr />
+<h2 id="étape-7--contrôles-de-fin-dinstallation">Étape 7 — Contrôles de
+fin d'installation</h2>
+<table>
+<thead>
+<tr class="header">
+<th>Contrôle</th>
+<th>Commande</th>
+<th>Attendu</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Flux WAL actif</td>
+<td><code>sudo odooguard status</code></td>
+<td><code>wal</code> OK, retard &lt; 10 s</td>
+</tr>
+<tr class="even">
+<td>Slot côté server01</td>
+<td><code>sudo -u postgres psql -c "select slot_name, active, wal_status from pg_replication_slots"</code></td>
+<td><code>active = t</code>, <code>reserved</code></td>
+</tr>
+<tr class="odd">
+<td>server01 ne peut pas écrire</td>
+<td><code>sudo -u pgbr-reader touch /srv/odooguard/pgbackrest/x</code></td>
+<td><em>Permission denied</em></td>
+</tr>
+<tr class="even">
+<td>Filtre SSH</td>
+<td>depuis server01 :
+<code>sudo -u postgres ssh pgbr-reader@192.168.8.81 id</code></td>
+<td>refusé</td>
+</tr>
+<tr class="odd">
+<td>Restauration de test</td>
+<td><code>sudo odooguard restore db --db LNHC_Prod_2025 --as LNHC_essai --target testvm --time "-1h"</code></td>
+<td>rapport JSON, base neutralisée</td>
+</tr>
+<tr class="even">
+<td>Journal d'audit</td>
+<td><code>sudo tail /var/log/odooguard/audit.log</code></td>
+<td>entrées <code>restore-db</code></td>
+</tr>
+</tbody>
+</table>
+</div>

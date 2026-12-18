@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Documentation{% endblock %}
+{% block page_title %}Documentation{% endblock %}
+{% block page_subtitle %}Guides et procédures d'OdooGuard, à jour avec la version installée.{% endblock %}
+{% block content %}
+{% if pdf %}<p class="banner banner-info">{{ icon('info') }}<span>La <strong>procédure de restauration</strong> doit aussi exister sur papier, hors de la salle serveur :
+  <a href="/documentation/restauration.pdf">télécharger le PDF à imprimer</a>.</span></p>{% endif %}
+<div class="settings-grid">
+  {% for d in docs %}
+  <a class="card settings-card" href="/documentation/{{ d.name }}"><strong>{{ icon('menu_book') }}{{ d.title }}</strong><span class="muted">{{ d.desc }}</span></a>
+  {% else %}
+  <p class="muted">Documentation absente de cette installation (dossier <code>docs/html</code>).</p>
+  {% endfor %}
+</div>
+{% endblock %}

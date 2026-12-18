@@ -1,0 +1,185 @@
+#!/usr/bin/python3 -I
+# =============================================================================
+# odooguard-webcert-helper : certificat Let's Encrypt du tableau de bord OdooGuard
+# (exécuté en root via sudo par odooguard-jobs et odooguard-status)
+#
+#   status                 domaine, minuteur certbot, crochet, droits du jeton (JSON)
+#   obtain DOMAINE         premier certificat (jeton Cloudflare sur l'entrée standard,
+#                          facultatif s'il est déjà enregistré) puis installation
+#   renew [--force]        renouvellement (« certbot renew ») ; sans --force, seulement
+#                          s'il expire dans moins de 30 jours
+#   test                   essai à blanc (« certbot renew --dry-run ») : jeton, DNS, accès
+#   token                  remplace le jeton Cloudflare (lu sur l'entrée standard)
+#
+# Validation par le DNS Cloudflare uniquement. Le jeton n'est jamais passé en
+# argument : fichier /etc/letsencrypt/odooguard-web-cloudflare.ini (root, 600).
+# Chaque renouvellement passe par le crochet de déploiement, qui copie le certificat
+# dans /etc/odooguard/web et redémarre odooguard-web.
+# =============================================================================
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = os.environ.get("ODOOGUARD_WEBCERT_TESTROOT", "")  # tests uniquement (sudo l'efface)
+LE = ROOT + "/etc/letsencrypt"
+CREDS = LE + "/odooguard-web-cloudflare.ini"
+HOOK = LE + "/renewal-hooks/deploy/odooguard-web"
+WEB = ROOT + "/etc/odooguard/web"
+DOMAIN_FILE = WEB + "/letsencrypt.domain"
+CRT, KEY = WEB + "/odooguard.crt", WEB + "/odooguard.key"
+DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,200}$")
+CERTBOT = os.environ.get("ODOOGUARD_WEBCERT_CERTBOT", "") if ROOT else ""
+CERTBOT = CERTBOT or shutil.which("certbot") or "/usr/bin/certbot"
+
+
+def out(ok, **kw):
+    print(json.dumps({"ok": ok, **kw}, ensure_ascii=False))
+    sys.exit(0 if ok else 2)
+
+
+def domain():
+    try:
+        d = open(DOMAIN_FILE, encoding="ascii").read().strip()
+    except OSError:
+        out(False, error="aucun certificat Let's Encrypt configuré pour le tableau de bord "
+                         "(« Obtenir le certificat » ou install/web-cert-letsencrypt.sh)")
+    if not DOMAIN_RE.match(d):
+        out(False, error=f"domaine invalide dans {DOMAIN_FILE}")
+    return d
+
+
+def tail(text, n=6):
+    lines = [ln for ln in (text or "").splitlines() if ln.strip()]
+    return " | ".join(lines[-n:])[-600:]
+
+
+def certbot(*args, timeout=900):
+    if not os.path.exists(CERTBOT):
+        out(False, error="certbot absent : sudo apt-get install certbot python3-certbot-dns-cloudflare")
+    try:
+        return subprocess.run([CERTBOT, *args], capture_output=True, text=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        out(False, error=f"certbot : délai dépassé ({timeout} s)")
+
+
+def write_token(token):
+    token = token.strip()
+    if not TOKEN_RE.match(token):
+        out(False, error="jeton Cloudflare invalide (lettres, chiffres, - et _, 20 à 200 caractères)")
+    os.makedirs(LE, mode=0o700, exist_ok=True)
+    tmp = CREDS + ".new"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(f"dns_cloudflare_api_token = {token}\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, CREDS)
+
+
+def write_hook(d):
+    os.makedirs(os.path.dirname(HOOK), mode=0o755, exist_ok=True)
+    with open(HOOK, "w") as fh:
+        fh.write(f"""#!/bin/sh
+# Installé par OdooGuard (odooguard-webcert-helper) : copie le certificat renouvelé
+# de {d} pour le tableau de bord et redémarre odooguard-web.
+[ "$RENEWED_LINEAGE" = "{LE}/live/{d}" ] || exit 0
+install -o odooguard -g odooguard -m 644 "$RENEWED_LINEAGE/fullchain.pem" "{CRT}.new"
+install -o odooguard -g odooguard -m 600 "$RENEWED_LINEAGE/privkey.pem" "{KEY}.new"
+mv "{KEY}.new" "{KEY}"
+mv "{CRT}.new" "{CRT}"
+systemctl restart odooguard-web.service
+logger -t odooguard "certificat du tableau de bord ({d}) installé"
+""")
+    os.chmod(HOOK, 0o755)
+
+
+def run_hook(d):
+    env = {**os.environ, "RENEWED_LINEAGE": f"{LE}/live/{d}"}
+    r = subprocess.run([HOOK], capture_output=True, text=True, timeout=120, env=env)
+    if r.returncode != 0:
+        out(False, error="installation du certificat : " + tail(r.stderr or r.stdout))
+
+
+def timer_state():
+    try:
+        return subprocess.run(["systemctl", "is-active", "certbot.timer"], capture_output=True,
+                              text=True, timeout=10).stdout.strip() or "inconnu"
+    except Exception:  # noqa: BLE001
+        return "inconnu"
+
+
+def main(argv):
+    if not argv:
+        out(False, error="verbe manquant")
+    verb, args = argv[0], argv[1:]
+    if verb == "status":
+        d = None
+        try:
+            d = open(DOMAIN_FILE, encoding="ascii").read().strip() or None
+        except OSError:
+            pass
+        mode = oct(os.stat(CREDS).st_mode & 0o777)[2:] if os.path.exists(CREDS) else None
+        out(True, domain=d, certbot=os.path.exists(CERTBOT), timer=timer_state(),
+            hook=os.path.exists(HOOK), credentials_mode=mode,
+            lineage=bool(d and os.path.isdir(f"{LE}/live/{d}")))
+    if verb == "token":
+        if args:
+            out(False, error="token : aucun argument (jeton sur l'entrée standard)")
+        write_token(sys.stdin.read(1024))
+        out(True, message="jeton Cloudflare enregistré (droits 600)")
+    if verb == "obtain":
+        if len(args) != 1 or not DOMAIN_RE.match(args[0]):
+            out(False, error="obtain DOMAINE (nom en minuscules, par exemple odooguard.lnhc-dz.com)")
+        d = args[0]
+        token = sys.stdin.read(1024).strip()
+        if token:
+            write_token(token)
+        elif not os.path.exists(CREDS):
+            out(False, error="jeton Cloudflare requis pour le premier certificat")
+        write_hook(d)
+        r = certbot("certonly", "--non-interactive", "--agree-tos", "--register-unsafely-without-email",
+                    "--dns-cloudflare", "--dns-cloudflare-credentials", CREDS,
+                    "--dns-cloudflare-propagation-seconds", "30",
+                    "--cert-name", d, "-d", d, "--keep-until-expiring")
+        if r.returncode != 0:
+            out(False, error="certbot : " + tail(r.stderr or r.stdout))
+        os.makedirs(WEB, exist_ok=True)
+        if os.path.exists(CRT) and not os.path.exists(CRT + ".autosigne"):
+            shutil.copy2(CRT, CRT + ".autosigne")
+            if os.path.exists(KEY):
+                shutil.copy2(KEY, KEY + ".autosigne")
+        with open(DOMAIN_FILE, "w") as fh:
+            fh.write(d + "\n")
+        run_hook(d)
+        subprocess.run(["systemctl", "enable", "--now", "certbot.timer"], capture_output=True, timeout=30)
+        out(True, renewed=True, domain=d, message=f"certificat Let's Encrypt de {d} installé, tableau de bord redémarré")
+    if verb == "renew":
+        if args not in ([], ["--force"]):
+            out(False, error="renew [--force]")
+        d = domain()
+        extra = ["--force-renewal"] if args else []
+        r = certbot("renew", "--non-interactive", "--cert-name", d, "--no-random-sleep-on-renew", *extra)
+        text = (r.stdout or "") + (r.stderr or "")
+        if r.returncode != 0:
+            out(False, error="certbot : " + tail(text))
+        renewed = "not yet due" not in text and "No renewals were attempted" not in text
+        out(True, renewed=renewed, domain=d,
+            message=(f"certificat de {d} renouvelé et installé, tableau de bord redémarré" if renewed
+                     else f"certificat de {d} pas encore à renouveler (moins de 30 jours avant l'expiration)"))
+    if verb == "test":
+        if args:
+            out(False, error="test : aucun argument")
+        d = domain()
+        r = certbot("renew", "--dry-run", "--non-interactive", "--cert-name", d, "--no-random-sleep-on-renew")
+        if r.returncode != 0:
+            out(True, passed=False, domain=d, message="essai à blanc en échec : " + tail((r.stdout or "") + (r.stderr or "")))
+        out(True, passed=True, domain=d, message="essai à blanc réussi : jeton Cloudflare, DNS et Let's Encrypt opérationnels")
+    out(False, error=f"verbe inconnu : {verb}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

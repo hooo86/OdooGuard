@@ -1,0 +1,11 @@
+{% from "_progress_card.html" import progress_card %}
+<section id="progress" hx-get="/partials/progress" hx-trigger="every 3s" hx-swap="outerHTML">
+  {% if progress %}
+  <h2>Opérations en cours</h2>
+  <div class="progress-list">
+  {% for p in progress %}
+    {{ progress_card(p, role, csrf) }}
+  {% endfor %}
+  </div>
+  {% endif %}
+</section>

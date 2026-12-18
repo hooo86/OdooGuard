@@ -1,0 +1,16 @@
+# Sauvegarde d'OdooGuard lui-même : configuration, secrets (sauf restic.pass),
+# historique, clés SSH, planification -> instantané restic « odooguard-self »,
+# recopié sur les NAS. Permet de reprendre une installation neuve (odooguard recover).
+[Unit]
+Description=OdooGuard - sauvegarde d'OdooGuard (configuration, historique)
+OnFailure=odooguard-notify@%n.service
+
+[Service]
+Type=oneshot
+User=odooguard
+Group=odooguard
+RuntimeDirectory=odooguard
+RuntimeDirectoryPreserve=yes
+UMask=0077
+ExecStart=/usr/local/bin/odooguard self-backup
+Nice=10

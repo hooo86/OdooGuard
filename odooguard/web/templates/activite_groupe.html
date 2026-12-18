@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}Groupe de destinataires{% endblock %}
+{% block page_title %}{{ 'Nouveau groupe de destinataires' if v.new else 'Groupe « ' ~ v.label ~ ' »' }}{% endblock %}
+{% block page_subtitle %}Qui prévenir, de quelles notifications d'OdooGuard et de quels événements de l'activité Odoo, par quel canal.{% endblock %}
+{% block content %}
+{% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="/activite/groupe" class="card wizard wizard-wide" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if v.new %}<input type="hidden" name="new" value="1">
+  <label>Identifiant (minuscules, sans espace) <input name="name" value="{{ v.name }}" required pattern="[a-z][a-z0-9_\-]{0,30}" placeholder="ex. rh, comptabilite, direction"></label>
+  {% else %}<input type="hidden" name="name" value="{{ v.name }}">{% endif %}
+  <label>Nom affiché <input name="label" value="{{ v.label }}" required maxlength="60" placeholder="ex. Ressources humaines"></label>
+  <label class="choice"><input type="checkbox" name="enabled" value="1" {% if v.enabled %}checked{% endif %}><span>Groupe actif</span></label>
+  <fieldset>
+    <legend>Canaux</legend>
+    <label class="choice"><input type="checkbox" name="channels" value="email" {% if 'email' in v.channels %}checked{% endif %}><span>E-mail</span></label>
+    <label>Adresses e-mail (séparées par des virgules ; vide = {{ alerts.mail_to|join(', ') or 'aucune adresse par défaut' }})
+      <input name="emails" value="{{ v.emails }}" placeholder="drh@lnhc.dz, paie@lnhc.dz"></label>
+    <label class="choice"><input type="checkbox" name="channels" value="telegram" {% if 'telegram' in v.channels %}checked{% endif %}><span>Telegram</span></label>
+    <label>Conversations Telegram (identifiants ; vide = {{ alerts.telegram_chat_ids|join(', ') or 'aucune par défaut' }})
+      <input name="telegram_chat_ids" value="{{ v.telegram_chat_ids }}" placeholder="-1001234567890"></label>
+    <p class="small muted">SMTP et bot Telegram : <a href="/notifications">Réglages → Notifications</a> (communs à tous les groupes).</p>
+  </fieldset>
+  <fieldset>
+    <legend>Notifications d'OdooGuard reçues</legend>
+    <input type="hidden" name="notify_present" value="1">
+    {% for k, lib in categories.items() %}
+    <label class="choice"><input type="checkbox" name="notify_types" value="{{ k }}" {% if k in v.notify_types %}checked{% endif %}><span>{{ lib }}</span></label>
+    {% endfor %}
+    <p class="small muted">Envoyées au groupe EN PLUS des destinataires généraux cochés dans <a href="/notifications">Réglages → Notifications</a> (même réglage que la colonne « Groupes » de cette page) ; niveau minimal commun.</p>
+  </fieldset>
+  <fieldset>
+    <legend>Modules Odoo : tous leurs événements</legend>
+    <p class="small muted">Le groupe reçoit TOUS les événements des modules cochés (modèles de ces modules : factures, bulletins, contrats, rubriques..., et leur installation / désinstallation), en plus des types cochés plus bas. Ex. : groupe Paie → <code>hr_payroll</code> ; groupe Comptabilité → <code>account</code>.</p>
+    {% for m, lib in odoo_modules.items() %}
+    <label class="choice"><input type="checkbox" name="modules" value="{{ m }}" {% if m in v.modules %}checked{% endif %}><span>{{ lib }}{% if lib != m %} <span class="muted">({{ m }})</span>{% endif %}</span></label>
+    {% endfor %}
+    <label>Autres modules (noms techniques, séparés par des virgules) <input name="modules_extra" value="{{ v.modules_extra or '' }}" placeholder="ex. lnhc_paie, hr_holidays"></label>
+    <p class="small muted">Liste établie d'après le dernier relevé : modules qui définissent les modèles surveillés (ajouter des modèles dans <a href="/activite/reglages">Activité Odoo → Réglages</a>, « Modèles supplémentaires »).</p>
+  </fieldset>
+  <fieldset>
+    <legend>Événements de l'activité Odoo reçus, tous modules (facultatif)</legend>
+    {% for fam, lib in families.items() %}
+    <p class="small"><strong>{{ lib }}</strong></p>
+    {% for k, ev in events.items() if ev[2] == fam %}
+    <label class="choice"><input type="checkbox" name="events" value="{{ k }}" {% if k in v.events %}checked{% endif %}><span>{{ ev[0] }}</span></label>
+    {% endfor %}
+    {% endfor %}
+  </fieldset>
+  {% if databases|length > 1 %}
+  <fieldset>
+    <legend>Bases (aucune cochée = toutes)</legend>
+    {% for d in databases %}<label class="choice"><input type="checkbox" name="databases" value="{{ d }}" {% if d in v.databases %}checked{% endif %}><span>{{ d }}</span></label>{% endfor %}
+  </fieldset>
+  {% endif %}
+  <input type="hidden" name="back" value="{{ back }}">
+  <div class="actions"><a class="button" href="{{ back }}">Annuler</a>
+    <button type="submit" name="action" value="save" class="primary">Enregistrer</button></div>
+</form>
+{% if not v.new %}
+<section class="card wizard wizard-wide">
+  <form method="post" action="/activite/groupe" class="inline">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ v.name }}">
+    <button type="submit" name="action" value="test">{{ icon('send') }}Envoyer un message de test</button></form>
+  <form method="post" action="/activite/groupe" class="inline" hx-post="/activite/groupe" hx-confirm="Supprimer le groupe « {{ v.label }} » ?">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ v.name }}">
+    <input type="hidden" name="action" value="delete">
+    <button type="submit" class="danger">{{ icon('delete') }}Supprimer le groupe</button></form>
+</section>
+{% endif %}
+{% endblock %}

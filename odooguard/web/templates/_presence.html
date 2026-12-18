@@ -1,0 +1,37 @@
+{# Carte « Utilisateurs connectés à Odoo » : rechargée seule toutes les 30 s (/partials/presence),
+   indépendamment du reste de la page État. Variables : mon (relevé de surveillance), pres. #}
+  <section id="presence-card" class="dash-row" aria-label="Utilisateurs connectés à Odoo"
+         hx-get="/partials/presence" hx-trigger="every 30s" hx-swap="outerHTML">
+    <article class="card panel presence-panel">
+      <header class="panel-head">
+        <h2><a href="/securite">{{ icon('group') }}Utilisateurs connectés à Odoo</a></h2>
+        {% if pres %}<span class="mono small muted">relevé à {{ fmt_time(pres.measured_at)[11:19] }}{% if pres.stale %} · ancien (serveur Odoo injoignable){% endif %}</span>{% endif %}
+      </header>
+      {% if pres %}
+      <div class="tiles tiles-4">
+        <div class="tile"><span class="tile-label">Connectés maintenant</span><span class="tile-value">{{ pres.connected }}</span>
+          <span class="mono small muted">{{ pres.online }} en ligne · {{ pres.away }} absent{{ 's' if pres.away > 1 }}</span></div>
+        <div class="tile"><span class="tile-label">Pic aujourd'hui</span><span class="tile-value">{{ pres.peak }}</span>
+          <span class="mono small muted">{% if pres.peak_at %}à {{ fmt_time(pres.peak_at)[11:16] }}{% else %}—{% endif %}</span></div>
+        <div class="tile"><span class="tile-label">Comptes connectés en 24 h</span><span class="tile-value">{{ pres.logins_24h }}</span>
+          <span class="mono small muted">au moins une ouverture de session</span></div>
+        <div class="tile"><span class="tile-label">Base{{ 's' if pres.databases|length > 1 }}</span><span class="tile-value small-value mono">{{ pres.databases|join(', ') }}</span>
+          <span class="mono small muted">utilisateurs internes</span></div>
+      </div>
+      {% if pres.users %}
+      <ul class="presence-list" aria-label="Utilisateurs connectés">
+        {% for u in pres.users %}
+        <li class="presence-{{ u.status }}" title="{{ u.login }}{% if u.ip %} · {{ u.ip }}{% endif %}{% if pres.databases|length > 1 %} · base {{ u.db }}{% endif %} · {{ 'en ligne' if u.status == 'online' else 'absent (inactif depuis 30 min)' }}">
+          <span class="dot" aria-hidden="true"></span>{{ u.name or u.login }}<span class="visually-hidden"> ({{ 'en ligne' if u.status == 'online' else 'absent' }})</span></li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="small muted">Personne n'est connecté en ce moment.</p>{% endif %}
+      {% set win = 2 if pres.source == 'module' else 5 %}
+      <p class="small muted">Connecté : activité ou signe de vie d'un onglet Odoo dans les {{ win }} dernières minutes (un utilisateur qui vient de fermer Odoo reste compté jusqu'à {{ win }} min) ; en ligne : actif ; absent : sans activité depuis 30 min. Relevé et affichage toutes les 30 secondes.
+        {% if pres.source == 'module' %}Source : sonde OdooGuard installée dans Odoo.{% else %}Source : présence d'Odoo, irrégulière si son websocket a des erreurs ; installez le module odooguard_presence pour un compte fiable.{% endif %}</p>
+      {% set probe_fr = {'installed': 'installé', 'uninstalled': 'présent, pas installé', 'absent': 'absent de la liste des applications', 'to install': 'installation en cours', 'to upgrade': 'mise à jour en cours', 'to remove': 'désinstallation en cours', 'files-missing': 'fichiers supprimés du serveur'} %}
+      {% if pres.probe %}<p class="small">Module odooguard_presence :
+        {% for db, state in pres.probe|dictsort %}<span class="badge badge-{{ 'ok' if state == 'installed' else ('critical' if state == 'files-missing' else 'warning') }} probe-badge">{% if pres.probe|length > 1 %}{{ db }} : {% endif %}{{ probe_fr.get(state, state) }}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>{% endif %}
+      {% else %}<p class="small muted">{% if mon.remote_error %}Indisponible : serveur Odoo injoignable.{% else %}Disponible après la mise à jour de l'agent sur server01.{% endif %}</p>{% endif %}
+    </article>
+  </section>

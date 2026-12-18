@@ -1,0 +1,15 @@
+# Port HTTPS standard (443) redirigé vers le tableau de bord (port 8443, sans privilège)
+# par une table nftables dédiée : https://odooguard.lnhc-dz.com sans « :8443 ».
+[Unit]
+Description=OdooGuard - redirection du port 443 vers le tableau de bord
+After=network-pre.target nftables.service
+Before=network-online.target odooguard-web.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/odooguard/https443.nft
+ExecStop=-/usr/sbin/nft delete table inet odooguard_https
+
+[Install]
+WantedBy=multi-user.target

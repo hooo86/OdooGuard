@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Réglages{% endblock %}
+{% block page_title %}Réglages{% endblock %}
+{% block content %}
+<div class="settings-grid">
+  <a class="card settings-card" href="/bases"><strong>{{ icon("database") }}Bases Odoo</strong><span class="muted">Bases suivies : restauration, test hebdomadaire, surveillance.</span></a>
+  <a class="card settings-card" href="/retention"><strong>{{ icon("history") }}Rétention</strong><span class="muted">Combien de temps les sauvegardes sont conservées, sur OdooGuard et sur les NAS.</span></a>
+  <a class="card settings-card" href="/vm-test"><strong>{{ icon("dns") }}VM de test</strong><span class="muted">Nom, adresse et réglages de la VM des tests de restauration, test de connexion.</span></a>
+  <a class="card settings-card" href="/surveillance"><strong>{{ icon("monitor_heart") }}Surveillance</strong><span class="muted">Seuils d'espace disque, services surveillés, sécurité d'Odoo.</span></a>
+  <a class="card settings-card" href="/certificat"><strong>{{ icon("lock") }}Certificat HTTPS</strong><span class="muted">Certificat d'Odoo supervisé, renouvellement automatique, validation Cloudflare.</span></a>
+  {% if role == 'admin' %}
+  <a class="card settings-card" href="/activite/reglages"><strong>{{ icon("monitoring") }}Activité Odoo</strong><span class="muted">Événements surveillés (modules, paie, factures, paiements...) et groupes de destinataires par canal.</span></a>
+  <a class="card settings-card" href="/notifications"><strong>{{ icon("mail") }}Notifications</strong><span class="muted">Serveur SMTP, bot Telegram, niveau d'alerte, message de test.</span></a>
+  <a class="card settings-card" href="/reprise"><strong>{{ icon("restore") }}Reprise et sauvegarde d'OdooGuard</strong><span class="muted">Récupérer les sauvegardes d'une installation précédente (disque externe, NAS) ; sauvegarde d'OdooGuard lui-même.</span></a>
+  <a class="card settings-card" href="/utilisateurs"><strong>{{ icon("group") }}Utilisateurs</strong><span class="muted">Comptes du tableau de bord et rôles (lecteur, opérateur, admin).</span></a>
+  {% endif %}
+  <a class="card settings-card" href="/nas"><strong>{{ icon("hard_drive") }}NAS</strong><span class="muted">Destinations des copies, identifiants, test d'accès.</span></a>
+</div>
+{% if role != 'admin' %}<p class="small muted">Notifications et utilisateurs : réservés au rôle admin.</p>{% endif %}
+{% endblock %}

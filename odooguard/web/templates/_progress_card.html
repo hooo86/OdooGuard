@@ -1,0 +1,32 @@
+{% macro progress_card(p, role, csrf) %}
+    <div class="card progress-card">
+      <div class="progress-head">
+        <strong>{{ p.label }}</strong>
+        <span class="muted small">démarrée il y a {{ fmt_age(p.elapsed_s) }}{% if p.expected_s %} · durée estimée ≈ {{ fmt_age(p.expected_s) }} (dernière fois){% endif %}</span>
+      </div>
+      <div class="muted small">{{ p.phase or "démarrage" }}</div>
+      {% if p.percent is not none %}
+      <progress max="100" value="{{ '%.1f'|format(p.percent) }}" aria-label="{{ p.label }}">{{ '%.0f'|format(p.percent) }} %</progress>
+      {% else %}
+      <progress aria-label="{{ p.label }} : étape sans mesure de progression"></progress>
+      {% endif %}
+      <div class="progress-figures">
+        <span class="kpi-small">{% if p.percent is not none %}{{ '%.1f'|format(p.percent) }} %{% else %}en cours{% endif %}</span>
+        {% if p.speed_bps or p.bytes_done is not none %}
+        <span>Vitesse : <strong>{% if p.speed_bps %}{{ fmt_size(p.speed_bps) }}/s{% else %}—{% endif %}</strong></span>
+        <span>Transféré : {% if p.bytes_done is not none %}{{ fmt_size(p.bytes_done) }}{% if p.bytes_total %} / {{ fmt_size(p.bytes_total) }}{% endif %}{% else %}—{% endif %}</span>
+        {% endif %}
+        {% if p.files_total %}<span>Fichiers : {{ '{:,}'.format(p.files_done or 0).replace(',', ' ') }} / {{ '{:,}'.format(p.files_total).replace(',', ' ') }}</span>{% endif %}
+        <span>Reste : {% if p.eta_s is not none %}≈ {{ fmt_age(p.eta_s) }}{% else %}—{% endif %}</span>
+      </div>
+      {% if role in ('operateur', 'admin') and p.pid %}
+      <form method="post" action="/tasks/stop" class="stop-form" hx-post="/tasks/stop"
+            hx-confirm="Arrêter « {{ p.label }} » ? L'opération en cours est interrompue ; elle reprendra à sa prochaine exécution planifiée.">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="pid" value="{{ p.pid }}">
+        <input type="hidden" name="label" value="{{ p.label }}">
+        <button type="submit" class="stop">{{ icon('stop') }}Arrêter</button>
+      </form>
+      {% endif %}
+      {% if p.stale %}<p class="small error">Aucune nouvelle depuis plus de 3 minutes : l'opération est peut-être bloquée ou interrompue (voir Historique).</p>{% endif %}
+    </div>
+{% endmacro %}

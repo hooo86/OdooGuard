@@ -1,0 +1,15 @@
+{# Pagination réutilisable : pager(page_no, pages, url, label, anchor) ; url(n) -> lien de la page n #}
+{% macro pager(page_no, pages, url, label, anchor='') %}
+{% if pages > 1 %}
+<nav class="pager" aria-label="{{ label }}">
+  {% if page_no > 1 %}<a href="{{ url(page_no - 1) }}{{ anchor }}" rel="prev">← Précédente</a>{% else %}<span class="disabled">← Précédente</span>{% endif %}
+  {% set ns = namespace(prev=0) %}
+  {% for n in (([1, pages] + range(page_no - 2, page_no + 3)|list)|unique|select('ge', 1)|select('le', pages)|sort) %}
+    {% if n - ns.prev > 1 %}<span class="gap">…</span>{% endif %}
+    {% if n == page_no %}<span class="current" aria-current="page">{{ n }}</span>{% else %}<a href="{{ url(n) }}{{ anchor }}">{{ n }}</a>{% endif %}
+    {% set ns.prev = n %}
+  {% endfor %}
+  {% if page_no < pages %}<a href="{{ url(page_no + 1) }}{{ anchor }}" rel="next">Suivante →</a>{% else %}<span class="disabled">Suivante →</span>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}

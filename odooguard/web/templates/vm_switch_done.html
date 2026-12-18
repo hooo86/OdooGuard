@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Bascule de la production{% endblock %}
+{% block page_title %}Bascule de la production{% endblock %}
+{% block page_subtitle %}Ce qui a été fait et ce qu'il reste à faire après la mise en production d'une base de la VM.{% endblock %}
+{% block content %}
+{% if not sw %}
+<p class="card">Aucune bascule n'a été faite. Elle se lance depuis <a href="/vm-test">VM de test</a>, bouton {{ icon('public') }} d'une base.</p>
+{% else %}
+<section class="card wizard wizard-wide">
+  <h2>{{ icon('public') }}{{ 'Bascule en cours' if sw.active else 'Bascule terminée' }}</h2>
+  <p>Base <code>{{ sw.db }}</code> en production sur <strong>{{ sw.vm_label }}</strong> ({{ sw.host }}) depuis le {{ fmt_time(sw.at) }}, par {{ sw.by }}.
+    {% if not sw.active %}Close le {{ fmt_time(sw.closed_at) }} par {{ sw.closed_by }}.{% endif %}</p>
+  <h3>Fait automatiquement</h3>
+  <ul class="small">{% for st in sw.steps %}<li>{{ st }}</li>{% endfor %}</ul>
+  <h3>À faire</h3>
+  <ol class="small">
+    <li><strong>Rediriger les utilisateurs</strong> vers {{ sw.base_url or sw.odoo_url or sw.host }} : enregistrement DNS, redirection du pare-feu ou du proxy, ou nouvelle adresse communiquée.</li>
+    <li><strong>Vérifier dans Odoo</strong> (Paramètres → Technique) : serveurs de courrier sortant et entrant, tâches planifiées, moyens de paiement ; envoyer un courriel de test.</li>
+    <li><strong>server01</strong> : s'il redémarre, Odoo ne doit pas repartir (deux productions) : <code>systemctl disable --now odoo</code> sur server01 dès qu'il est accessible.</li>
+    <li><strong>Sauvegardes</strong> : OdooGuard sauvegarde toujours {{ sw.source_host }}. Pour protéger la nouvelle production, sur la VM :
+      installer l'agent de production (<code>install/install-server01.sh</code> avec <code>OG_IP</code>), puis dans
+      <code>/etc/odooguard/odooguard.conf</code>, section <code>[odoo]</code> : <code>host = {{ sw.host }}</code>, et relancer
+      <code>install/install-phase2.sh</code> sur OdooGuard (archivage des WAL, première sauvegarde complète). Procédure : docs/restauration.md, « Bascule sur la VM de test ».</li>
+    <li><strong>Retour sur server01</strong> réparé : restaurer sur server01 la dernière sauvegarde de la nouvelle production (assistant Restaurer, « Restaurer puis mettre en production »), puis rebasculer les utilisateurs.</li>
+  </ol>
+  {% if sw.active and role == 'admin' %}
+  <form method="post" action="/vm-test/switch/clear" hx-post="/vm-test/switch/clear"
+        hx-confirm="Retirer le bandeau « Production basculée » ? (à faire une fois les sauvegardes reconfigurées ou la production revenue sur server01)">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit">{{ icon('check') }}Bascule traitée : retirer le bandeau</button></form>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

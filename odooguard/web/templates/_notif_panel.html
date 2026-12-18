@@ -1,0 +1,66 @@
+{% from "_badge.html" import badge %}
+{# Contenu du tiroir de notifications (chargé par htmx à l'ouverture et à chaque onglet). #}
+{% set oob = true %}{% include "_notif_badge.html" %}
+{% macro when(ts) %}{% set t = fmt_time(ts) %}{{ t[11:16] if t[:10] == fmt_time(now_ts)[:10] else t[8:10] ~ '/' ~ t[5:7] ~ ' ' ~ t[11:16] }}{% endmacro %}
+<div class="drawer-head">
+  <div class="drawer-title">
+    <h2 id="notif-drawer-title">Notifications</h2>
+    {% if total %}<span class="count-pill{{ ' is-unread' if unread }}">{% if tab == 'alerts' %}{{ active_total }} alerte(s){% else %}{{ notes|length }} sur {{ total }}{% endif %}</span>{% endif %}
+  </div>
+  <button type="button" class="icon-btn icon-btn-flat" id="notif-close" aria-label="Fermer le panneau de notifications" title="Fermer">{{ icon('close') }}</button>
+</div>
+<div class="drawer-tabs" role="tablist" aria-label="Filtrer les notifications">
+  {% for key, label in (('all', 'Toutes'), ('unread', 'Non lues (' ~ unread ~ ')'), ('alerts', 'Alertes (' ~ active_total ~ ')')) %}
+  <button type="button" role="tab" aria-selected="{{ 'true' if tab == key else 'false' }}"
+          hx-get="/notif-center/panel?tab={{ key }}" hx-target="#notif-drawer-body" hx-swap="innerHTML">{{ label }}</button>
+  {% endfor %}
+</div>
+<div class="drawer-scroll">
+{% if pinned %}
+<ul class="drawer-alerts" aria-label="Alertes en cours">
+  {% for a in pinned %}
+  <li class="{{ 'acked' if a.ack_at }}">
+    <div class="drawer-line">
+      <span class="drawer-chips">{{ badge(a.level) }}
+        {% if a.ack_at %}<span class="chip">acquittée</span>{% elif (a.first_seen or 0) > seen %}<span class="chip">nouveau</span>{% endif %}</span>
+      <span class="mono small muted nowrap">{{ when(a.first_seen) }}</span>
+    </div>
+    <a class="drawer-link" href="/alerts">{{ a.key }}</a>
+    <p class="small">{{ a.message|truncate(160, True, '…') }} — depuis le {{ fmt_time(a.first_seen)[:16] }}</p>
+    {% if role in ('operateur', 'admin') and not a.ack_at %}
+    <form hx-post="/alerts/ack" class="drawer-act">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="key" value="{{ a.key }}">
+      <button type="submit" class="panel-btn" title="Je m'en occupe : plus de rappel tant que le niveau ne change pas">Acquitter</button>
+    </form>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% if tab == 'all' and active_total > pinned|length %}<p class="drawer-more small"><a href="/alerts">+ {{ active_total - pinned|length }} autre(s) alerte(s)</a></p>{% endif %}
+{% elif tab == 'alerts' %}<p class="drawer-empty small muted">Aucune alerte en cours.</p>
+{% endif %}
+{% if tab != 'alerts' %}
+{% if notes %}
+<ul class="drawer-feed" aria-label="Dernières notifications">
+  {% for n in notes %}
+  <li class="{{ 'unread' if n.ts > seen }}">
+    <div class="drawer-line">
+      <span class="drawer-chips">{{ badge(n.level if n.level in ('ok', 'warning', 'critical', 'info') else 'unknown') }}
+        {% if n.ts > seen %}<span class="chip">nouveau</span>{% endif %}</span>
+      <span class="mono small muted nowrap">{{ when(n.ts) }}</span>
+    </div>
+    <a class="drawer-link small" href="/alerts?q={{ (n.title or '')[:60]|urlencode }}#notifications">{{ n.title }}</a>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}<p class="drawer-empty small muted">{{ 'Aucune notification non lue.' if tab == 'unread' else 'Aucune notification.' }}</p>{% endif %}
+{% endif %}
+</div>
+<div class="drawer-foot">
+  {% if unread %}
+  <form hx-post="/notif-center/seen" hx-target="#notif-drawer-body" hx-swap="innerHTML">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="tab" value="{{ tab }}">
+    <button type="submit" class="link-btn">Tout marquer comme lu</button>
+  </form>
+  {% else %}<span class="small muted">Tout est lu</span>{% endif %}
+  <a class="small" href="/alerts#notifications">{{ total }} au total</a>
+</div>

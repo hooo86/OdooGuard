@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}{{ doc.title }}{% endblock %}
+{% block page_title %}{{ doc.title }}{% endblock %}
+{% block page_actions %}
+<nav class="report-nav" aria-label="Documentation">
+  <a class="button" href="/documentation">← Tous les documents</a>
+  {% if doc.name == 'restauration' %}<a class="button" href="/documentation/restauration.pdf">PDF à imprimer</a>{% endif %}
+</nav>
+{% endblock %}
+{% block content %}
+<article class="card doc">
+{{ body }}
+</article>
+{% endblock %}

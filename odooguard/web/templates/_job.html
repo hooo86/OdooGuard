@@ -1,0 +1,40 @@
+{% from "_badge.html" import badge %}
+<div id="job" {% if job.status in ('queued', 'running') %}hx-get="/jobs/{{ job.id }}/partial" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+  <section class="card summary">
+    <dl>
+      <dt>État</dt><dd>{% if job.status == 'success' %}{{ badge('ok') }} terminé{% elif job.status == 'failed' %}{{ badge('critical') }} en échec{% elif job.status == 'cancelled' %}<span class="badge badge-unknown">■ arrêté</span>{% elif job.status == 'running' %}<span class="badge badge-unknown">… en cours</span>{% if job.cancel_requested %} <span class="small">arrêt demandé par {{ job.cancel_requested }}…</span>{% endif %}{% else %}<span class="badge badge-unknown">… en attente</span>{% endif %}</dd>
+      <dt>Demandé par</dt><dd>{{ job.user }} ({{ job.role }}) le {{ fmt_time(job.created_at) }}</dd>
+      {% if job.started_at %}<dt>Durée</dt><dd>{{ fmt_age((job.ended_at or now_ts) - job.started_at) }}</dd>{% endif %}
+      {% if job.params_d.db %}<dt>Restauration</dt><dd>{{ job.params_d.db }} → <code>{{ job.params_d.as_name }}</code> sur {{ job.params_d.target }}{% if job.params_d.when %}, instant {{ job.params_d.when[:19].replace('T', ' ') }}{% endif %}</dd>{% endif %}
+    </dl>
+    {% if job.error %}<p class="banner {{ 'banner-info' if job.status == 'cancelled' else 'banner-critical' }}">{{ job.error }}</p>{% endif %}
+    {% if job.status in ('queued', 'running') and not job.cancel_requested and role in ('operateur', 'admin') and (job.user == user or role == 'admin') %}
+    <form method="post" action="/jobs/{{ job.id }}/cancel" class="stop-form" hx-post="/jobs/{{ job.id }}/cancel"
+          hx-confirm="Arrêter le travail n°{{ job.id }} ({{ job.kind }}) ? Ce qui est déjà fait n'est pas annulé (par exemple une copie de base partielle reste à supprimer).">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="stop">{{ icon('stop') }}{{ 'Annuler ce travail' if job.status == 'queued' else 'Arrêter ce travail' }}</button>
+    </form>
+    {% endif %}
+  </section>
+  {% if job.result_d and job.result_d.promoted %}
+  <p class="banner banner-info"><strong>{{ job.result_d.promoted }} est en production.</strong>
+    Ancienne base conservée : <code>{{ job.result_d.previous or 'aucune' }}</code> (à supprimer après validation ; pour revenir en arrière : procédure A9).</p>
+  {% endif %}
+  {% if job.result_d and job.result_d.control %}
+  <h2>Contrôle de la base restaurée</h2>
+  <div class="table-wrap"><table><tbody>
+    {% for k, val in job.result_d.control.items() %}<tr><th scope="row">{{ k }}</th><td>{{ val }}</td></tr>{% endfor %}
+    {% if job.result_d.recovery_point %}<tr><th scope="row">fin du rejeu</th><td class="small">{{ job.result_d.recovery_point }}</td></tr>{% endif %}
+  </tbody></table></div>
+  {% endif %}
+  {% if job.kind.startswith('recovery-') %}
+  <p class="actions-line"><a class="button {{ 'primary' if job.status in ('success', 'failed') else '' }}" href="/reprise">← Retour à la page Reprise</a></p>
+  {% elif job.kind.startswith('testvm-') %}
+  <p class="actions-line"><a class="button" href="/vm-test{% if job.params_d.vm %}?vm={{ job.params_d.vm }}{% endif %}">← Retour à la VM de test</a></p>
+  {% endif %}
+  {% if job.result_d and job.result_d.databases %}
+  <p><a href="/restore-tests">Voir le rapport du test de restauration</a></p>
+  {% endif %}
+  <h2>Journal</h2>
+  <pre class="log">{{ job.log_tail or "en attente du service odooguard-jobs…" }}</pre>
+</div>

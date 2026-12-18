@@ -1,0 +1,735 @@
+<nav class="doc-toc" aria-label="Sommaire"><p class="doc-toc-title">Sommaire</p>
+<ul>
+<li><a
+href="#phase-3--assistant-de-restauration-web-et-test-de-restauration-hebdomadaire"
+id="toc-phase-3--assistant-de-restauration-web-et-test-de-restauration-hebdomadaire">Phase
+3 : assistant de restauration web et test de restauration
+hebdomadaire</a>
+<ul>
+<li><a href="#1-ce-qui-est-livré" id="toc-1-ce-qui-est-livré">1. Ce qui
+est livré</a>
+<ul>
+<li><a href="#contrôles-du-test-de-restauration"
+id="toc-contrôles-du-test-de-restauration">Contrôles du test de
+restauration</a></li>
+</ul></li>
+<li><a href="#2-préparation-de-la-vm-de-test-192168882"
+id="toc-2-préparation-de-la-vm-de-test-192168882">2. Préparation de la
+VM de test (192.168.8.82)</a>
+<ul>
+<li><a href="#20-méthode-automatique-recommandée"
+id="toc-20-méthode-automatique-recommandée">2.0 Méthode automatique
+(recommandée)</a></li>
+<li><a href="#21-méthode-manuelle-référence"
+id="toc-21-méthode-manuelle-référence">2.1 Méthode manuelle
+(référence)</a></li>
+</ul></li>
+<li><a href="#3-installation-sur-odooguard"
+id="toc-3-installation-sur-odooguard">3. Installation sur
+OdooGuard</a></li>
+<li><a href="#4-premier-test-puis-activation-hebdomadaire"
+id="toc-4-premier-test-puis-activation-hebdomadaire">4. Premier test,
+puis activation hebdomadaire</a></li>
+<li><a href="#5-utiliser-lassistant-de-restauration"
+id="toc-5-utiliser-lassistant-de-restauration">5. Utiliser l'assistant
+de restauration</a></li>
+<li><a href="#5-bis-configurer-les-nas-depuis-le-tableau-de-bord"
+id="toc-5-bis-configurer-les-nas-depuis-le-tableau-de-bord">5 bis.
+Configurer les NAS depuis le tableau de bord</a></li>
+<li><a
+href="#5-ter-planification-notifications-surveillance-et-utilisateurs-depuis-le-tableau-de-bord"
+id="toc-5-ter-planification-notifications-surveillance-et-utilisateurs-depuis-le-tableau-de-bord">5
+ter. Planification, notifications, surveillance et utilisateurs depuis
+le tableau de bord</a></li>
+<li><a href="#5-quater-surveillance--stockage-services-sécurité-dodoo"
+id="toc-5-quater-surveillance--stockage-services-sécurité-dodoo">5
+quater. Surveillance : stockage, services, sécurité d'Odoo</a></li>
+<li><a
+href="#5-quinquies-vm-de-test-neutralisation-bascule-activité-odoo-groupes-rétention-des-nas"
+id="toc-5-quinquies-vm-de-test-neutralisation-bascule-activité-odoo-groupes-rétention-des-nas">5
+quinquies. VM de test (neutralisation, bascule), activité Odoo, groupes,
+rétention des NAS</a></li>
+<li><a
+href="#5-sexies-certificat-https-dodoo--supervision-et-renouvellement"
+id="toc-5-sexies-certificat-https-dodoo--supervision-et-renouvellement">5
+sexies. Certificat HTTPS d'Odoo : supervision et renouvellement</a></li>
+<li><a href="#6-retour-arrière" id="toc-6-retour-arrière">6. Retour
+arrière</a></li>
+<li><a href="#7-tests" id="toc-7-tests">7. Tests</a></li>
+</ul></li>
+</ul>
+</nav>
+
+<div class="doc-body">
+<h1
+id="phase-3--assistant-de-restauration-web-et-test-de-restauration-hebdomadaire">Phase
+3 : assistant de restauration web et test de restauration
+hebdomadaire</h1>
+<h2 id="1-ce-qui-est-livré">1. Ce qui est livré</h2>
+<table>
+<thead>
+<tr class="header">
+<th>Brique</th>
+<th>Rôle</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Test de restauration hebdomadaire</strong>
+(<code>odooguard restore-test</code>, samedi 06:30)</td>
+<td>Restaure <code>LNHC_Prod_2025</code> sur la VM de test à « hier
+16:00 », neutralise la copie, démarre Odoo et contrôle la base. Le
+rapport part par e-mail et Telegram et reste consultable au tableau de
+bord.</td>
+</tr>
+<tr class="even">
+<td><strong>Assistant de restauration web</strong> (menu « Restaurer
+»)</td>
+<td>Restaure une base à un instant précis, en copie neutralisée ou en
+remplacement (admin). Le parcours se fait en 3 étapes : choix,
+vérification et confirmation, puis suivi en direct.</td>
+</tr>
+<tr class="odd">
+<td><strong>Rôles</strong></td>
+<td><code>lecteur</code> : consultation. <code>operateur</code> : copies
+sans écrasement, test à la demande. <code>admin</code> : en plus,
+remplacement d'une base existante, y compris en production.</td>
+</tr>
+<tr class="even">
+<td><strong>Service <code>odooguard-jobs</code></strong></td>
+<td>Exécute les demandes du web. Il re-valide les droits et les
+paramètres, puis utilise le même code, les mêmes verrous et le même
+audit que la ligne de commande.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="contrôles-du-test-de-restauration">Contrôles du test de
+restauration</h3>
+<table>
+<thead>
+<tr class="header">
+<th>Contrôle</th>
+<th>Critique si…</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Restauration</td>
+<td>la restauration (pgBackRest, transfert, filestore) échoue</td>
+</tr>
+<tr class="even">
+<td>Arrêt au bon instant</td>
+<td>le journal de PostgreSQL montre un rejeu au-delà de l'instant
+demandé, ou arrêté avant</td>
+</tr>
+<tr class="odd">
+<td>Fraîcheur des données</td>
+<td>une activité Odoo (messages) est postérieure à l'instant demandé.
+Avertissement si la dernière activité date de plus de 7 jours</td>
+</tr>
+<tr class="even">
+<td>Comptages de contrôle</td>
+<td>partenaires ou utilisateurs à 0. Avertissement si l'écart avec la
+production dépasse 10 % (partenaires, utilisateurs, sociétés, écritures
+comptables, commandes, pièces jointes)</td>
+</tr>
+<tr class="odd">
+<td>Pièces jointes lisibles</td>
+<td>un fichier manque parmi 200 pièces jointes tirées au hasard dans le
+filestore restauré</td>
+</tr>
+<tr class="even">
+<td>Copie neutralisée</td>
+<td><code>database.is_neutralized</code> n'est pas posé : Odoo n'est
+alors <strong>pas</strong> démarré sur cette base</td>
+</tr>
+<tr class="odd">
+<td>Odoo démarre, <code>/web/login</code> répond</td>
+<td>pas de réponse HTTP 200 avec le formulaire de connexion dans le
+délai imparti (5 min)</td>
+</tr>
+</tbody>
+</table>
+<p>Le rapport indique aussi les durées : restauration de l'instance,
+transfert de la base, démarrage d'Odoo et total. <strong>C'est la mesure
+hebdomadaire du temps de reprise réel.</strong></p>
+<p>La production n'est jamais modifiée : seules des requêtes de comptage
+en lecture y sont faites, pour comparaison. Les bases de test
+s'appellent <code>ogtest_&lt;base&gt;_&lt;AAAAMMJJ_HHMM&gt;</code>.
+Seule la dernière est conservée (<code>keep_last</code>), pour
+consultation manuelle sur la VM.</p>
+<p><img src="/documentation/img/rapport-test-restauration.png"
+alt="Rapport d&#39;un test de restauration" /></p>
+<h2 id="2-préparation-de-la-vm-de-test-192168882">2. Préparation de la
+VM de test (192.168.8.82)</h2>
+<h3 id="20-méthode-automatique-recommandée">2.0 Méthode automatique
+(recommandée)</h3>
+<p>Il suffit d'une VM <strong>Debian de même version que
+server01</strong>, joignable en SSH, avec un compte à mot de passe, et
+d'un disque assez grand (base + filestore, × 2, + 20 Go).</p>
+<ol type="1">
+<li><p>Mettre à jour l'agent de <strong>server01</strong> (verbe
+<code>sysinfo</code>, lecture seule, qui donne les versions à
+reproduire) :</p>
+<pre class="bash"><code>sudo install -m 755 server/odooguard-agent /usr/local/sbin/odooguard-agent</code></pre></li>
+<li><p>Enregistrer l'empreinte SSH de la VM sur OdooGuard (une fois)
+:</p>
+<pre class="bash"><code>sudo -u odooguard sh -c &#39;ssh-keyscan 192.168.8.82 &gt;&gt; ~/.ssh/known_hosts&#39;</code></pre></li>
+<li><p><strong>Réglages → VM de test</strong> : adresse, URL d'Odoo
+(<code>http://192.168.8.82:8069</code>), enregistrer. Puis, dans
+<strong>Préparer la VM automatiquement</strong>, saisir l'utilisateur
+SSH, son mot de passe et, si ce compte n'a pas <code>sudo</code>, le mot
+de passe root. Cliquer sur <strong>Préparer la VM</strong>.</p></li>
+</ol>
+<p>Les mots de passe servent une seule fois, à installer l'agent et
+autoriser la clé d'OdooGuard
+(<code>restrict,from=&lt;OdooGuard&gt;,command=odooguard-agent</code>) ;
+ils ne sont jamais enregistrés (fichier temporaire effacé dès la
+lecture, jamais dans le journal). Ensuite, via l'agent et sans mot de
+passe :</p>
+<table>
+<thead>
+<tr class="header">
+<th>Étape</th>
+<th>Détail</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Système</td>
+<td>doit être identique à server01 (sinon arrêt : réinstaller la
+VM)</td>
+</tr>
+<tr class="even">
+<td>Pare-feu</td>
+<td>ouvert le temps des téléchargements, rétabli à la fin</td>
+</tr>
+<tr class="odd">
+<td>PostgreSQL</td>
+<td>même version majeure (dépôt pgdg), rôle <code>odoo</code></td>
+</tr>
+<tr class="even">
+<td>Odoo</td>
+<td><strong>exactement</strong> la version de server01, depuis le paquet
+sauvegardé par OdooGuard (<code>/srv/odooguard/mirror/_paquets</code>,
+inclus dans les instantanés et les NAS), sinon nightly.odoo.com ;
+bloquée (<code>apt-mark hold</code>)</td>
+</tr>
+<tr class="odd">
+<td>Python</td>
+<td>paquets <code>python3-*</code> de server01, puis bibliothèques pip
+aux mêmes versions</td>
+</tr>
+<tr class="even">
+<td>wkhtmltopdf</td>
+<td>même paquet que server01 (wkhtmltox ou Debian)</td>
+</tr>
+<tr class="odd">
+<td>Configuration</td>
+<td><code>addons_path</code> de server01 ; aucun cron, aucun courriel,
+plusieurs bases</td>
+</tr>
+<tr class="even">
+<td>Modules</td>
+<td>dossiers de modules de server01 depuis la dernière sauvegarde des
+fichiers</td>
+</tr>
+<tr class="odd">
+<td>Contrôle</td>
+<td>Odoo répond sur l'URL renseignée</td>
+</tr>
+</tbody>
+</table>
+<p>Si server01 ne répond pas, l'inventaire (versions, bibliothèques,
+<code>addons_path</code>) est tiré de son export dans la dernière
+sauvegarde des fichiers : la VM de test peut être préparée, et la
+production reconstruite, server01 détruit.</p>
+<p>La préparation est <strong>refaite avant chaque test de
+restauration</strong> (<code>prepare = yes</code> dans
+<code>[restore_test]</code>) : un module ou une bibliothèque ajouté sur
+server01 est reporté sur la VM sans intervention. Elle ne fait rien
+quand tout est déjà en ordre.</p>
+<p>L'agent refuse <code>provision</code> et <code>agent-update</code>
+sur toute machine qui n'a pas <code>ALLOW_TEST_DROP=yes</code> ou qui
+archive ses WAL avec pgBackRest : jamais sur server01.</p>
+<p>Le pare-feu (point 6 ci-dessous) reste à poser à la main une fois la
+VM prête. La préparation l'ouvre puis le rétablit à chaque passage.</p>
+<h3 id="21-méthode-manuelle-référence">2.1 Méthode manuelle
+(référence)</h3>
+<p>La VM doit être <strong>isolée</strong> : une copie de la production
+ne doit jamais pouvoir écrire aux clients, appeler une API externe ou
+être prise pour la production.</p>
+<ol type="1">
+<li><p><strong>VM</strong> : Debian, même version que server01 ; 4 vCPU,
+8 Go de RAM ; disque ≥ 150 Go (base + filestore de
+<code>LNHC_Prod_2025</code> + marge). Dans l'ESXi, l'attacher à un
+groupe de ports ou VLAN de test, idéalement sans route vers
+Internet.</p></li>
+<li><p><strong>Paquets, aux mêmes versions que server01</strong> :
+PostgreSQL 15 depuis pgdg, puis Odoo 17 depuis le même dépôt que
+server01 (voir <code>sources.list.d</code> dans l'export d'inventaire),
+et les dépendances Python des modules
+(<code>pip-freeze-system.txt</code> de l'export).</p>
+<pre class="bash"><code>sudo apt-get install -y postgresql-common</code></pre>
+<pre class="bash"><code>sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y</code></pre>
+<pre class="bash"><code>sudo apt-get install -y postgresql-15</code></pre>
+<p>Odoo 17 : <strong>même paquet et même version</strong> que server01
+(<code>dpkg -l odoo</code> sur server01 ; dépôt dans
+<code>/var/lib/odooguard-export/</code> de server01), puis :</p>
+<pre class="bash"><code>sudo apt-get install -y odoo</code></pre>
+<p>Modules additionnels du LNHC : sur server01, ils sont <strong>dans le
+dossier du paquet</strong>
+(<code>/usr/lib/python3/dist-packages/odoo/oca_17</code>,
+<code>extra-addons-17</code>, <code>ayrade_17</code>,
+<code>ayrade_payroll_17</code>, <code>lnhc</code>). Ils sont réinstallés
+depuis la sauvegarde d'OdooGuard à l'étape 5 bis, une fois l'agent en
+place. Reprendre aussi la ligne <code>addons_path</code> de server01
+dans <code>/etc/odoo/odoo.conf</code> de la VM.</p></li>
+<li><p><strong>Rôle PostgreSQL d'Odoo</strong> :</p>
+<pre class="bash"><code>sudo -u postgres createuser --createdb odoo</code></pre></li>
+<li><p><strong>Configuration Odoo de la VM</strong>,
+<code>/etc/odoo/odoo.conf</code>. En plus de la configuration habituelle
+:</p>
+<pre class="ini"><code>; Plusieurs bases servies : /web/login?db=&lt;nom&gt; sélectionne la base
+dbfilter = .*
+list_db = True
+; Défense en profondeur (la neutralisation désactive déjà les serveurs de courriel)
+smtp_server = 127.0.0.1
+smtp_port = 2
+; Pas de tâches planifiées sur les copies
+max_cron_threads = 0</code></pre></li>
+<li><p><strong>Agent OdooGuard</strong> : même procédure que pour
+server01. Lancer <code>install/install-server01.sh</code> avec
+<code>OG_IP=192.168.8.81</code>, puis <strong>modifier</strong> dans
+<code>/etc/odooguard-agent.conf</code> (les lignes existent déjà, à
+<code>no</code> et avec d'autres chemins) :</p>
+<pre class="bash"><code>ALLOW_TEST_DROP=yes</code></pre>
+<p>Cela autorise <strong>sur cette VM seulement</strong> la suppression
+des bases <code>ogtest_*</code> et de leur filestore. Sur server01, ce
+paramètre reste à <code>no</code> : l'agent refuse alors
+<code>db-drop-test</code>.</p>
+<p>Dans le même fichier, autoriser la réinstallation des modules (étape
+5 bis) :</p>
+<pre class="bash"><code>IMPORT_PATHS=&quot;/etc/odoo:odoo:odoo /usr/lib/python3/dist-packages/odoo/oca_17:root:root /usr/lib/python3/dist-packages/odoo/extra-addons-17:root:root /usr/lib/python3/dist-packages/odoo/ayrade_17:root:root /usr/lib/python3/dist-packages/odoo/ayrade_payroll_17:root:root /usr/lib/python3/dist-packages/odoo/lnhc:root:root&quot;</code></pre></li>
+</ol>
+<p>5 bis. <strong>Modules du LNHC sur la VM</strong>, depuis OdooGuard
+(dernière sauvegarde des fichiers) :</p>
+<pre class="bash"><code>sudo odooguard restore files --push --target testvm --force --confirm testvm --path /usr/lib/python3/dist-packages/odoo/oca_17 --path /usr/lib/python3/dist-packages/odoo/extra-addons-17 --path /usr/lib/python3/dist-packages/odoo/ayrade_17 --path /usr/lib/python3/dist-packages/odoo/ayrade_payroll_17 --path /usr/lib/python3/dist-packages/odoo/lnhc</code></pre>
+<p>À refaire après chaque mise à jour de ces modules sur server01 (le
+test de restauration échoue sinon sur un module manquant).</p>
+<ol start="6" type="1">
+<li><p><strong>Pare-feu de la VM</strong>, nftables. Entrant : SSH et
+5432 depuis OdooGuard, 8069 depuis le réseau d'administration. Sortant :
+uniquement OdooGuard et DNS. Pas de SMTP, pas d'Internet.</p>
+<pre class="bash"><code>sudo nft add table inet filter</code></pre>
+<pre class="bash"><code>sudo nft add chain inet filter output &#39;{ type filter hook output priority 0; policy drop; }&#39;</code></pre>
+<pre class="bash"><code>sudo nft add rule inet filter output oif lo accept</code></pre>
+<pre class="bash"><code>sudo nft add rule inet filter output ct state established,related accept</code></pre>
+<pre class="bash"><code>sudo nft add rule inet filter output ip daddr 192.168.8.81 accept</code></pre>
+<pre class="bash"><code>sudo nft add rule inet filter output udp dport 53 accept</code></pre>
+<p>Rendre ces règles permanentes :</p>
+<pre class="bash"><code>sudo sh -c &#39;nft list ruleset &gt; /etc/nftables.conf&#39;</code></pre>
+<pre class="bash"><code>sudo systemctl enable nftables</code></pre></li>
+<li><p>Côté OdooGuard, <strong>Réglages → VM de test</strong> : nom
+affiché, adresse, URL d'Odoo, version PostgreSQL (l'adresse de la
+production y est refusée). Enregistrer l'empreinte SSH de la VM, puis
+<strong>Tester la connexion</strong> :</p>
+<pre class="bash"><code>sudo -u odooguard sh -c &#39;ssh-keyscan 192.168.8.82 &gt;&gt; ~/.ssh/known_hosts&#39;</code></pre></li>
+</ol>
+<h2 id="3-installation-sur-odooguard">3. Installation sur OdooGuard</h2>
+<pre class="bash"><code>cd /root/odooguard-src &amp;&amp; git pull</code></pre>
+<pre class="bash"><code>sudo ./install/install-phase3.sh</code></pre>
+<p>Le script :</p>
+<ul>
+<li>met à jour le code ;</li>
+<li>ajoute la section <code>[restore_test]</code> à la configuration,
+après une copie <code>.avant-phase3</code> ;</li>
+<li>installe <code>odooguard-jobs</code> (activé) et
+<code>odooguard-restore-test.timer</code> (<strong>pas encore
+activé</strong>) ;</li>
+<li>redémarre le tableau de bord.</li>
+</ul>
+<p>Rôles des comptes du tableau de bord. Les comptes créés en phase 2
+sont <code>lecteur</code> :</p>
+<pre class="bash"><code>sudo odooguard web-user role admin admin</code></pre>
+<pre class="bash"><code>sudo odooguard web-user add marie operateur</code></pre>
+<pre class="bash"><code>sudo odooguard web-user list</code></pre>
+<h2 id="4-premier-test-puis-activation-hebdomadaire">4. Premier test,
+puis activation hebdomadaire</h2>
+<pre class="bash"><code>sudo odooguard restore-test</code></pre>
+<p>Durée attendue pour <code>LNHC_Prod_2025</code> : 45 à 90 min. Le
+rapport s'affiche en fin de commande et part par e-mail et Telegram.
+S'il est réussi (ou réussi avec réserves expliquées), activer le test
+hebdomadaire :</p>
+<pre class="bash"><code>sudo systemctl enable --now odooguard-restore-test.timer</code></pre>
+<p>Réglages, section <code>[restore_test]</code> :</p>
+<table>
+<thead>
+<tr class="header">
+<th>Clé</th>
+<th>Rôle</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>databases</code></td>
+<td>bases testées</td>
+</tr>
+<tr class="even">
+<td><code>point</code></td>
+<td>instant restauré, <code>hier 16:00</code> par défaut</td>
+</tr>
+<tr class="odd">
+<td><code>tolerance</code></td>
+<td>écart toléré sur les comptages</td>
+</tr>
+<tr class="even">
+<td><code>keep_last</code></td>
+<td>nombre de bases de test conservées</td>
+</tr>
+<tr class="odd">
+<td><code>http_timeout</code></td>
+<td>délai de réponse d'Odoo</td>
+</tr>
+<tr class="even">
+<td><code>max_age</code></td>
+<td>délai sans test réussi avant alerte critique, 8 jours</td>
+</tr>
+</tbody>
+</table>
+<p>Le composant « Test de restauration hebdomadaire » apparaît au
+tableau de bord et dans Zabbix
+(<code>odooguard.component[restore-test,level]</code>).</p>
+<p>Test à la demande : bouton « Lancer un test maintenant » sur la page
+« Tests de restauration », avec le rôle opérateur.</p>
+<h2 id="5-utiliser-lassistant-de-restauration">5. Utiliser l'assistant
+de restauration</h2>
+<p><img src="/documentation/img/assistant-restauration.png"
+alt="Assistant de restauration" /></p>
+<ol type="1">
+<li><strong>Choix</strong> : base, instant (le plus récent, ou une date
+et une heure à la seconde), destination (VM de test ou server01), mode.
+Le mode <strong>copie sous un nouveau nom</strong> est toujours
+neutralisé et n'écrase rien. Le mode <strong>remplacement</strong> est
+réservé au rôle admin.</li>
+<li><strong>Vérification</strong> : OdooGuard contrôle les droits, la
+fenêtre de restauration et l'existence de la base sur la cible, puis
+récapitule. En cas de remplacement, il faut <strong>retaper le nom exact
+de la base</strong>. En production, la page rappelle d'arrêter Odoo
+avant de confirmer.</li>
+<li><strong>Suivi</strong> : la demande est exécutée par
+<code>odooguard-jobs</code>. La page affiche le journal en direct, puis
+les comptages de contrôle de la base restaurée. Elle peut être fermée
+sans interrompre le travail.</li>
+</ol>
+<p>Garde-fous :</p>
+<ul>
+<li>jeton anti-falsification de requête (CSRF) sur chaque formulaire
+;</li>
+<li>paramètres re-validés à la soumission <strong>et</strong> par le
+service d'exécution ;</li>
+<li>une seule restauration à la fois (verrou) ;</li>
+<li>l'ancienne base est toujours renommée, jamais supprimée ;</li>
+<li>chaque demande et son exécution sont tracées dans l'audit, avec
+l'auteur <code>web:&lt;compte&gt;</code>.</li>
+</ul>
+<p>La restauration de l'instance complète (<code>restore cluster</code>)
+et la reprise totale (<code>restore full</code>) restent
+<strong>réservées à la ligne de commande</strong> : ce sont des
+opérations rares, qui exigent une préparation (voir
+<code>restauration.md</code>).</p>
+<h2 id="5-bis-configurer-les-nas-depuis-le-tableau-de-bord">5 bis.
+Configurer les NAS depuis le tableau de bord</h2>
+<p>Le menu <strong>NAS</strong> liste les NAS de destination, avec pour
+chacun l'état d'accès (test d'écriture avec relecture) et la dernière
+copie. Droits :</p>
+<ul>
+<li><code>lecteur</code> : consultation ;</li>
+<li><code>operateur</code> : « Tester » ;</li>
+<li><code>admin</code> : ajouter, modifier, retirer.</li>
+</ul>
+<p><strong>Ajouter ou configurer un NAS</strong> : partage
+(<code>//192.168.8.30/odoo</code>), dossier OdooGuard dans ce partage
+(<code>odooguard</code>), compte, domaine Windows éventuel, mot de
+passe, version SMB, espace libre minimal. À l'enregistrement, le service
+<code>odooguard-jobs</code> :</p>
+<ol type="1">
+<li>monte le partage sur <code>/mnt/odooguard/&lt;nom&gt;</code>, par
+une unité systemd <code>mnt-odooguard-&lt;nom&gt;.mount</code> et non
+par <code>/etc/fstab</code> ;</li>
+<li>désactive une ligne <code>/etc/fstab</code> qui monterait déjà le
+même partage, en en gardant une copie
+<code>/etc/fstab.avant-odooguard-nas</code> ;</li>
+<li>crée le dossier, teste l'écriture avec relecture et l'espace libre
+;</li>
+<li>met à jour la section <code>[destination:&lt;nom&gt;]</code> de
+<code>odooguard.conf</code>, avec une copie
+<code>odooguard.conf.avant-nas</code>.</li>
+</ol>
+<p>Le résultat s'affiche en direct, comme pour une restauration.</p>
+<p>Le <strong>mot de passe</strong> n'est jamais réaffiché, ni écrit
+dans la base, l'audit ou les journaux. Il est déposé dans un fichier à
+usage unique (600), lu puis effacé par le service de travaux, et stocké
+pour le montage dans <code>/etc/odooguard/nas-&lt;nom&gt;.cred</code>
+(root, 600). Pour le changer, ressaisir le formulaire ; laisser le champ
+vide conserve l'actuel.</p>
+<p>Un NAS géré ainsi est <strong>remonté automatiquement</strong> s'il
+disparaît : redémarrage du NAS ou coupure réseau. Le contrôle des 5
+minutes et chaque copie le tentent avant de signaler le NAS comme
+absent.</p>
+<p><strong>Retirer</strong> un NAS (retaper son nom) : OdooGuard arrête
+d'y copier et le démonte. Les sauvegardes déjà présentes sur le NAS sont
+<strong>conservées</strong>.</p>
+<p>Sécurité : seul le service de travaux peut monter un NAS, via
+<code>/usr/local/sbin/odooguard-nas-helper</code>. C'est l'unique
+programme que le compte <code>odooguard</code> peut lancer en root pour
+cela (<code>/etc/sudoers.d/odooguard</code>). Il n'accepte que quatre
+actions (<code>apply</code>, <code>ensure</code>, <code>status</code>,
+<code>remove</code>), valide chaque argument, impose le point de montage
+et les options de montage. Le mot de passe passe par l'entrée standard,
+jamais par la ligne de commande.</p>
+<h2
+id="5-ter-planification-notifications-surveillance-et-utilisateurs-depuis-le-tableau-de-bord">5
+ter. Planification, notifications, surveillance et utilisateurs depuis
+le tableau de bord</h2>
+<p>Menu <strong>Planification</strong> (barre latérale) et menu
+<strong>Réglages</strong>. La consultation est ouverte à tous les rôles,
+la modification est réservée au rôle admin.</p>
+<table>
+<thead>
+<tr class="header">
+<th>Page</th>
+<th>Ce qu'on y fait</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Planification</strong></td>
+<td>Fuseau horaire du serveur OdooGuard (minuteurs, journaux, affichage
+; Algérie : <code>Africa/Algiers</code>). Pour chaque type (base
+complète, différentielle, incrémentale, fichiers, copie NAS,
+vérifications, maintenance, test de restauration) : la planification
+actuelle et la prochaine exécution. On peut la modifier (heures fixes
+certains jours, toutes les heures sur une plage, intervalle régulier, ou
+expression systemd avancée ; seuls les champs du mode choisi restent
+actifs), la suspendre ou l'activer, ou rétablir la planification
+d'origine.</td>
+</tr>
+<tr class="even">
+<td><strong>Notifications</strong></td>
+<td>Serveur SMTP (serveur, port, sécurité, compte, mot de passe,
+expéditeur, destinataires), bot Telegram (jeton, conversations, proxy),
+niveau minimal, rappel, message « résolu ». Tableau <strong>Quoi
+envoyer, et par quel canal</strong> : pour chaque type de notification
+(échec de sauvegarde, service OdooGuard en échec, état des sauvegardes,
+espace disque, service arrêté, connexions Odoo échouées, comptes Odoo,
+rapport du test de restauration, et une ligne par NAS : accès, copies et
+échecs de copie), e-mail et/ou Telegram ; décocher les deux = journal
+système seulement. Boutons <strong>Tester Telegram</strong>,
+<strong>Tester l'e-mail</strong>, <strong>Tester tous les
+canaux</strong>, et <strong>Trouver mes conversations Telegram</strong>
+qui affiche l'identifiant à renseigner.</td>
+</tr>
+<tr class="odd">
+<td><strong>Surveillance</strong></td>
+<td>Seuils d'espace disque (% d'occupation, avertissement et critique),
+services OdooGuard surveillés, seuil de connexions Odoo échouées, alerte
+sur les changements de comptes Odoo.</td>
+</tr>
+<tr class="even">
+<td><strong>Utilisateurs</strong></td>
+<td>Créer un compte, changer son rôle, réinitialiser son mot de passe
+(12 caractères minimum), le supprimer. On ne peut ni se supprimer
+soi-même, ni supprimer ou rétrograder le dernier administrateur.</td>
+</tr>
+</tbody>
+</table>
+<p>Fonctionnement :</p>
+<ul>
+<li>chaque changement est appliqué par <code>odooguard-jobs</code>, qui
+affiche le résultat, puis tracé dans l'audit ;</li>
+<li>la configuration modifiée est vérifiée après écriture. Si elle
+devient illisible, l'ancienne version est rétablie automatiquement, et
+une copie <code>odooguard.conf.avant-tableau-de-bord</code> est
+conservée ;</li>
+<li><strong>les secrets</strong> (mot de passe SMTP, jeton Telegram,
+mots de passe des comptes) ne sont jamais réaffichés ni écrits dans la
+base ou l'audit. Le mot de passe d'un compte est haché par le tableau de
+bord avant transmission ;</li>
+<li>la planification est écrite dans un fichier complémentaire
+<code>/etc/systemd/system/&lt;minuteur&gt;.d/odooguard-planification.conf</code>,
+par le programme root <code>odooguard-schedule-helper</code>. Ce
+programme n'accepte que les minuteurs OdooGuard (le contrôle d'état
+toutes les 5 min n'est pas modifiable) et des expressions validées par
+<code>systemd-analyze</code>.</li>
+</ul>
+<p>Si vous espacez une sauvegarde, adaptez les seuils d'alerte
+correspondants (<code>[thresholds]</code>), sinon une alerte « trop
+ancienne » apparaîtra.</p>
+<h2 id="5-quater-surveillance--stockage-services-sécurité-dodoo">5
+quater. Surveillance : stockage, services, sécurité d'Odoo</h2>
+<p>Relevé toutes les 5 minutes par le contrôle d'état, alertes par les
+mêmes canaux et sans rafale (nouveau, rappel, résolu) :</p>
+<ul>
+<li><strong>Stockage</strong> (encart du tableau de bord) : OdooGuard
+(système, dépôts), serveur Odoo (système, PostgreSQL, filestore,
+journaux), chaque NAS monté avec la place occupée par OdooGuard. Alerte
+au-delà des seuils réglés dans « Surveillance » (80 % / 90 % par
+défaut).</li>
+<li><strong>Services</strong> : sur le serveur Odoo, Odoo, chaque
+instance PostgreSQL, nginx, cron et ssh (s'ils existent), plus
+<code>MONITOR_SERVICES</code> de <code>/etc/odooguard-agent.conf</code>
+; sur OdooGuard, réception WAL, tableau de bord et travaux. Un service
+arrêté est critique.</li>
+<li><strong>Sécurité Odoo</strong> (menu du même nom) : connexions
+échouées (date, base, identifiant saisi, adresse IP) et réussies,
+adresses à l'origine des échecs, comptes créés, supprimés, archivés,
+réactivés ou renommés, derniers comptes créés par base. Alerte si le
+nombre d'échecs dépasse le seuil sur la fenêtre (critique au triple), et
+à chaque changement de compte.</li>
+</ul>
+<p>Sources, en lecture seule, via le verbe <code>monitor</code> de
+l'agent :</p>
+<ul>
+<li>connexions : journal d'Odoo (<code>logfile</code> de
+<code>odoo.conf</code>, sinon journal systemd du service). Odoo y écrit
+« Login failed / Login successful » au niveau <code>info</code> (réglage
+par défaut). La position de lecture est conservée par OdooGuard, et les
+rotations du journal sont suivies ;</li>
+<li>comptes : table <code>res_users</code> de chaque base de
+<code>[odoo] databases</code>. Les suppressions sont constatées au
+relevé suivant (≤ 5 min) ;</li>
+<li>derrière un proxy inverse, l'adresse IP réelle n'apparaît que si
+Odoo tourne avec <code>proxy_mode = True</code>.</li>
+</ul>
+<p><strong>Mise à jour de l'agent sur server01</strong> (nécessaire pour
+cette surveillance) :</p>
+<pre class="bash"><code>cd ~/odooguard-src &amp;&amp; git pull &amp;&amp; sudo install -m 755 server/odooguard-agent /usr/local/sbin/odooguard-agent</code></pre>
+<p>Tant que l'agent n'est pas à jour, le tableau de bord affiche « agent
+du serveur Odoo trop ancien » ; les sauvegardes ne sont pas
+concernées.</p>
+<h2
+id="5-quinquies-vm-de-test-neutralisation-bascule-activité-odoo-groupes-rétention-des-nas">5
+quinquies. VM de test (neutralisation, bascule), activité Odoo, groupes,
+rétention des NAS</h2>
+<p>Le détail d'utilisation est dans le <strong>guide du tableau de
+bord</strong> (<code>docs/guide-utilisation.md</code>, menu
+<strong>Documentation</strong>). Résumé de ce qui est livré :</p>
+<table>
+<thead>
+<tr class="header">
+<th>Brique</th>
+<th>Rôle</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Neutralisation réversible</strong></td>
+<td>bouton « bouclier » sur une copie de la VM de test : neutralisation
+d'Odoo + compléments d'OdooGuard, avec instantané des changements (table
+<code>odooguard_neutralization</code>)</td>
+</tr>
+<tr class="even">
+<td><strong>Bascule de la production</strong></td>
+<td>bouton « globe » (admin) : arrêt d'Odoo sur server01, neutralisation
+annulée (tâches, courrier, paiements, bandeau rouge,
+<code>web.base.url</code>), base renommée, VM passée en rôle production,
+bandeau « Production basculée » (procédure G6)</td>
+</tr>
+<tr class="odd">
+<td><strong>Activité Odoo</strong></td>
+<td>relevé en lecture seule toutes les 5 min : modules, employés,
+contrats et rubriques, paie, factures validées, paiements, modèles
+supplémentaires ; chaque événement porte son module Odoo</td>
+</tr>
+<tr class="even">
+<td><strong>Groupes de destinataires</strong></td>
+<td>adresses e-mail / conversations Telegram par groupe ; types de
+notification d'OdooGuard, modules Odoo et types d'événements reçus</td>
+</tr>
+<tr class="odd">
+<td><strong>Rétention des NAS</strong></td>
+<td>instantanés fichiers propres aux NAS et historique long de la base
+sur les NAS (<code>odooguard nas-history</code>, procédure A10)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Mise à jour du script de relevé et de l'agent sur
+server01</strong> (nécessaire pour l'activité Odoo et la segmentation
+par module) :</p>
+<pre class="bash"><code>cd /root/odooguard-src &amp;&amp; sudo git pull &amp;&amp; sudo install -m 755 server/odooguard-agent server/odooguard-odoo /usr/local/sbin/</code></pre>
+<p><code>odooguard-odoo</code> s'exécute en tant que
+<code>postgres</code>, en lecture seule (<code>readonly</code>) pour le
+relevé. Sans lui, la page Activité Odoo affiche « agent de server01 trop
+ancien » ; les sauvegardes ne sont pas concernées.</p>
+<h2
+id="5-sexies-certificat-https-dodoo--supervision-et-renouvellement">5
+sexies. Certificat HTTPS d'Odoo : supervision et renouvellement</h2>
+<p>Page <strong>Réglages → Certificat HTTPS</strong> et carte du tableau
+de bord ; détail dans le guide, sections 9.1 à 9.3. Section
+<code>[certificate]</code> de <code>odooguard.conf</code>
+(<code>domain = odoo.lnhc-dz.com</code> pour ne superviser que ce
+certificat). Verbes de l'agent : <code>cert-status</code>,
+<code>cert-renew</code>, <code>cert-test</code>,
+<code>cert-dns-cloudflare</code>, <code>cert-csr</code>,
+<code>cert-install</code> (option <code>--cert=NOM</code>, nom certbot
+du certificat ; sans elle, tous les certificats du serveur web).</p>
+<p>Sur server01, mettre l'agent à jour puis lister les certificats
+trouvés dans nginx :</p>
+<pre class="bash"><code>cd /root/odooguard-src &amp;&amp; sudo git pull &amp;&amp; sudo install -m 755 server/odooguard-agent server/odooguard-odoo /usr/local/sbin/ &amp;&amp; sudo /usr/local/sbin/odooguard-agent cert-status</code></pre>
+<p>Chaque certificat apparaît dans <code>certs</code> avec son
+<code>id</code>, son <code>method</code> (<code>certbot</code>,
+<code>cloudflare</code>, <code>selfsigned</code>, <code>none</code>) et,
+pour certbot, son <code>authenticator</code> (au LNHC :
+<code>dns-cloudflare</code>) et son fichier d'identifiants
+(<code>credentials</code>, droits attendus <code>600</code>).
+<code>manual</code> signifierait qu'il ne se renouvelle pas seul (guide
+9.2). Essai à blanc d'un certificat certbot (rien n'est changé) :</p>
+<pre class="bash"><code>sudo /usr/local/sbin/odooguard-agent cert-test --cert=odoo.lnhc-dz.com</code></pre>
+<p>Si nginx n'est pas utilisé ou que le certificat n'est pas trouvé,
+renseigner dans <code>/etc/odooguard-agent.conf</code>
+<code>CERT_FILE</code> et <code>CERT_KEY</code> (plusieurs : chemins
+séparés par des espaces, dans le même ordre).</p>
+<h2 id="6-retour-arrière">6. Retour arrière</h2>
+<pre class="bash"><code>sudo systemctl disable --now odooguard-restore-test.timer odooguard-jobs.service</code></pre>
+<p>Sans <code>odooguard-jobs</code>, l'assistant enregistre les demandes
+mais ne les exécute plus. Pour retirer aussi le menu « Restaurer »,
+repasser tous les comptes en <code>lecteur</code> :</p>
+<pre class="bash"><code>sudo odooguard web-user role &lt;nom&gt; lecteur</code></pre>
+<p>Restaurer la configuration de la phase 2 :</p>
+<pre class="bash"><code>sudo cp -a /etc/odooguard/odooguard.conf.avant-phase3 /etc/odooguard/odooguard.conf</code></pre>
+<p>Sur la VM de test, supprimer les bases <code>ogtest_*</code> si
+besoin, puis repasser <code>ALLOW_TEST_DROP=no</code>.</p>
+<h2 id="7-tests">7. Tests</h2>
+<ul>
+<li><strong>Tests unitaires</strong> (<code>python3 -m pytest -q</code>,
+124 tests). Ils couvrent :
+<ul>
+<li>la détection d'un rejeu arrêté trop tôt ou trop tard ;</li>
+<li>la comparaison des comptages avec la production ;</li>
+<li>les cas critiques : pièce jointe manquante, copie non neutralisée,
+activité postérieure à l'instant, base vide, Odoo muet ;</li>
+<li>le refus de viser la production et le nettoyage des anciennes bases
+;</li>
+<li>les rôles, les règles de restauration (remplacement réservé à
+l'admin, confirmation exacte, instant futur refusé, copie toujours
+neutralisée) et le service d'exécution (auteur tracé) ;</li>
+<li>côté web : jeton anti-falsification, paramètres trafiqués refusés,
+récapitulatif, page de rapport.</li>
+</ul></li>
+<li><strong>Test de bout en bout</strong>
+(<code>tests/integration/lab.sh</code>) : <strong>68 contrôles OK sur
+68</strong>, dont, pour la phase 3 :
+<ul>
+<li>le test de restauration complet à l'instant T sur une « VM de test
+», avec un faux binaire Odoo qui pose réellement la neutralisation et un
+faux serveur <code>/web/login</code> ;</li>
+<li>le rapport envoyé par e-mail et Telegram, puis archivé ;</li>
+<li>le nettoyage des anciennes bases, et le refus par l'agent de
+supprimer une base hors <code>ogtest_</code> ;</li>
+<li>le parcours de l'assistant en HTTPS par un opérateur, exécuté par
+<code>odooguard-jobs</code>, avec une copie neutralisée et l'auteur
+<code>web:oscar</code> dans l'audit.</li>
+</ul></li>
+</ul>
+</div>

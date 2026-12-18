@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+{% block title %}Reprise{% endblock %}
+{% block page_title %}Reprise et sauvegarde d'OdooGuard{% endblock %}
+{% block page_subtitle %}Récupérer les sauvegardes d'une installation précédente depuis un disque externe ou un NAS, et sauvegarde d'OdooGuard lui-même.{% endblock %}
+{% block content %}
+{% if error %}<p class="banner banner-critical" role="alert">{{ error }}</p>{% endif %}
+
+{% include "_reprise_log.html" %}
+
+<section class="card wizard wizard-wide">
+  <h2>{{ icon('usb') }}1. Brancher le disque externe</h2>
+  <p class="small">Brancher le disque (copie hors ligne, ou disque sur lequel les dossiers <code>OdooGuard</code> /
+    <code>odooguard</code> ont été copiés) sur la VM OdooGuard. Dans l'ESXi : <em>Modifier les paramètres → Ajouter un
+    périphérique USB</em> (ou relier le disque à l'hôte et le passer à la VM). Puis rechercher.
+    Un <strong>NAS</strong> se monte depuis la page <a href="/nas">NAS</a> : il est ensuite reconnu ici aussi.</p>
+  <form method="post" action="/reprise/scan" class="inline">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit" class="primary">{{ icon('search') }}Rechercher les disques et les sauvegardes</button>
+    {% if scan.ts %}<span class="small muted">dernière recherche : {{ fmt_time(scan.ts) }}</span>{% endif %}
+  </form>
+  {% if scan.ts %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Disque</th><th>Partition</th><th>Système de fichiers</th><th class="num">Taille</th><th>État</th><th></th></tr></thead>
+    <tbody>
+    {% for d in scan.disks %}
+      {% for p in d.partitions %}
+      <tr>
+        <td>{% if loop.first %}{{ d.model or d.name }} <span class="small muted">{{ d.tran|upper }}</span>{% endif %}</td>
+        <td><code>{{ p.name }}</code> {{ p.label }}</td>
+        <td>{{ p.fstype or '?' }}</td>
+        <td class="num">{{ fmt_size(p.size) }}</td>
+        <td>{% if p.mountpoint %}monté sur <code>{{ p.mountpoint }}</code>{% else %}<span class="muted">non monté</span>{% endif %}</td>
+        <td>
+          {% if p.ours %}
+          <form method="post" action="/reprise/umount" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ p.name }}"><button type="submit">Démonter</button></form>
+          {% elif not p.mountpoint and p.mountable %}
+          <form method="post" action="/reprise/mount" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ p.name }}"><button type="submit">Monter (lecture seule)</button></form>
+          {% elif not p.mountable %}<span class="small muted">non pris en charge</span>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    {% else %}
+      <tr><td colspan="6" class="muted">Aucun disque externe détecté (le disque système est toujours exclu).</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="small muted">Montage toujours en <strong>lecture seule</strong> : rien n'est jamais écrit sur le disque externe.</p>
+  {% endif %}
+</section>
+
+{% if scan.ts %}
+<section class="card wizard wizard-wide">
+  <h2>{{ icon('folder_open') }}2. Sauvegardes reconnues</h2>
+  {% for b in scan.backups %}
+  <form method="post" action="/reprise/analyse" class="backup-found" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="location" value="{{ b.base }}">
+    <div>
+      <strong><code>{{ b.base }}</code></strong> — {{ b.kind }}
+      <div class="small muted">bases : {{ b.stanzas|join(', ') or 'absentes' }} · fichiers et OdooGuard : {{ 'présents' if b.restic else 'absents' }}{% if b.manifest and (b.manifest.date or b.manifest.texte) %} · copie : {{ (b.manifest.date or b.manifest.texte)[:40] }}{% endif %}</div>
+    </div>
+    <label>restic.pass de l'ancienne installation
+      <input type="password" name="restic_pass" autocomplete="new-password" placeholder="vide = celui de cette installation">
+    </label>
+    <button type="submit">{{ icon('search') }}Analyser</button>
+  </form>
+  {% else %}
+  <p class="muted">Aucune sauvegarde OdooGuard reconnue (dossiers <code>restic</code> et <code>pgbackrest</code>) sur les disques montés, les NAS et <code>/srv/odooguard</code>. Monter le disque à l'étape 1, puis rechercher à nouveau.</p>
+  {% endfor %}
+  <p class="small muted"><code>restic.pass</code> est dans le pli scellé. Il n'est utilisé que pour lire la sauvegarde et n'est enregistré qu'au lancement de la reprise.</p>
+</section>
+{% endif %}
+
+{% if analyse.location %}
+<section class="card wizard wizard-wide">
+  <h2>{{ icon('restore') }}3. Reprendre depuis <code>{{ analyse.location }}</code></h2>
+  <ul class="small">
+    <li>Bases (pgBackRest) : <strong>{{ (analyse.info.stanzas or [])|join(', ') or 'absentes' }}</strong></li>
+    <li>Fichiers (restic) : {% if analyse.restic_ok %}<strong>{{ analyse.files_snapshots }}</strong> instantané(s){% elif analyse.error %}<span class="text-critical">{{ analyse.error }}</span>{% else %}absents{% endif %}</li>
+    <li>Sauvegarde d'OdooGuard : {% if analyse.self %}<strong>{{ analyse.self|length }}</strong>, la plus récente du {{ analyse.self[-1].time[:16].replace('T', ' ') }} ({{ analyse.self[-1].host }}){% else %}aucune{% endif %}</li>
+    <li class="muted">analysé le {{ fmt_time(analyse.ts) }}</li>
+  </ul>
+  {% if analyse.restic_ok or (analyse.info and analyse.info.stanzas) %}
+  <form method="post" action="/reprise/start" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="location" value="{{ analyse.location }}">
+    <fieldset>
+      <legend>Type de reprise</legend>
+      <label class="choice"><input type="radio" name="mode" value="full" {% if analyse.self %}checked{% else %}disabled{% endif %}>
+        <span><strong>Complète</strong> (recommandée) : configuration, secrets, comptes du tableau de bord, clés SSH, historique, planification, puis recopie des dépôts. Cette installation devient l'ancienne.</span></label>
+      <label class="choice"><input type="radio" name="mode" value="repos" {% if not analyse.self %}checked{% endif %}>
+        <span><strong>Dépôts seulement</strong> : recopie des sauvegardes des bases et des fichiers ; la configuration de cette installation est gardée.</span></label>
+    </fieldset>
+    <div class="inline-fields">
+      <label>restic.pass de l'ancienne installation <input type="password" name="restic_pass" autocomplete="new-password" placeholder="vide = celui de cette installation"></label>
+      <label>Phrase pgBackRest (dépôts seulement) <input type="password" name="cipher_pass" autocomplete="new-password" placeholder="pgbackrest-cipher.pass du pli scellé"></label>
+    </div>
+    <p class="small">La configuration actuelle est conservée à côté (<code>/etc/odooguard.avant-reprise-…</code>). Les services d'OdooGuard sont arrêtés pendant la reprise puis relancés ; la recopie des dépôts peut durer plusieurs heures.</p>
+    <label class="confirm-field"><span>Taper <strong>REPRENDRE</strong> pour confirmer</span><input name="confirm" autocomplete="off" required pattern="REPRENDRE"></label>
+    <div class="actions"><button type="submit" class="primary">{{ icon('restore') }}Lancer la reprise</button></div>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="card wizard wizard-wide">
+  <h2>{{ icon('shield') }}Sauvegarde d'OdooGuard lui-même</h2>
+  <p class="small">Chaque nuit (page <a href="/planification">Planification</a>, « OdooGuard lui-même »), OdooGuard sauvegarde sa
+    configuration, ses secrets (sauf <code>restic.pass</code>), les comptes, les clés SSH, l'historique et la planification,
+    recopiés sur les NAS. C'est ce qui permet la reprise <em>complète</em> ci-dessus.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Date</th><th>Résultat</th><th>Instantané</th><th>Message</th></tr></thead>
+    <tbody>
+    {% for r in selfruns %}
+      <tr><td class="nowrap">{{ fmt_time(r.started_at) }}</td>
+        <td>{% if r.status == 'success' %}<span class="badge badge-ok">✓ OK</span>{% elif r.status == 'running' %}<span class="badge badge-unknown">… en cours</span>{% else %}<span class="badge badge-critical">✕ échec</span>{% endif %}</td>
+        <td><code>{{ r.label or '—' }}</code></td><td class="msg">{{ (r.message or '')[:160] }}</td></tr>
+    {% else %}
+      <tr><td colspan="4" class="muted">Aucune sauvegarde d'OdooGuard pour l'instant.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <form method="post" action="/backups/start" class="inline">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="what" value="self">
+    <button type="submit">{{ icon('play_arrow') }}Sauvegarder OdooGuard maintenant</button>
+  </form>
+</section>
+{% endblock %}

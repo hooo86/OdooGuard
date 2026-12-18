@@ -1,0 +1,10 @@
+[Unit]
+Description=OdooGuard - utilisateurs Odoo connectés, toutes les 30 secondes
+
+[Timer]
+OnCalendar=*-*-* *:*:00/30
+AccuracySec=5s
+Unit=odooguard-presence.service
+
+[Install]
+WantedBy=timers.target
